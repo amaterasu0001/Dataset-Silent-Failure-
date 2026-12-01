@@ -1,0 +1,54 @@
+diff --git a/django/utils/autoreload.py b/django/utils/autoreload.py
+index b8efb9f881..7de6eb90f6 100644
+--- a/django/utils/autoreload.py
++++ b/django/utils/autoreload.py
+@@ -216,16 +216,43 @@ def get_child_arguments():
+     executable is reported to not have the .exe extension which can cause bugs
+     on reloading.
+     """
++    import __main__
+     import django.__main__
+-    django_main_path = Path(django.__main__.__file__)
++
+     py_script = Path(sys.argv[0])
+ 
+     args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
+-    if py_script == django_main_path:
+-        # The server was started with `python -m django runserver`.
+-        args += ['-m', 'django']
+-        args += sys.argv[1:]
+-    elif not py_script.exists():
++    # __spec__ is set when the server was started with the `-m` option,
++    # see https://docs.python.org/3/reference/import.html#main-spec
++    # __spec__ may not exist, e.g. when running in a Conda env.
++    if getattr(__main__, '__spec__', None) is not None:
++        spec = __main__.__spec__
++        if (spec.name == '__main__' or spec.name.endswith('.__main__')) and spec.parent:
++            name = spec.parent
++            # The server was started with `python -m pkg_name runserver`.
++            args += ['-m', name]
++            args += sys.argv[1:]
++            return args
++
++    # Fallback for environments where __spec__ is not set but the script
++    # is a package's __main__.py.
++    if py_script.name == '__main__.py':
++        # Check if sys.argv[0] matches django.__main__.__file__ for backward
++        # compatibility with `python -m django runserver`.
++        if py_script == Path(django.__main__.__file__):
++            args += ['-m', 'django']
++            args += sys.argv[1:]
++            return args
++        # Check if this is another package's __main__.py by looking for
++        # __init__.py in the same directory.
++        if py_script.exists():
++            parent_dir = py_script.resolve().parent
++            if (parent_dir / '__init__.py').exists():
++                args += ['-m', parent_dir.name]
++                args += sys.argv[1:]
++                return args
++
++    if not py_script.exists():
+         # sys.argv[0] may not exist for several reasons on Windows.
+         # It may exist with a .exe extension or have a -script.py suffix.
+         exe_entrypoint = py_script.with_suffix('.exe')

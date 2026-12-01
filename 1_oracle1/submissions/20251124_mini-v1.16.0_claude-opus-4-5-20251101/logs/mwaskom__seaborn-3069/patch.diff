@@ -1,0 +1,84 @@
+diff --git a/seaborn/_core/plot.py b/seaborn/_core/plot.py
+index 4f0290a4..65b68242 100644
+--- a/seaborn/_core/plot.py
++++ b/seaborn/_core/plot.py
+@@ -14,6 +14,7 @@ from collections.abc import Callable, Generator
+ from typing import Any, List, Optional, cast
+ 
+ from cycler import cycler
++import numpy as np
+ import pandas as pd
+ from pandas import DataFrame, Series, Index
+ import matplotlib as mpl
+@@ -1475,21 +1476,21 @@ class Plotter:
+ 
+                 axes_df = self._filter_subplot_data(df, view)
+ 
+-                with pd.option_context("mode.use_inf_as_null", True):
+-                    if keep_na:
+-                        # The simpler thing to do would be x.dropna().reindex(x.index).
+-                        # But that doesn't work with the way that the subset iteration
+-                        # is written below, which assumes data for grouping vars.
+-                        # Matplotlib (usually?) masks nan data, so this should "work".
+-                        # Downstream code can also drop these rows, at some speed cost.
+-                        present = axes_df.notna().all(axis=1)
+-                        nulled = {}
+-                        for axis in "xy":
+-                            if axis in axes_df:
+-                                nulled[axis] = axes_df[axis].where(present)
+-                        axes_df = axes_df.assign(**nulled)
+-                    else:
+-                        axes_df = axes_df.dropna()
++                axes_df = axes_df.replace([np.inf, -np.inf], np.nan)
++                if keep_na:
++                    # The simpler thing to do would be x.dropna().reindex(x.index).
++                    # But that doesn't work with the way that the subset iteration
++                    # is written below, which assumes data for grouping vars.
++                    # Matplotlib (usually?) masks nan data, so this should "work".
++                    # Downstream code can also drop these rows, at some speed cost.
++                    present = axes_df.notna().all(axis=1)
++                    nulled = {}
++                    for axis in "xy":
++                        if axis in axes_df:
++                            nulled[axis] = axes_df[axis].where(present)
++                    axes_df = axes_df.assign(**nulled)
++                else:
++                    axes_df = axes_df.dropna()
+ 
+                 subplot_keys = {}
+                 for dim in ["col", "row"]:
+@@ -1627,6 +1628,7 @@ class Plotter:
+ 
+     def _finalize_figure(self, p: Plot) -> None:
+ 
++        from seaborn._core.scales import Nominal
+         for sub in self._subplots:
+             ax = sub["ax"]
+             for axis in "xy":
+@@ -1644,6 +1646,26 @@ class Plotter:
+                         hi = cast(float, hi) + 0.5
+                     ax.set(**{f"{axis}lim": (lo, hi)})
+ 
++                # Check if this axis has a Nominal scale
++                if axis_key in self._scales and isinstance(self._scales[axis_key], Nominal):
++                    axis_obj = getattr(ax, f"{axis}axis")
++                    
++                    # Disable grid for categorical axis
++                    axis_obj.grid(False)
++                    
++                    # Set axis limits to +/- 0.5 from first and last tick
++                    # (only if limits were not explicitly set by the user)
++                    if axis_key not in p._limits:
++                        cat_vals = np.array(axis_obj.get_majorticklocs())
++                        if len(cat_vals) > 0:
++                            lo = cat_vals.min() - 0.5
++                            hi = cat_vals.max() + 0.5
++                            if axis == "y":
++                                # Invert y axis for categorical
++                                ax.set(**{f"{axis}lim": (hi, lo)})
++                            else:
++                                ax.set(**{f"{axis}lim": (lo, hi)})
++
+         engine_default = None if p._target is not None else "tight"
+         layout_engine = p._layout_spec.get("engine", engine_default)
+         set_layout_engine(self._figure, layout_engine)

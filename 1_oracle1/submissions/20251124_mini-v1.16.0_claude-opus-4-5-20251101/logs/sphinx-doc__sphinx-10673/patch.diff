@@ -1,0 +1,93 @@
+diff --git a/sphinx/directives/other.py b/sphinx/directives/other.py
+index 35e16e623..fdf311cec 100644
+--- a/sphinx/directives/other.py
++++ b/sphinx/directives/other.py
+@@ -119,16 +119,25 @@ class TocTree(SphinxDirective):
+                 if url_re.match(ref) or ref == 'self':
+                     toctree['entries'].append((title, ref))
+                 elif docname not in self.env.found_docs:
+-                    if excluded(self.env.doc2path(docname, False)):
++                    # check if the reference is a special page (genindex, search, or domain index)
++                    if docname in ('genindex', 'modindex', 'search'):
++                        toctree['entries'].append((title, docname))
++                    elif docname in {f'{domain.name}-{index.name}'
++                                     for domain in self.env.domains.values()
++                                     for index in domain.indices}:
++                        toctree['entries'].append((title, docname))
++                    elif excluded(self.env.doc2path(docname, False)):
+                         message = __('toctree contains reference to excluded document %r')
+                         subtype = 'excluded'
++                        logger.warning(message, docname, type='toc', subtype=subtype,
++                                       location=toctree)
++                        self.env.note_reread()
+                     else:
+                         message = __('toctree contains reference to nonexisting document %r')
+                         subtype = 'not_readable'
+-
+-                    logger.warning(message, docname, type='toc', subtype=subtype,
+-                                   location=toctree)
+-                    self.env.note_reread()
++                        logger.warning(message, docname, type='toc', subtype=subtype,
++                                       location=toctree)
++                        self.env.note_reread()
+                 else:
+                     if docname in all_docnames:
+                         all_docnames.remove(docname)
+diff --git a/sphinx/environment/adapters/toctree.py b/sphinx/environment/adapters/toctree.py
+index 9678e3c7c..6749fb27a 100644
+--- a/sphinx/environment/adapters/toctree.py
++++ b/sphinx/environment/adapters/toctree.py
+@@ -6,7 +6,7 @@ from docutils import nodes
+ from docutils.nodes import Element, Node
+ 
+ from sphinx import addnodes
+-from sphinx.locale import __
++from sphinx.locale import _, __
+ from sphinx.util import logging, url_re
+ from sphinx.util.matching import Matcher
+ from sphinx.util.nodes import clean_astext, process_only_nodes
+@@ -147,7 +147,43 @@ class TocTree:
+                                            location=ref, type='toc', subtype='circular')
+                             continue
+                         refdoc = ref
+-                        toc = self.env.tocs[ref].deepcopy()
++                        if ref in self.env.tocs:
++                            toc = self.env.tocs[ref].deepcopy()
++                        else:
++                            # Check if it's a special page (genindex, search, or domain index)
++                            if ref in ('genindex', 'modindex', 'search') or ref in {
++                                    f'{domain.name}-{index.name}'
++                                    for domain in self.env.domains.values()
++                                    for index in domain.indices}:
++                                if title is None:
++                                    if ref == 'genindex':
++                                        title = _('Index')
++                                    elif ref == 'modindex':
++                                        title = _('Module Index')
++                                    elif ref == 'search':
++                                        title = _('Search Page')
++                                    else:
++                                        # For domain indices, try to get the localname
++                                        for domain in self.env.domains.values():
++                                            for index in domain.indices:
++                                                if f'{domain.name}-{index.name}' == ref:
++                                                    title = index.localname
++                                                    break
++                                            if title:
++                                                break
++                                        if not title:
++                                            title = ref
++                                reference = nodes.reference('', '', internal=True,
++                                                            refuri=ref,
++                                                            anchorname='',
++                                                            *[nodes.Text(title)])
++                                para = addnodes.compact_paragraph('', '', reference)
++                                item = nodes.list_item('', para)
++                                toc = nodes.bullet_list('', item)
++                                entries.extend(toc.children)
++                                continue
++                            else:
++                                raise KeyError(ref)
+                         maxdepth = self.env.metadata[ref].get('tocdepth', 0)
+                         if ref not in toctree_ancestors or (prune and maxdepth > 0):
+                             self._toctree_prune(toc, 2, maxdepth, collapse)

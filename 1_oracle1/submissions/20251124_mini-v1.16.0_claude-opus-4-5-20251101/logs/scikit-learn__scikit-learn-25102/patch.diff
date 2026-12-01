@@ -1,0 +1,202 @@
+diff --git a/sklearn/utils/_set_output.py b/sklearn/utils/_set_output.py
+index 335773c6a..806ccc8ec 100644
+--- a/sklearn/utils/_set_output.py
++++ b/sklearn/utils/_set_output.py
+@@ -1,6 +1,7 @@
+ from functools import wraps
+ 
+ from scipy.sparse import issparse
++import numpy as np
+ 
+ from . import check_pandas_support
+ from .._config import get_config
+@@ -12,6 +13,7 @@ def _wrap_in_pandas_container(
+     *,
+     columns,
+     index=None,
++    dtypes=None,
+ ):
+     """Create a Pandas DataFrame.
+ 
+@@ -36,6 +38,10 @@ def _wrap_in_pandas_container(
+     index : array-like, default=None
+         Index for data.
+ 
++    dtypes : dict, default=None
++        Data types for the columns. If `None`, the dtypes are inferred from
++        `data_to_wrap`.
++
+     Returns
+     -------
+     dataframe : DataFrame
+@@ -57,9 +63,113 @@ def _wrap_in_pandas_container(
+             data_to_wrap.columns = columns
+         if index is not None:
+             data_to_wrap.index = index
++        # dtypes are not changed for DataFrames that are already DataFrames
+         return data_to_wrap
+ 
+-    return pd.DataFrame(data_to_wrap, index=index, columns=columns)
++    df = pd.DataFrame(data_to_wrap, index=index, columns=columns)
++
++    if dtypes is not None:
++        # Preserve dtypes for columns that exist in both input and output
++        # Only cast if the dtype conversion is "safe" (won't cause data loss)
++        for col_name, dtype in dtypes.items():
++            if col_name in df.columns:
++                # Get the current dtype of the column
++                current_dtype = df[col_name].dtype
++                
++                # Check if we should preserve the original dtype
++                if _is_pandas_dtype_castable(current_dtype, dtype):
++                    try:
++                        df[col_name] = df[col_name].astype(dtype, copy=False)
++                    except (ValueError, TypeError):
++                        # If conversion fails, keep the inferred dtype
++                        pass
++
++    return df
++
++
++def _is_pandas_dtype_castable(from_dtype, to_dtype):
++    """Check if casting from `from_dtype` to `to_dtype` is safe.
++    
++    This function determines if we should attempt to cast a column from
++    `from_dtype` to `to_dtype` when preserving dtypes from the original
++    input DataFrame.
++    
++    Parameters
++    ----------
++    from_dtype : dtype
++        The current dtype of the column (after transformation).
++    to_dtype : dtype
++        The original dtype of the column (from input DataFrame).
++        
++    Returns
++    -------
++    bool
++        True if the cast should be attempted, False otherwise.
++    """
++    pd = check_pandas_support("Setting output container to 'pandas'")
++    
++    # If dtypes are the same, no need to cast but return True to allow it
++    if from_dtype == to_dtype:
++        return True
++    
++    # Always preserve categorical dtypes - they contain semantic information
++    if isinstance(to_dtype, pd.CategoricalDtype):
++        return True
++    
++    # Preserve object dtype (strings)
++    if to_dtype == np.object_ or str(to_dtype) == "object":
++        return True
++    
++    # Handle pandas extension dtypes (like Int64, Float64, etc.)
++    # These are nullable dtypes and should be preserved
++    if hasattr(pd, "api") and hasattr(pd.api, "types"):
++        if pd.api.types.is_extension_array_dtype(to_dtype):
++            # Check if the extension dtype is numeric
++            if hasattr(to_dtype, "kind"):
++                to_kind = to_dtype.kind
++            elif hasattr(to_dtype, "numpy_dtype"):
++                to_kind = to_dtype.numpy_dtype.kind
++            elif hasattr(to_dtype, "_is_numeric") and to_dtype._is_numeric:
++                # For numeric extension types, check if from_dtype is also numeric
++                try:
++                    from_kind = np.dtype(from_dtype).kind
++                    if from_kind in ('i', 'u', 'f'):
++                        return True
++                except (TypeError, AttributeError):
++                    pass
++                return False
++            else:
++                # For non-numeric extension types, allow the cast
++                return True
++            
++            try:
++                from_kind = np.dtype(from_dtype).kind
++            except (TypeError, AttributeError):
++                return False
++            
++            # Allow cast if both are numeric
++            if from_kind in ('i', 'u', 'f') and to_kind in ('i', 'u', 'f'):
++                return True
++            return False
++    
++    # For standard numpy dtypes, check type compatibility
++    try:
++        from_kind = np.dtype(from_dtype).kind
++        to_kind = np.dtype(to_dtype).kind
++    except (TypeError, AttributeError):
++        # If we can't determine the kind, don't cast
++        return False
++    
++    # Float to float: allow (e.g., float64 -> float16)
++    if from_kind == 'f' and to_kind == 'f':
++        return True
++    
++    # Int to int: allow (e.g., int64 -> int32)
++    if from_kind in ('i', 'u') and to_kind in ('i', 'u'):
++        return True
++    
++    # Don't cast between different type families (e.g., float to int)
++    return False
+ 
+ 
+ def _get_output_config(method, estimator=None):
+@@ -127,10 +237,18 @@ def _wrap_data_with_container(method, data_to_wrap, original_input, estimator):
+         return data_to_wrap
+ 
+     # dense_config == "pandas"
++    # Extract dtypes from original input if it's a DataFrame
++    pd = check_pandas_support("Setting output container to 'pandas'")
++    if isinstance(original_input, pd.DataFrame):
++        dtypes = original_input.dtypes.to_dict()
++    else:
++        dtypes = None
++
+     return _wrap_in_pandas_container(
+         data_to_wrap=data_to_wrap,
+         index=getattr(original_input, "index", None),
+         columns=estimator.get_feature_names_out,
++        dtypes=dtypes,
+     )
+ 
+ 
+diff --git a/test_dtype_change.py b/test_dtype_change.py
+new file mode 100644
+index 000000000..2f26a4224
+--- /dev/null
++++ b/test_dtype_change.py
+@@ -0,0 +1,31 @@
++import numpy as np
++import pandas as pd
++from sklearn.preprocessing import StandardScaler
++
++# Test case where StandardScaler changes int to float
++X = pd.DataFrame({
++    "a": [1, 2, 3, 4],
++    "b": [4, 5, 6, 7],
++}, dtype=np.int32)
++print("Input dtypes:")
++print(X.dtypes)
++print()
++
++# Without set_output
++scaler = StandardScaler()
++X_out_np = scaler.fit_transform(X)
++print("Output without set_output (numpy):")
++print(f"dtype: {X_out_np.dtype}")
++print()
++
++# With set_output
++scaler2 = StandardScaler()
++scaler2.set_output(transform="pandas")
++X_out_pd = scaler2.fit_transform(X)
++print("Output with set_output (pandas):")
++print(X_out_pd.dtypes)
++print()
++
++# The output should be float64 because StandardScaler converts to float
++# Our dtype preservation will try to convert back to int32, but this might fail
++# or produce incorrect results for standardized data

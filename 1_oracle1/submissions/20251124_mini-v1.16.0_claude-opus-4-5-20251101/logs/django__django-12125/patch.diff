@@ -1,0 +1,52 @@
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index 7d226955d5..ce1564c38a 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -1,4 +1,5 @@
+ import builtins
++import importlib
+ import collections.abc
+ import datetime
+ import decimal
+@@ -95,6 +96,18 @@ class DeconstructableSerializer(BaseSerializer):
+             imports = {"from django.db import models"}
+             name = "models.%s" % name
+         else:
++            # Check if the module path is actually a module or if it includes
++            # class names (for inner classes). We need to find the actual module.
++            parts = path.split(".")
++            for i in range(len(parts) - 1, 0, -1):
++                module_path = ".".join(parts[:i])
++                try:
++                    importlib.import_module(module_path)
++                    # Found a valid module
++                    module = module_path
++                    break
++                except ImportError:
++                    continue
+             imports = {"import %s" % module}
+             name = path
+         return name, imports
+@@ -143,7 +156,7 @@ class FunctionTypeSerializer(BaseSerializer):
+         if getattr(self.value, "__self__", None) and isinstance(self.value.__self__, type):
+             klass = self.value.__self__
+             module = klass.__module__
+-            return "%s.%s.%s" % (module, klass.__name__, self.value.__name__), {"import %s" % module}
++            return "%s.%s.%s" % (module, klass.__qualname__, self.value.__name__), {"import %s" % module}
+         # Further error checking
+         if self.value.__name__ == '<lambda>':
+             raise ValueError("Cannot serialize function: lambda")
+@@ -269,7 +282,12 @@ class TypeSerializer(BaseSerializer):
+             if module == builtins.__name__:
+                 return self.value.__name__, set()
+             else:
+-                return "%s.%s" % (module, self.value.__name__), {"import %s" % module}
++                # Check if this is a nested class (not a local class defined in a function)
++                # Local classes have '<locals>' in their __qualname__
++                if '<locals>' in self.value.__qualname__:
++                    # Use __name__ for local classes as they cannot be imported properly
++                    return "%s.%s" % (module, self.value.__name__), {"import %s" % module}
++                return "%s.%s" % (module, self.value.__qualname__), {"import %s" % module}
+ 
+ 
+ class UUIDSerializer(BaseSerializer):

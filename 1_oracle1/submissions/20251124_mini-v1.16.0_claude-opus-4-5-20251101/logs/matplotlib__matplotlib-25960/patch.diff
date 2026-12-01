@@ -1,0 +1,91 @@
+diff --git a/fix.py b/fix.py
+new file mode 100644
+index 0000000000..30f8e72fdf
+--- /dev/null
++++ b/fix.py
+@@ -0,0 +1,31 @@
++# This is the fix for _redo_transform_rel_fig method
++
++# The current implementation (lines 2275-2287):
++"""
++        # need to figure out *where* this subplotspec is.
++        gs = self._subplotspec.get_gridspec()
++        wr = np.asarray(gs.get_width_ratios())
++        hr = np.asarray(gs.get_height_ratios())
++        dx = wr[self._subplotspec.colspan].sum() / wr.sum()
++        dy = hr[self._subplotspec.rowspan].sum() / hr.sum()
++        x0 = wr[:self._subplotspec.colspan.start].sum() / wr.sum()
++        y0 = 1 - hr[:self._subplotspec.rowspan.stop].sum() / hr.sum()
++        if self.bbox_relative is None:
++            self.bbox_relative = Bbox.from_bounds(x0, y0, dx, dy)
++        else:
++            self.bbox_relative.p0 = (x0, y0)
++            self.bbox_relative.p1 = (x0 + dx, y0 + dy)
++"""
++
++# The fix should use get_grid_positions from the GridSpec
++# but with left=0, right=1, bottom=0, top=1 and the actual wspace/hspace
++
++# Looking at get_grid_positions, we can see that it calculates positions
++# based on the subplot parameters. We need to replicate this logic
++# but use the GridSpec's wspace and hspace values.
++
++# The simplest fix is to use the SubplotSpec's get_position method
++# but we need to handle the fact that it uses the figure's subplot parameters.
++
++# Actually, looking more carefully at the code, I see that the GridSpec
++# stores wspace and hspace as attributes. We can use these directly.
+diff --git a/lib/matplotlib/figure.py b/lib/matplotlib/figure.py
+index dab2bc4a5a..605f2ba2dc 100644
+--- a/lib/matplotlib/figure.py
++++ b/lib/matplotlib/figure.py
+@@ -2274,17 +2274,43 @@ class SubFigure(FigureBase):
+             return
+         # need to figure out *where* this subplotspec is.
+         gs = self._subplotspec.get_gridspec()
++        nrows, ncols = gs.get_geometry()
+         wr = np.asarray(gs.get_width_ratios())
+         hr = np.asarray(gs.get_height_ratios())
+-        dx = wr[self._subplotspec.colspan].sum() / wr.sum()
+-        dy = hr[self._subplotspec.rowspan].sum() / hr.sum()
+-        x0 = wr[:self._subplotspec.colspan.start].sum() / wr.sum()
+-        y0 = 1 - hr[:self._subplotspec.rowspan.stop].sum() / hr.sum()
++        # Get wspace and hspace from the GridSpec
++        # These may be None, in which case we default to 0
++        wspace = getattr(gs, 'wspace', 0) or 0
++        hspace = getattr(gs, 'hspace', 0) or 0
++        # Calculate cell widths and separators
++        cell_w = 1 / (ncols + wspace * (ncols - 1))
++        sep_w = wspace * cell_w
++        norm = cell_w * ncols / wr.sum()
++        cell_widths = [r * norm for r in wr]
++        sep_widths = [0] + ([sep_w] * (ncols - 1))
++        cell_ws = np.cumsum(np.column_stack([sep_widths, cell_widths]).flat)
++        # Calculate cell heights and separators
++        cell_h = 1 / (nrows + hspace * (nrows - 1))
++        sep_h = hspace * cell_h
++        norm = cell_h * nrows / hr.sum()
++        cell_heights = [r * norm for r in hr]
++        sep_heights = [0] + ([sep_h] * (nrows - 1))
++        cell_hs = np.cumsum(np.column_stack([sep_heights, cell_heights]).flat)
++        # Get positions for all cells
++        fig_tops, fig_bottoms = (1 - cell_hs).reshape((-1, 2)).T
++        fig_lefts, fig_rights = (cell_ws).reshape((-1, 2)).T
++        # Get the row and column indices for this subplotspec
++        rowspan = self._subplotspec.rowspan
++        colspan = self._subplotspec.colspan
++        # Calculate the bounding box for this subplotspec
++        x0 = fig_lefts[colspan.start]
++        x1 = fig_rights[colspan.stop - 1]
++        y0 = fig_bottoms[rowspan.stop - 1]
++        y1 = fig_tops[rowspan.start]
+         if self.bbox_relative is None:
+-            self.bbox_relative = Bbox.from_bounds(x0, y0, dx, dy)
++            self.bbox_relative = Bbox.from_extents(x0, y0, x1, y1)
+         else:
+             self.bbox_relative.p0 = (x0, y0)
+-            self.bbox_relative.p1 = (x0 + dx, y0 + dy)
++            self.bbox_relative.p1 = (x1, y1)
+ 
+     def get_constrained_layout(self):
+         """

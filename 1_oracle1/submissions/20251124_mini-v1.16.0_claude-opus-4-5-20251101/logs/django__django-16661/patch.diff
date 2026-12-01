@@ -1,0 +1,81 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 5240b07cd6..7a7e83694e 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -454,6 +454,7 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):
+ 
+         relation_parts = []
+         prev_field = None
++        skipped_parts = []
+         for part in lookup.split(LOOKUP_SEP):
+             try:
+                 field = model._meta.get_field(part)
+@@ -468,7 +469,14 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):
+                 prev_field.is_relation
+                 and field not in prev_field.path_infos[-1].target_fields
+             ):
++                # Add any skipped parts first
++                relation_parts.extend(skipped_parts)
++                skipped_parts = []
+                 relation_parts.append(part)
++            elif getattr(field, "path_infos", None):
++                # This is a target field that is also a relation.
++                # We might need to traverse through it, so track it.
++                skipped_parts.append(part)
+             if not getattr(field, "path_infos", None):
+                 # This is not a relational field, so further parts
+                 # must be transforms.
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..7373b4a10e
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,48 @@
++import os
++import django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++# Setup Django
++django.setup()
++
++from django.db import models
++from django.contrib.admin import ModelAdmin
++from django.contrib.admin.sites import AdminSite
++from django.test.utils import isolate_apps
++
++@isolate_apps('modeladmin')
++def test_lookup_allowed_foreign_primary():
++    class Country(models.Model):
++        name = models.CharField(max_length=256)
++        class Meta:
++            app_label = 'modeladmin'
++
++    class Place(models.Model):
++        country = models.ForeignKey(Country, models.CASCADE)
++        class Meta:
++            app_label = 'modeladmin'
++
++    class Restaurant(models.Model):
++        place = models.OneToOneField(Place, models.CASCADE, primary_key=True)
++        class Meta:
++            app_label = 'modeladmin'
++
++    class Waiter(models.Model):
++        restaurant = models.ForeignKey(Restaurant, models.CASCADE)
++        class Meta:
++            app_label = 'modeladmin'
++
++    class WaiterAdmin(ModelAdmin):
++        list_filter = [
++            'restaurant__place__country',
++        ]
++
++    site = AdminSite()
++    ma = WaiterAdmin(Waiter, site)
++    result = ma.lookup_allowed('restaurant__place__country', 'test_value')
++    print(f"lookup_allowed('restaurant__place__country', 'test_value') = {result}")
++    assert result == True, f"Expected True, got {result}"
++    print("Test passed!")
++
++if __name__ == '__main__':
++    test_lookup_allowed_foreign_primary()

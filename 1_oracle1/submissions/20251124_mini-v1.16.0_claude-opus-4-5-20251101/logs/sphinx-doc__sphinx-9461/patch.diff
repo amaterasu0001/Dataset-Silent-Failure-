@@ -1,0 +1,100 @@
+diff --git a/sphinx/domains/python.py b/sphinx/domains/python.py
+index d79de154e..f93449309 100644
+--- a/sphinx/domains/python.py
++++ b/sphinx/domains/python.py
+@@ -852,6 +852,7 @@ class PyProperty(PyObject):
+     option_spec = PyObject.option_spec.copy()
+     option_spec.update({
+         'abstractmethod': directives.flag,
++        'classmethod': directives.flag,
+         'type': directives.unchanged,
+     })
+ 
+@@ -869,6 +870,8 @@ class PyProperty(PyObject):
+         if 'abstractmethod' in self.options:
+             prefix.insert(0, 'abstract')
+ 
++        if 'classmethod' in self.options:
++            prefix.insert(0, 'class')
+         return ' '.join(prefix) + ' '
+ 
+     def get_index_text(self, modname: str, name_cls: Tuple[str, str]) -> str:
+diff --git a/sphinx/ext/autodoc/__init__.py b/sphinx/ext/autodoc/__init__.py
+index 1cecb1f79..89ec774cc 100644
+--- a/sphinx/ext/autodoc/__init__.py
++++ b/sphinx/ext/autodoc/__init__.py
+@@ -731,6 +731,16 @@ class Documenter:
+                 if cls_doc == doc:
+                     doc = None
+ 
++            # Check if the member is a classmethod property and get docstring from property
++            if inspect.isclass(self.object):
++                cls_dict_obj = self.object.__dict__.get(membername)
++                if inspect.isclassmethod_property(cls_dict_obj):
++                    doc = getdoc(cls_dict_obj.__func__, self.get_attr,
++                                 self.config.autodoc_inherit_docstrings,
++                                 self.parent, self.object_name)
++                    if not isinstance(doc, str):
++                        doc = None
++
+             if isinstance(obj, ObjectMember) and obj.docstring:
+                 # hack for ClassDocumenter to inject docstring via ObjectMember
+                 doc = obj.docstring
+@@ -2661,7 +2671,28 @@ class PropertyDocumenter(DocstringStripSignatureMixin, ClassLevelDocumenter):  #
+     @classmethod
+     def can_document_member(cls, member: Any, membername: str, isattr: bool, parent: Any
+                             ) -> bool:
+-        return inspect.isproperty(member) and isinstance(parent, ClassDocumenter)
++        if isinstance(parent, ClassDocumenter):
++            if inspect.isproperty(member):
++                return True
++            # classmethod property
++            if hasattr(parent.object, "__dict__"):
++                obj = parent.object.__dict__.get(membername)
++                if inspect.isclassmethod_property(obj):
++                    return True
++        return False
++
++    def import_object(self, raiseerror: bool = False) -> bool:
++        """Check the exisitence of uninitialized instance attribute when failed to import
++        the attribute."""
++        ret = super().import_object(raiseerror)
++        if ret and hasattr(self.parent, "__dict__"):
++            obj = self.parent.__dict__.get(self.object_name)
++            if inspect.isclassmethod_property(obj):
++                self.object = obj.__func__
++                self.isclassmethod = True
++                return True
++        self.isclassmethod = False
++        return ret
+ 
+     def document_members(self, all_members: bool = False) -> None:
+         pass
+@@ -2673,6 +2704,8 @@ class PropertyDocumenter(DocstringStripSignatureMixin, ClassLevelDocumenter):  #
+     def add_directive_header(self, sig: str) -> None:
+         super().add_directive_header(sig)
+         sourcename = self.get_sourcename()
++        if self.isclassmethod:
++            self.add_line('   :classmethod:', sourcename)
+         if inspect.isabstractmethod(self.object):
+             self.add_line('   :abstractmethod:', sourcename)
+ 
+diff --git a/sphinx/util/inspect.py b/sphinx/util/inspect.py
+index 23dd9e930..393c625c9 100644
+--- a/sphinx/util/inspect.py
++++ b/sphinx/util/inspect.py
+@@ -393,6 +393,14 @@ def isproperty(obj: Any) -> bool:
+     return isinstance(obj, property)
+ 
+ 
++
++def isclassmethod_property(obj: Any) -> bool:
++    """Check if the object is classmethod property."""
++    if isinstance(obj, classmethod):
++        return isinstance(obj.__func__, property)
++    return False
++
++
+ def isgenericalias(obj: Any) -> bool:
+     """Check if the object is GenericAlias."""
+     if (hasattr(typing, '_GenericAlias') and  # only for py37+

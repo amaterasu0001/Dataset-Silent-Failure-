@@ -1,0 +1,53 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index be0deb90b0..b60e821df6 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -2448,6 +2448,16 @@ def prefetch_one_level(instances, prefetcher, lookup, level):
+     # The 'values to be matched' must be hashable as they will be used
+     # in a dictionary.
+ 
++    db_queryset = lookup.get_current_queryset(level)
++    # Handle sliced querysets: extract slice info and clear it from the queryset
++    # so that filtering can be applied. The slice will be applied per-instance.
++    slice_low = slice_high = None
++    if db_queryset is not None and db_queryset.query.is_sliced:
++        slice_low = db_queryset.query.low_mark
++        slice_high = db_queryset.query.high_mark
++        db_queryset = db_queryset._chain()
++        db_queryset.query.clear_limits()
++
+     (
+         rel_qs,
+         rel_obj_attr,
+@@ -2455,7 +2465,7 @@ def prefetch_one_level(instances, prefetcher, lookup, level):
+         single,
+         cache_name,
+         is_descriptor,
+-    ) = prefetcher.get_prefetch_queryset(instances, lookup.get_current_queryset(level))
++    ) = prefetcher.get_prefetch_queryset(instances, db_queryset)
+     # We have to handle the possibility that the QuerySet we just got back
+     # contains some prefetch_related lookups. We don't want to trigger the
+     # prefetch_related functionality by evaluating the query. Rather, we need
+@@ -2479,6 +2489,11 @@ def prefetch_one_level(instances, prefetcher, lookup, level):
+         rel_attr_val = rel_obj_attr(rel_obj)
+         rel_obj_cache.setdefault(rel_attr_val, []).append(rel_obj)
+ 
++    # Apply slice to per-instance results if the original queryset was sliced
++    if slice_high is not None or slice_low:
++        for key in rel_obj_cache:
++            rel_obj_cache[key] = rel_obj_cache[key][slice_low:slice_high]
++
+     to_attr, as_attr = lookup.get_current_to_attr(level)
+     # Make sure `to_attr` does not conflict with a field.
+     if as_attr and instances:
+@@ -2520,7 +2535,9 @@ def prefetch_one_level(instances, prefetcher, lookup, level):
+             else:
+                 manager = getattr(obj, to_attr)
+                 if leaf and lookup.queryset is not None:
+-                    qs = manager._apply_rel_filters(lookup.queryset)
++                    # Use the unsliced queryset (db_queryset) for filtering
++                    # since the original lookup.queryset may be sliced.
++                    qs = manager._apply_rel_filters(db_queryset)
+                 else:
+                     qs = manager.get_queryset()
+                 qs._result_cache = vals

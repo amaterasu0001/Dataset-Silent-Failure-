@@ -1,0 +1,74 @@
+diff --git a/django/db/models/functions/math.py b/django/db/models/functions/math.py
+index 304e112225..15915f4b7c 100644
+--- a/django/db/models/functions/math.py
++++ b/django/db/models/functions/math.py
+@@ -154,6 +154,9 @@ class Random(NumericOutputFieldMixin, Func):
+     def as_sqlite(self, compiler, connection, **extra_context):
+         return super().as_sql(compiler, connection, function='RAND', **extra_context)
+ 
++    def get_group_by_cols(self, alias=None):
++        return []
++
+ 
+ class Round(Transform):
+     function = 'ROUND'
+diff --git a/test_random_order.py b/test_random_order.py
+new file mode 100644
+index 0000000000..4d11ac71e9
+--- /dev/null
++++ b/test_random_order.py
+@@ -0,0 +1,54 @@
++import os
++import django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++# Setup Django
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Count
++
++# Create test models
++from django.db import models
++
++class Thing(models.Model):
++    class Meta:
++        app_label = 'test_app'
++
++class Related(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test_app'
++
++# Create the tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Thing)
++    schema_editor.create_model(Related)
++
++# Create test data
++t = Thing.objects.create()
++rs = [Related.objects.create(thing=t) for _ in range(2)]
++
++# Test 1: Normal aggregation with order_by on the aggregated field
++print("Test 1: order_by('rc')")
++qs1 = Thing.objects.annotate(rc=Count('related')).order_by('rc').values('id', 'rc')
++print(f"Query: {qs1.query}")
++print(f"Result: {list(qs1)}")
++print()
++
++# Test 2: order_by on related field (expected to break grouping)
++print("Test 2: order_by('related')")
++qs2 = Thing.objects.annotate(rc=Count('related')).order_by('related').values('id', 'rc')
++print(f"Query: {qs2.query}")
++print(f"Result: {list(qs2)}")
++print()
++
++# Test 3: order_by('?') - this is the bug
++print("Test 3: order_by('?') - BUG")
++qs3 = Thing.objects.annotate(rc=Count('related')).order_by('?').values('id', 'rc')
++print(f"Query: {qs3.query}")
++print(f"Result: {list(qs3)}")
++print()
++
++# Expected: Test 3 should return [{'id': 1, 'rc': 2}] like Test 1
++# But it returns [{'id': 1, 'rc': 1}, {'id': 1, 'rc': 1}] due to the bug

@@ -1,0 +1,146 @@
+diff --git a/django/db/models/sql/datastructures.py b/django/db/models/sql/datastructures.py
+index 1edf040e82..b76355cadc 100644
+--- a/django/db/models/sql/datastructures.py
++++ b/django/db/models/sql/datastructures.py
+@@ -156,13 +156,18 @@ class Join:
+     def __eq__(self, other):
+         if not isinstance(other, Join):
+             return NotImplemented
+-        return self.identity == other.identity
++        return self.identity[:-1] == other.identity[:-1]
+ 
+     def __hash__(self):
+         return hash(self.identity)
+ 
+     def equals(self, other):
+-        # Ignore filtered_relation in equality check.
++        # When both joins have a filtered_relation, compare them.
++        # This is to allow multiple FilteredRelation instances for the same
++        # relation with different conditions to create separate joins.
++        if self.filtered_relation and other.filtered_relation:
++            return self.identity == other.identity
++        # Otherwise, ignore filtered_relation in equality check.
+         return self.identity[:-1] == other.identity[:-1]
+ 
+     def demote(self):
+@@ -211,10 +216,10 @@ class BaseTable:
+     def __eq__(self, other):
+         if not isinstance(other, BaseTable):
+             return NotImplemented
+-        return self.identity == other.identity
++        return self.identity[:-1] == other.identity[:-1]
+ 
+     def __hash__(self):
+         return hash(self.identity)
+ 
+     def equals(self, other):
+-        return self.identity == other.identity
++        return self.identity[:-1] == other.identity[:-1]
+diff --git a/test_filtered_relation_issue.py b/test_filtered_relation_issue.py
+new file mode 100644
+index 0000000000..d8bc7ed221
+--- /dev/null
++++ b/test_filtered_relation_issue.py
+@@ -0,0 +1,102 @@
++import os
++import sys
++
++# Add the tests directory to the path
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++import django
++from django.conf import settings
++
++# Configure settings
++settings.DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++settings.INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'filtered_relation',
++]
++settings.DEFAULT_AUTO_FIELD = 'django.db.models.AutoField'
++settings.USE_TZ = False
++
++django.setup()
++
++# Create the database tables
++from django.core.management import call_command
++call_command('migrate', '--run-syncdb', verbosity=0)
++
++from django.db.models import FilteredRelation, Q, F, Case, When
++from filtered_relation.models import Author, Book, Editor
++
++print("Testing multiple FilteredRelation with same relation but different conditions...")
++print()
++
++# Create test data
++Author.objects.all().delete()
++Book.objects.all().delete()
++Editor.objects.all().delete()
++
++editor_a = Editor.objects.create(name='Editor A')
++editor_b = Editor.objects.create(name='Editor B')
++
++author1 = Author.objects.create(name='Alice')
++author2 = Author.objects.create(name='Jane')
++
++book1 = Book.objects.create(title='Poem by Alice', editor=editor_a, author=author1)
++book2 = Book.objects.create(title='The book by Jane A', editor=editor_b, author=author2)
++book3 = Book.objects.create(title='The book by Jane B', editor=editor_b, author=author2)
++book4 = Book.objects.create(title='The book by Alice', editor=editor_a, author=author1)
++
++print("Test: Multiple FilteredRelation with same relation but different conditions")
++print()
++
++# This is the problematic query - two FilteredRelation on the same 'book' relation
++# but with different conditions
++qs = Author.objects.annotate(
++    book_title_alice=FilteredRelation(
++        "book",
++        condition=Q(book__title__icontains="alice")
++    ),
++    book_title_jane=FilteredRelation(
++        "book",
++        condition=Q(book__title__icontains="jane")
++    ),
++).annotate(
++    alice_book_title=F("book_title_alice__title"),
++    jane_book_title=F("book_title_jane__title"),
++)
++
++print("SQL Query:")
++print(qs.query)
++print()
++
++# Count the number of JOINs in the query
++sql = str(qs.query)
++join_count = sql.upper().count(' JOIN ')
++print(f"Number of JOINs in query: {join_count}")
++print(f"Expected: 2 JOINs (one for book_title_alice, one for book_title_jane)")
++print()
++
++# Check if both aliases are present
++if 'book_title_alice' in sql and 'book_title_jane' in sql:
++    print("Both aliases (book_title_alice and book_title_jane) are present in the query")
++else:
++    print("ERROR: Not all aliases are present in the query!")
++    if 'book_title_alice' not in sql:
++        print("  - book_title_alice is MISSING")
++    if 'book_title_jane' not in sql:
++        print("  - book_title_jane is MISSING")
++
++print()
++print("Results:")
++for a in qs:
++    print(f"  {a.name}: alice_book_title={a.alice_book_title}, jane_book_title={a.jane_book_title}")
++
++print()
++print("Expected results:")
++print("  Alice: alice_book_title='Poem by Alice' or 'The book by Alice', jane_book_title=None")
++print("  Jane: alice_book_title=None, jane_book_title='The book by Jane A' or 'The book by Jane B'")

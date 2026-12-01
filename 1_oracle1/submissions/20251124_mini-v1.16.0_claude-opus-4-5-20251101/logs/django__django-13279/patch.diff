@@ -1,0 +1,67 @@
+diff --git a/django/contrib/sessions/backends/base.py b/django/contrib/sessions/backends/base.py
+index b5453160a5..c8dc0a05da 100644
+--- a/django/contrib/sessions/backends/base.py
++++ b/django/contrib/sessions/backends/base.py
+@@ -106,8 +106,17 @@ class SessionBase:
+         key_salt = "django.contrib.sessions" + self.__class__.__name__
+         return salted_hmac(key_salt, value).hexdigest()
+ 
++    def _legacy_encode(self, session_dict):
++        # RemovedInDjango40Warning.
++        serialized = self.serializer().dumps(session_dict)
++        hash = self._hash(serialized)
++        return base64.b64encode(hash.encode() + b':' + serialized).decode('ascii')
++
+     def encode(self, session_dict):
+         "Return the given session dictionary serialized and encoded as a string."
++        # RemovedInDjango40Warning: DEFAULT_HASHING_ALGORITHM will be removed.
++        if settings.DEFAULT_HASHING_ALGORITHM == 'sha1':
++            return self._legacy_encode(session_dict)
+         return signing.dumps(
+             session_dict, salt=self.key_salt, serializer=self.serializer,
+             compress=True,
+diff --git a/fix_session.py b/fix_session.py
+new file mode 100644
+index 0000000000..b0aa3fd1dd
+--- /dev/null
++++ b/fix_session.py
+@@ -0,0 +1,39 @@
++import re
++
++# Read the file
++with open('/testbed/django/contrib/sessions/backends/base.py', 'r') as f:
++    content = f.read()
++
++# Find the encode method and add the _legacy_encode method before it
++# Then modify encode to use _legacy_encode when DEFAULT_HASHING_ALGORITHM == 'sha1'
++
++old_encode = '''    def encode(self, session_dict):
++        "Return the given session dictionary serialized and encoded as a string."
++        return signing.dumps(
++            session_dict, salt=self.key_salt, serializer=self.serializer,
++            compress=True,
++        )'''
++
++new_encode = '''    def _legacy_encode(self, session_dict):
++        # RemovedInDjango40Warning.
++        serialized = self.serializer().dumps(session_dict)
++        hash = self._hash(serialized)
++        return base64.b64encode(hash.encode() + b':' + serialized).decode('ascii')
++
++    def encode(self, session_dict):
++        "Return the given session dictionary serialized and encoded as a string."
++        # RemovedInDjango40Warning: DEFAULT_HASHING_ALGORITHM will be removed.
++        if settings.DEFAULT_HASHING_ALGORITHM == 'sha1':
++            return self._legacy_encode(session_dict)
++        return signing.dumps(
++            session_dict, salt=self.key_salt, serializer=self.serializer,
++            compress=True,
++        )'''
++
++content = content.replace(old_encode, new_encode)
++
++# Write the file back
++with open('/testbed/django/contrib/sessions/backends/base.py', 'w') as f:
++    f.write(content)
++
++print("Fix applied successfully!")

@@ -1,0 +1,176 @@
+diff --git a/astropy/io/fits/card.py b/astropy/io/fits/card.py
+index 1b3285ddce..e0bc4444fc 100644
+--- a/astropy/io/fits/card.py
++++ b/astropy/io/fits/card.py
+@@ -871,7 +871,7 @@ class Card(_Verify):
+                 valuecomment = "".join(values)
+             else:
+                 # CONTINUE card
+-                valuecomment = f"'{''.join(values)}' / {' '.join(comments)}"
++                valuecomment = f"'{''.join(values).replace(chr(39), chr(39)*2)}' / {' '.join(comments)}"
+             return keyword, valuecomment
+ 
+         if self.keyword in self._special_keywords:
+@@ -1058,7 +1058,7 @@ class Card(_Verify):
+ 
+         # do the value string
+         value = self._value.replace("'", "''")
+-        words = _words_group(value, value_length)
++        words = _words_group_with_quotes(value, value_length)
+         for idx, word in enumerate(words):
+             if idx == 0:
+                 headstr = "{:{len}}= ".format(self.keyword, len=KEYWORD_LENGTH)
+@@ -1330,3 +1330,44 @@ def _pad(input):
+     else:
+         strlen = _len % Card.length
+         return input + " " * (Card.length - strlen)
++
++
++def _words_group_with_quotes(s, width):
++    """
++    Split a long string into parts where each part is no longer than ``width``,
++    and where ``''`` (escaped single quotes) are not split across parts.
++
++    This is a wrapper around _words_group that adjusts split points to avoid
++    breaking '' sequences. It preserves the word-boundary splitting behavior
++    of _words_group while ensuring that escaped single quotes are not split.
++    """
++    # Use the original _words_group to get the initial split
++    words = _words_group(s, width)
++    
++    # Now adjust any splits that break '' sequences
++    # We need to move quotes from the end of one word to the start of the next
++    # if the word ends with an odd number of quotes
++    result = []
++    carry = ""
++    
++    for i, word in enumerate(words):
++        word = carry + word
++        carry = ""
++        
++        # Check if this word ends with an odd number of quotes
++        # If so, we need to move one quote to the next word
++        if i < len(words) - 1:  # Not the last word
++            quote_count = 0
++            j = len(word) - 1
++            while j >= 0 and word[j] == "'":
++                quote_count += 1
++                j -= 1
++            
++            if quote_count % 2 == 1:
++                # Move one quote to the next word
++                carry = "'"
++                word = word[:-1]
++        
++        result.append(word)
++    
++    return result
+diff --git a/fix_function.py b/fix_function.py
+new file mode 100644
+index 0000000000..eb74999223
+--- /dev/null
++++ b/fix_function.py
+@@ -0,0 +1,92 @@
++# Read the file
++with open('/testbed/astropy/io/fits/card.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the _words_group_with_quotes function
++old_function = '''def _words_group_with_quotes(s, width):
++    """
++    Split a long string into parts where each part is no longer than ``width``,
++    and where ``''`` (escaped single quotes) are not split across parts.
++
++    Similar to _words_group but ensures that paired single quotes are kept together.
++    This is used for splitting long string values in FITS cards where single
++    quotes are escaped by doubling them.
++    """
++    words = []
++    slen = len(s)
++
++    if slen == 0:
++        return ['']
++
++    idx = 0
++    while idx < slen:
++        # Find the end of this segment
++        end = min(idx + width, slen)
++
++        # If we're not at the end of the string, check if we're splitting a ''
++        if end < slen:
++            # Count consecutive quotes ending at position end
++            # We need to check if we're in the middle of a '' sequence
++            quote_count = 0
++            i = end - 1
++            while i >= idx and s[i] == "'":
++                quote_count += 1
++                i -= 1
++
++            # If odd number of quotes at the end, we're splitting a '' sequence
++            # Move the split point back by one to keep the '' together
++            if quote_count % 2 == 1:
++                end -= 1
++
++        words.append(s[idx:end])
++        idx = end
++
++    return words'''
++
++new_function = '''def _words_group_with_quotes(s, width):
++    """
++    Split a long string into parts where each part is no longer than ``width``,
++    and where ``''`` (escaped single quotes) are not split across parts.
++
++    This is a wrapper around _words_group that adjusts split points to avoid
++    breaking '' sequences. It preserves the word-boundary splitting behavior
++    of _words_group while ensuring that escaped single quotes are not split.
++    """
++    # Use the original _words_group to get the initial split
++    words = _words_group(s, width)
++    
++    # Now adjust any splits that break '' sequences
++    # We need to move quotes from the end of one word to the start of the next
++    # if the word ends with an odd number of quotes
++    result = []
++    carry = ""
++    
++    for i, word in enumerate(words):
++        word = carry + word
++        carry = ""
++        
++        # Check if this word ends with an odd number of quotes
++        # If so, we need to move one quote to the next word
++        if i < len(words) - 1:  # Not the last word
++            quote_count = 0
++            j = len(word) - 1
++            while j >= 0 and word[j] == "'":
++                quote_count += 1
++                j -= 1
++            
++            if quote_count % 2 == 1:
++                # Move one quote to the next word
++                carry = "'"
++                word = word[:-1]
++        
++        result.append(word)
++    
++    return result'''
++
++content = content.replace(old_function, new_function)
++
++# Write the file back
++with open('/testbed/astropy/io/fits/card.py', 'w') as f:
++    f.write(content)
++
++print("Function updated successfully!")
+diff --git a/pyproject.toml b/pyproject.toml
+index 243782fdfc..b2688da2a5 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",

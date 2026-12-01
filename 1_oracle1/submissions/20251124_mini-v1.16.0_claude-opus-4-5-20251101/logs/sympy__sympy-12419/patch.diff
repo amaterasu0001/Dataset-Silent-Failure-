@@ -1,0 +1,64 @@
+diff --git a/sympy/concrete/summations.py b/sympy/concrete/summations.py
+index 372487664c..48afead319 100644
+--- a/sympy/concrete/summations.py
++++ b/sympy/concrete/summations.py
+@@ -3,7 +3,7 @@
+ from sympy.concrete.expr_with_limits import AddWithLimits
+ from sympy.concrete.expr_with_intlimits import ExprWithIntLimits
+ from sympy.core.function import Derivative
+-from sympy.core.relational import Eq
++from sympy.core.relational import Eq, Ge, Le, Gt, Lt
+ from sympy.core.singleton import S
+ from sympy.core.symbol import Dummy, Wild, Symbol
+ from sympy.core.add import Add
+@@ -876,6 +876,33 @@ def eval_sum(f, limits):
+     if definite and (dif < 100):
+         return eval_sum_direct(f, (i, a, b))
+     if isinstance(f, Piecewise):
++        # Handle the case where the Piecewise condition is equivalent to the summation range
++        # This happens when summing KroneckerDelta over a symbolic range
++        from sympy.logic.boolalg import And
++        if len(f.args) == 2:
++            expr, cond = f.args[0]
++            _, default_cond = f.args[1]
++            if default_cond == True and f.args[1][0] == S.Zero:
++                # Check if cond is of the form (i >= a) & (i <= b)
++                if isinstance(cond, And) and len(cond.args) == 2:
++                    lower_bound = None
++                    upper_bound = None
++                    for arg in cond.args:
++                        if isinstance(arg, (Ge, Le, Gt, Lt)):
++                            if arg.lhs == i:
++                                if isinstance(arg, (Ge, Gt)):
++                                    lower_bound = arg.rhs if isinstance(arg, Ge) else arg.rhs + 1
++                                else:
++                                    upper_bound = arg.rhs if isinstance(arg, Le) else arg.rhs - 1
++                            elif arg.rhs == i:
++                                if isinstance(arg, (Le, Lt)):
++                                    lower_bound = arg.lhs if isinstance(arg, Le) else arg.lhs + 1
++                                else:
++                                    upper_bound = arg.lhs if isinstance(arg, Ge) else arg.lhs - 1
++                    if lower_bound is not None and upper_bound is not None:
++                        if lower_bound == a and upper_bound == b:
++                            # The condition is equivalent to the summation range
++                            return eval_sum(expr, limits)
+         return None
+     # Try to do it symbolically. Even when the number of terms is known,
+     # this can save time when b-a is big.
+diff --git a/sympy/matrices/expressions/matexpr.py b/sympy/matrices/expressions/matexpr.py
+index b4d759836e..1cb0cf4df5 100644
+--- a/sympy/matrices/expressions/matexpr.py
++++ b/sympy/matrices/expressions/matexpr.py
+@@ -476,10 +476,8 @@ def conjugate(self):
+         return self
+ 
+     def _entry(self, i, j):
+-        if i == j:
+-            return S.One
+-        else:
+-            return S.Zero
++        from sympy.functions.special.tensor_functions import KroneckerDelta
++        return KroneckerDelta(i, j)
+ 
+     def _eval_determinant(self):
+         return S.One

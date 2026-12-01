@@ -1,0 +1,67 @@
+diff --git a/sympy/parsing/sympy_parser.py b/sympy/parsing/sympy_parser.py
+index 52711d1324..042527925a 100644
+--- a/sympy/parsing/sympy_parser.py
++++ b/sympy/parsing/sympy_parser.py
+@@ -1110,6 +1110,14 @@ class EvaluateFalseTransformer(ast.NodeTransformer):
+         ast.BitAnd: 'And',
+         ast.BitXor: 'Not',
+     }
++    relational = {
++        ast.Lt: 'Lt',
++        ast.Gt: 'Gt',
++        ast.LtE: 'Le',
++        ast.GtE: 'Ge',
++        ast.Eq: 'Eq',
++        ast.NotEq: 'Ne',
++    }
+     functions = (
+         'Abs', 'im', 're', 'sign', 'arg', 'conjugate',
+         'acos', 'acot', 'acsc', 'asec', 'asin', 'atan',
+@@ -1192,6 +1200,47 @@ def visit_Call(self, node):
+             new_node.keywords.append(ast.keyword(arg='evaluate', value=ast.NameConstant(value=False, ctx=ast.Load())))
+         return new_node
+ 
++    def visit_Compare(self, node):
++        # Handle chained comparisons like 1 < 2 < 3
++        # by converting them to And(1 < 2, 2 < 3)
++        left = self.visit(node.left)
++        ops = node.ops
++        comparators = [self.visit(c) for c in node.comparators]
++
++        # Build individual comparisons
++        comparisons = []
++        current_left = left
++        for op, comparator in zip(ops, comparators):
++            if op.__class__ in self.relational:
++                sympy_class = self.relational[op.__class__]
++                comparison = ast.Call(
++                    func=ast.Name(id=sympy_class, ctx=ast.Load()),
++                    args=[current_left, comparator],
++                    keywords=[ast.keyword(arg='evaluate', value=ast.NameConstant(value=False, ctx=ast.Load()))],
++                    starargs=None,
++                    kwargs=None
++                )
++                comparisons.append(comparison)
++            else:
++                # For unsupported operators, return the original node
++                return node
++            current_left = comparator
++
++        if len(comparisons) == 1:
++            return comparisons[0]
++        else:
++            # Chain comparisons with And
++            result = comparisons[0]
++            for comparison in comparisons[1:]:
++                result = ast.Call(
++                    func=ast.Name(id='And', ctx=ast.Load()),
++                    args=[result, comparison],
++                    keywords=[ast.keyword(arg='evaluate', value=ast.NameConstant(value=False, ctx=ast.Load()))],
++                    starargs=None,
++                    kwargs=None
++                )
++            return result
++
+ 
+ _transformation = {  # items can be added but never re-ordered
+ 0: lambda_notation,

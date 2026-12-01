@@ -1,0 +1,75 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 81f8f79c71..b126f00192 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -1210,16 +1210,25 @@ class Exists(Subquery):
+         return clone
+ 
+     def as_sql(self, compiler, connection, template=None, **extra_context):
+-        query = self.query.exists(using=connection.alias)
+-        sql, params = super().as_sql(
+-            compiler,
+-            connection,
+-            template=template,
+-            query=query,
+-            **extra_context,
+-        )
+-        if self.negated:
+-            sql = 'NOT {}'.format(sql)
++        try:
++            query = self.query.exists(using=connection.alias)
++            sql, params = super().as_sql(
++                compiler,
++                connection,
++                template=template,
++                query=query,
++                **extra_context,
++            )
++        except EmptyResultSet:
++            if self.negated:
++                # NOT EXISTS(empty) = True
++                sql, params = compiler.compile(Value(True))
++            else:
++                # EXISTS(empty) = False
++                sql, params = compiler.compile(Value(False))
++        else:
++            if self.negated:
++                sql = 'NOT {}'.format(sql)
+         return sql, params
+ 
+     def select_format(self, compiler, sql, params):
+diff --git a/fix_exists.py b/fix_exists.py
+new file mode 100644
+index 0000000000..5a8649afca
+--- /dev/null
++++ b/fix_exists.py
+@@ -0,0 +1,29 @@
++# This script will apply the fix to the Exists class
++
++import_section = '''from django.core.exceptions import EmptyResultSet'''
++
++# The fix for Exists.as_sql method
++new_as_sql = '''    def as_sql(self, compiler, connection, template=None, **extra_context):
++        try:
++            query = self.query.exists(using=connection.alias)
++            sql, params = super().as_sql(
++                compiler,
++                connection,
++                template=template,
++                query=query,
++                **extra_context,
++            )
++        except EmptyResultSet:
++            if self.negated:
++                # NOT EXISTS(empty) = True
++                sql, params = compiler.compile(Value(True))
++            else:
++                # EXISTS(empty) = False
++                sql, params = compiler.compile(Value(False))
++        else:
++            if self.negated:
++                sql = 'NOT {}'.format(sql)
++        return sql, params'''
++
++print("New as_sql method:")
++print(new_as_sql)

@@ -1,0 +1,76 @@
+diff --git a/pylint/pyreverse/inspector.py b/pylint/pyreverse/inspector.py
+index 8fa122022..d9c562928 100644
+--- a/pylint/pyreverse/inspector.py
++++ b/pylint/pyreverse/inspector.py
+@@ -23,6 +23,45 @@ import astroid
+ from pylint.pyreverse import utils
+ 
+ 
++def _extract_annotation_from_assignattr(node):
++    """
++    Get the type annotation for an AssignAttr node.
++    
++    This looks for type annotations in two places:
++    1. Direct annotation on the assignment (e.g., self.a: str = value)
++    2. Annotation on the function parameter being assigned (e.g., def __init__(self, a: str): self.a = a)
++    
++    Returns a set of inferred values from the annotation, or None if no annotation found.
++    """
++    # Case 1: Check if the parent is an AnnAssign (annotated assignment)
++    if isinstance(node.parent, astroid.AnnAssign):
++        annotation = node.parent.annotation
++        try:
++            return set(annotation.infer())
++        except astroid.InferenceError:
++            pass
++    
++    # Case 2: Check if the value being assigned is a parameter with annotation
++    # This handles: def __init__(self, a: str = None): self.a = a
++    if isinstance(node.parent, astroid.Assign):
++        value = node.parent.value
++        if isinstance(value, astroid.Name):
++            # Get the function this assignment is in
++            frame = node.frame()
++            if isinstance(frame, astroid.FunctionDef):
++                # Check if the name matches a parameter
++                args = frame.args
++                for i, arg in enumerate(args.args):
++                    if arg.name == value.name and args.annotations[i]:
++                        try:
++                            return set(args.annotations[i].infer())
++                        except astroid.InferenceError:
++                            pass
++    
++    return None
++
++
++
+ def _iface_hdlr(_):
+     """Handler used by interfaces to handle suspicious interface nodes."""
+     return True
+@@ -229,12 +268,20 @@ class Linker(IdGeneratorMixIn, utils.LocalsVisitor):
+ 
+         handle instance_attrs_type
+         """
+-        try:
+-            values = set(node.infer())
++        # Check for type annotations first to get more precise type information
++        annotation_values = _extract_annotation_from_assignattr(node)
++        if annotation_values:
++            # Use the annotation type(s) instead of inferring from the value
+             current = set(parent.instance_attrs_type[node.attrname])
+-            parent.instance_attrs_type[node.attrname] = list(current | values)
+-        except astroid.InferenceError:
+-            pass
++            parent.instance_attrs_type[node.attrname] = list(current | annotation_values)
++        else:
++            # Fall back to inferring from the assigned value
++            try:
++                values = set(node.infer())
++                current = set(parent.instance_attrs_type[node.attrname])
++                parent.instance_attrs_type[node.attrname] = list(current | values)
++            except astroid.InferenceError:
++                pass
+ 
+     def visit_import(self, node):
+         """visit an astroid.Import node

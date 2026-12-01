@@ -1,0 +1,72 @@
+diff --git a/sphinx/domains/python.py b/sphinx/domains/python.py
+index 9875a9f4b..c9912d8f8 100644
+--- a/sphinx/domains/python.py
++++ b/sphinx/domains/python.py
+@@ -122,8 +122,18 @@ def _parse_annotation(annotation: str, env: BuildEnvironment = None) -> List[Nod
+         elif isinstance(node, ast.Constant):  # type: ignore
+             if node.value is Ellipsis:
+                 return [addnodes.desc_sig_punctuation('', "...")]
++            elif isinstance(node.value, bool):
++                return [addnodes.desc_sig_keyword('', repr(node.value))]
++            elif isinstance(node.value, int):
++                return [addnodes.desc_sig_literal_number('', repr(node.value))]
++            elif isinstance(node.value, float):
++                return [addnodes.desc_sig_literal_number('', repr(node.value))]
++            elif isinstance(node.value, str):
++                return [addnodes.desc_sig_literal_string('', repr(node.value))]
++            elif node.value is None:
++                return [addnodes.desc_sig_keyword('', repr(node.value))]
+             else:
+-                return [nodes.Text(node.value)]
++                return [nodes.Text(repr(node.value))]
+         elif isinstance(node, ast.Expr):
+             return unparse(node.value)
+         elif isinstance(node, ast.Index):
+@@ -162,12 +172,24 @@ def _parse_annotation(annotation: str, env: BuildEnvironment = None) -> List[Nod
+                           addnodes.desc_sig_punctuation('', ')')]
+ 
+             return result
++        elif isinstance(node, ast.UnaryOp):
++            # Handle unary operators (e.g., -1, +1, ~1)
++            if isinstance(node.op, ast.UAdd):
++                return [addnodes.desc_sig_operator('', '+')] + unparse(node.operand)
++            elif isinstance(node.op, ast.USub):
++                return [addnodes.desc_sig_operator('', '-')] + unparse(node.operand)
++            elif isinstance(node.op, ast.Invert):
++                return [addnodes.desc_sig_operator('', '~')] + unparse(node.operand)
++            elif isinstance(node.op, ast.Not):
++                return [addnodes.desc_sig_keyword('', 'not'), addnodes.desc_sig_space()] + unparse(node.operand)
++            else:
++                raise SyntaxError
+         else:
+             if sys.version_info < (3, 8):
+                 if isinstance(node, ast.Ellipsis):
+                     return [addnodes.desc_sig_punctuation('', "...")]
+                 elif isinstance(node, ast.NameConstant):
+-                    return [nodes.Text(node.value)]
++                    return [addnodes.desc_sig_keyword('', repr(node.value))]
+ 
+             raise SyntaxError  # unsupported syntax
+ 
+diff --git a/sphinx/util/typing.py b/sphinx/util/typing.py
+index cf4318cda..02ed5377d 100644
+--- a/sphinx/util/typing.py
++++ b/sphinx/util/typing.py
+@@ -177,7 +177,7 @@ def _restify_py37(cls: Optional[Type]) -> str:
+             args = ', '.join(restify(a) for a in cls.__args__[:-1])
+             text += r"\ [[%s], %s]" % (args, restify(cls.__args__[-1]))
+         elif cls.__module__ == 'typing' and getattr(origin, '_name', None) == 'Literal':
+-            text += r"\ [%s]" % ', '.join(repr(a) for a in cls.__args__)
++            text += r"\ [%s]" % ', '.join('...' if a is Ellipsis else repr(a) for a in cls.__args__)
+         elif cls.__args__:
+             text += r"\ [%s]" % ", ".join(restify(a) for a in cls.__args__)
+ 
+@@ -381,7 +381,7 @@ def _stringify_py37(annotation: Any) -> str:
+             returns = stringify(annotation.__args__[-1])
+             return '%s[[%s], %s]' % (qualname, args, returns)
+         elif qualname == 'Literal':
+-            args = ', '.join(repr(a) for a in annotation.__args__)
++            args = ', '.join('...' if a is Ellipsis else repr(a) for a in annotation.__args__)
+             return '%s[%s]' % (qualname, args)
+         elif str(annotation).startswith('typing.Annotated'):  # for py39+
+             return stringify(annotation.__args__[0])

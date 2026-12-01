@@ -1,0 +1,38 @@
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index e3b14a41a0..1259246763 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -415,6 +415,23 @@ class Model(metaclass=ModelBase):
+         # Set up the storage for instance state
+         self._state = ModelState()
+ 
++        # Check if pk was explicitly set via args or kwargs
++        # This is used in _save_table to decide whether to force INSERT
++        if opts.pk is not None:
++            pk_attname = opts.pk.attname
++            pk_name = opts.pk.name
++            # Check if pk is in kwargs (can be passed as 'pk', pk.name, or pk.attname)
++            if 'pk' in kwargs or pk_attname in kwargs or pk_name in kwargs:
++                self._state.pk_set_explicitly = True
++            # Check if pk is in args (pk is usually the first field)
++            elif args:
++                # Find the position of pk in concrete_fields
++                for i, field in enumerate(opts.concrete_fields):
++                    if field.primary_key:
++                        if i < len(args) and args[i] is not DEFERRED:
++                            self._state.pk_set_explicitly = True
++                        break
++
+         # There is a rather weird disparity here; if kwargs, it's set, then args
+         # overrides it. It should be one or the other; don't duplicate the work
+         # The reason for the kwargs check is that standard iterator passes in by
+@@ -852,7 +869,8 @@ class Model(metaclass=ModelBase):
+             not force_insert and
+             self._state.adding and
+             self._meta.pk.default and
+-            self._meta.pk.default is not NOT_PROVIDED
++            self._meta.pk.default is not NOT_PROVIDED and
++            not getattr(self._state, 'pk_set_explicitly', False)
+         ):
+             force_insert = True
+         # If possible, try an UPDATE. If that doesn't update anything, do an INSERT.

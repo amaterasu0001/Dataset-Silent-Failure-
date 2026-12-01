@@ -1,0 +1,51 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index f02199d97c..5ae8f9fb17 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -19,6 +19,20 @@ from django.utils.hashable import make_hashable
+ from django.utils.regex_helper import _lazy_re_compile
+ 
+ 
++class ReturningCol:
++    """
++    A wrapper for a field to be used in returning clauses.
++    This provides the output_field attribute needed by get_db_converters.
++    """
++    def __init__(self, compiler, field):
++        self.compiler = compiler
++        self.field = field
++        self.output_field = field
++
++    def get_db_converters(self, connection):
++        return self.field.get_db_converters(connection)
++
++
+ class SQLCompiler:
+     # Multiline ordering SQL clause may appear from RawSQL.
+     ordering_parts = _lazy_re_compile(
+@@ -1412,13 +1426,19 @@ class SQLInsertCompiler(SQLCompiler):
+             if not self.returning_fields:
+                 return []
+             if self.connection.features.can_return_rows_from_bulk_insert and len(self.query.objs) > 1:
+-                return self.connection.ops.fetch_returned_insert_rows(cursor)
+-            if self.connection.features.can_return_columns_from_insert:
++                rows = self.connection.ops.fetch_returned_insert_rows(cursor)
++            elif self.connection.features.can_return_columns_from_insert:
+                 assert len(self.query.objs) == 1
+-                return [self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)]
+-            return [(self.connection.ops.last_insert_id(
+-                cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
+-            ),)]
++                rows = [self.connection.ops.fetch_returned_insert_columns(cursor, self.returning_params)]
++            else:
++                rows = [(self.connection.ops.last_insert_id(
++                    cursor, self.query.get_meta().db_table, self.query.get_meta().pk.column
++                ),)]
++            cols = [ReturningCol(self, field) for field in self.returning_fields]
++            converters = self.get_converters(cols)
++            if converters:
++                rows = list(self.apply_converters(rows, converters))
++            return rows
+ 
+ 
+ class SQLDeleteCompiler(SQLCompiler):

@@ -1,0 +1,116 @@
+diff --git a/setup.py b/setup.py
+index a427d5493..978e3d8e0 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/domains/std.py b/sphinx/domains/std.py
+index d820cfe5c..21c78e4a0 100644
+--- a/sphinx/domains/std.py
++++ b/sphinx/domains/std.py
+@@ -305,7 +305,7 @@ def make_glossary_term(env: "BuildEnvironment", textnodes: Iterable[Node], index
+         term['ids'].append(node_id)
+ 
+     std = cast(StandardDomain, env.get_domain('std'))
+-    std.note_object('term', termtext.lower(), node_id, location=term)
++    std._note_term(termtext, node_id, location=term)
+ 
+     # add an index entry too
+     indexnode = addnodes.index()
+@@ -646,6 +646,27 @@ class StandardDomain(Domain):
+     def objects(self) -> Dict[Tuple[str, str], Tuple[str, str]]:
+         return self.data.setdefault('objects', {})  # (objtype, name) -> docname, labelid
+ 
++    def _note_term(self, term: str, node_id: str, location: Any = None) -> None:
++        """Note a glossary term for cross reference.
++
++        This method is used for glossary terms to handle case-insensitive
++        matching while still warning about truly duplicate terms.
++        """
++        gloss_entries = self.data.setdefault('gloss_entries', {})
++        key = term.lower()
++        if key in gloss_entries:
++            prev_terms = gloss_entries[key]
++            for prev_term, prev_docname in prev_terms:
++                if prev_term == term:
++                    # The terms are the same, warn about duplicate
++                    logger.warning(__('duplicate term description of %s, other instance in %s'),
++                                   term, prev_docname, location=location)
++                    break
++            gloss_entries[key].append((term, self.env.docname))
++        else:
++            gloss_entries[key] = [(term, self.env.docname)]
++        self.objects['term', key] = (self.env.docname, node_id)
++
+     def note_object(self, objtype: str, name: str, labelid: str, location: Any = None
+                     ) -> None:
+         """Note a generic object for cross reference.
+@@ -689,6 +710,12 @@ class StandardDomain(Domain):
+         for key, (fn, _l) in list(self.anonlabels.items()):
+             if fn == docname:
+                 del self.anonlabels[key]
++        for key, terms in list(self.data.get('gloss_entries', {}).items()):
++            new_terms = [(term, doc) for term, doc in terms if doc != docname]
++            if new_terms:
++                self.data['gloss_entries'][key] = new_terms
++            elif key in self.data.get('gloss_entries', {}):
++                del self.data['gloss_entries'][key]
+ 
+     def merge_domaindata(self, docnames: List[str], otherdata: Dict) -> None:
+         # XXX duplicates?
+@@ -704,6 +731,13 @@ class StandardDomain(Domain):
+         for key, data in otherdata['anonlabels'].items():
+             if data[0] in docnames:
+                 self.anonlabels[key] = data
++        for key, terms in otherdata.get('gloss_entries', {}).items():
++            gloss_entries = self.data.setdefault('gloss_entries', {})
++            if key not in gloss_entries:
++                gloss_entries[key] = []
++            for term, docname in terms:
++                if docname in docnames:
++                    gloss_entries[key].append((term, docname))
+ 
+     def process_doc(self, env: "BuildEnvironment", docname: str, document: nodes.document) -> None:  # NOQA
+         for name, explicit in document.nametypes.items():
+diff --git a/tox.ini b/tox.ini
+index d9f040544..bf39854b6 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ extras =
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+ commands=
+-    pytest --durations 25 {posargs}
++    pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

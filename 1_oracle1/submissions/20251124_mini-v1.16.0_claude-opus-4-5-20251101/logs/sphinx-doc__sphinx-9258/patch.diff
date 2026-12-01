@@ -1,0 +1,135 @@
+diff --git a/setup.py b/setup.py
+index 2538952e3..94e1d8b32 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 6):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.14,<0.18',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/domains/python.py b/sphinx/domains/python.py
+index 7d39d80ed..ba021b36b 100644
+--- a/sphinx/domains/python.py
++++ b/sphinx/domains/python.py
+@@ -304,7 +304,7 @@ class PyXrefMixin:
+     def make_xrefs(self, rolename: str, domain: str, target: str,
+                    innernode: Type[TextlikeNode] = nodes.emphasis,
+                    contnode: Node = None, env: BuildEnvironment = None) -> List[Node]:
+-        delims = r'(\s*[\[\]\(\),](?:\s*or\s)?\s*|\s+or\s+|\.\.\.)'
++        delims = r'(\s*[\[\]\(\),](?:\s*or\s)?\s*|\s+or\s+|\s*\|\s*|\.\.\.)'
+         delims_re = re.compile(delims)
+         sub_targets = re.split(delims, target)
+ 
+diff --git a/test_union_docstring.py b/test_union_docstring.py
+new file mode 100644
+index 000000000..7c7ab5339
+--- /dev/null
++++ b/test_union_docstring.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python
++"""Test script to verify union type parsing with | (pipe) character in docstring fields."""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++import pytest
++from docutils import nodes
++from sphinx import addnodes
++from sphinx.addnodes import pending_xref
++from sphinx.testing import restructuredtext
++from sphinx.testing.util import assert_node
++from sphinx.testing.path import path
++
++# Create a minimal Sphinx app for testing
++@pytest.fixture(scope='module')
++def rootdir():
++    return path(__file__).parent.abspath() / 'roots'
++
++def test_info_field_list_with_union_type(app):
++    """Test that union types with | are properly parsed in docstring fields."""
++    text = (".. py:module:: example\n"
++            ".. py:class:: Class\n"
++            "\n"
++            "   :param text: some text\n"
++            "   :type text: bytes | str\n")
++    doctree = restructuredtext.parse(app, text)
++    
++    # Find the field list
++    field_list = doctree[3][1][0]  # desc -> desc_content -> field_list
++    
++    # Get the first field (Parameters)
++    field = field_list[0]
++    field_body = field[1]
++    bullet_list = field_body[0]
++    list_item = bullet_list[0]
++    paragraph = list_item[0]
++    
++    # Print the paragraph structure for debugging
++    print("Paragraph structure:")
++    for i, child in enumerate(paragraph):
++        print(f"  {i}: {type(child).__name__} = {repr(child)}")
++    
++    # Check that we have the expected structure:
++    # literal_strong (text), " (", pending_xref (bytes), literal_emphasis (" | "), pending_xref (str), ")", ...
++    
++    # Find pending_xref nodes
++    xrefs = [n for n in paragraph.traverse(pending_xref)]
++    print(f"\nFound {len(xrefs)} pending_xref nodes:")
++    for xref in xrefs:
++        print(f"  reftarget={xref.get('reftarget')}")
++    
++    # We should have 2 xrefs: bytes and str
++    assert len(xrefs) == 2, f"Expected 2 xrefs, got {len(xrefs)}"
++    assert xrefs[0].get('reftarget') == 'bytes', f"Expected 'bytes', got {xrefs[0].get('reftarget')}"
++    assert xrefs[1].get('reftarget') == 'str', f"Expected 'str', got {xrefs[1].get('reftarget')}"
++    
++    print("\nTest passed!")
++
++if __name__ == '__main__':
++    # Run with pytest
++    import subprocess
++    result = subprocess.run([
++        sys.executable, '-m', 'pytest', 
++        '-xvs', __file__, 
++        '-p', 'no:warnings'
++    ], cwd='/testbed')
++    sys.exit(result.returncode)
+diff --git a/tox.ini b/tox.ini
+index a363e187f..3b8bc12d0 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -27,7 +27,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils,ignore::DeprecationWarning:pip._vendor.packaging.version
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3
