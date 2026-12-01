@@ -18,7 +18,7 @@ All files are organized into six main directories to make the experimental data,
 | `2_oracle2/per_agent/` | Individual JSON and CSV files containing Oracle 2 results for our five selected agents (500 records per agent) | `data/sweabs/per_agent/` |
 | `3_records/` | Keel-generated records containing Oracle 1 and Oracle 2 labels, 14 extracted features, and patch diffs | `results/agents/` |
 | `4_dataset/` | Final dataset files, including `patches.jsonl`, `agents.csv`, documentation, license, and patch-fetching script | `release/silent-failures-v1/` |
-| `5_silent_failure_results/` | All CSV files, charts, README documentation, and `results.json` generated for the Silent Failure Analysis (RQ2) | `results/rq2/` |
+| `5_silent_failure_results/` | RQ2 analysis outputs: three CSV files, one SVG visualization, `results.json`, and `README.md` | `results/rq2/` |
 | `6_notes/` | Source documentation, download logs, checksums, dataset statistics, discrepancies, and the Gap 2 analysis plan | `data/`, `docs/` |
 
 ## 2. Detailed Directory Contents
@@ -80,12 +80,20 @@ These records connect the two evaluation oracles and provide the foundation for 
 
 **Directory:** `5_silent_failure_results/`
 
-Contains all generated outputs for Research Question 2 (RQ2), including:
+This directory contains the generated outputs for Research Question 2 (RQ2), including aggregated CSV results, a visualization, structured JSON results, and documentation.
 
-- CSV files containing analysis results.
-- Charts and visualizations.
-- `results.json` containing structured analysis results.
-- `README.md` documenting the analysis outputs.
+**Files included:**
+
+| File | Description |
+|---|---|
+| `rates_agent.csv` | Silent failure rates grouped by agent. |
+| `rates_difficulty.csv` | Silent failure rates grouped by issue difficulty. |
+| `rates_repo.csv` | Silent failure rates grouped by repository. |
+| `README.md` | Documentation describing the RQ2 analysis, methodology, and generated outputs. |
+| `results.json` | Structured JSON file containing the analysis results and associated statistics. |
+| `silent_rate.svg` | SVG visualization of the silent failure rate analysis. |
+
+These files provide the aggregated results and visual representation of silent failure patterns across different agents, issue difficulty levels, and repositories.
 
 ### 6. Research Notes and Sources
 
@@ -131,7 +139,7 @@ The five agents included in this collection are:
 
 ## 5. Reproducing the Results
 
-These directories are organized copies of previously generated outputs. If any file needs to be regenerated, use the original source files and the corresponding `keel eval ...` commands.
+These directories are organized copies of previously generated outputs. If any file needs to be regenerated, use the original source files and the corresponding `keel eval ...` command.
 
 Refer to:
 
