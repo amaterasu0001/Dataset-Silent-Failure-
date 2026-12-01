@@ -1,0 +1,117 @@
+diff --git a/tests/queries/test_bulk_update_f_expressions.py b/tests/queries/test_bulk_update_f_expressions.py
+new file mode 100644
+index 0000000000..d1810e2406
+--- /dev/null
++++ b/tests/queries/test_bulk_update_f_expressions.py
+@@ -0,0 +1,111 @@
++
++from django.db.models import F
++from django.test import TestCase
++
++from .models import Note, Number, Tag
++
++
++class BulkUpdateFExpressionTests(TestCase):
++    def test_plain_f_char_to_char_varied_values(self):
++        notes = [
++            Note.objects.create(note=f"note-{i}", misc="misc-init")
++            for i in range(10)
++        ]
++        for note in notes:
++            note.misc = F('note')
++        rows = Note.objects.bulk_update(notes, ['misc'])
++        self.assertEqual(rows, len(notes))
++        self.assertCountEqual(Note.objects.filter(misc=F('note')), notes)
++
++    def test_plain_f_int_from_other_field(self):
++        numbers = [
++            Number.objects.create(num=0, other_num=i)
++            for i in range(10)
++        ]
++        for number in numbers:
++            number.num = F('other_num')
++        rows = Number.objects.bulk_update(numbers, ['num'])
++        self.assertEqual(rows, len(numbers))
++        self.assertCountEqual(Number.objects.filter(num=F('other_num')), numbers)
++
++    def test_combined_f_addition(self):
++        numbers = [
++            Number.objects.create(num=i, other_num=10, another_num=None)
++            for i in range(10)
++        ]
++        for number in numbers:
++            number.another_num = F('num') + F('other_num')
++        rows = Number.objects.bulk_update(numbers, ['another_num'])
++        self.assertEqual(rows, len(numbers))
++        self.assertCountEqual(
++            Number.objects.filter(another_num=F('num') + F('other_num')),
++            numbers,
++        )
++
++    def test_identity_f_noop(self):
++        numbers = [
++            Number.objects.create(num=i, other_num=None, another_num=None)
++            for i in range(10)
++        ]
++        expected = {n.pk: n.num for n in numbers}
++        for number in numbers:
++            number.num = F('num')
++        rows = Number.objects.bulk_update(numbers, ['num'])
++        self.assertEqual(rows, len(numbers))
++        for pk, num in expected.items():
++            self.assertEqual(Number.objects.get(pk=pk).num, num)
++
++    def test_nulls_with_plain_f_assignment(self):
++        # Propagate NULLs into a nullable target field when assigning from a nullable source.
++        midpoint = 5
++        numbers = []
++        for i in range(10):
++            other = None if i < midpoint else i * 2
++            numbers.append(Number.objects.create(num=999, other_num=other, another_num=0))
++        for number in numbers:
++            number.another_num = F('other_num')
++        Number.objects.bulk_update(numbers, ['another_num'])
++        first_half = numbers[:midpoint]
++        second_half = numbers[midpoint:]
++        self.assertCountEqual(
++            Number.objects.filter(pk__in=[n.pk for n in first_half], another_num__isnull=True),
++            first_half,
++        )
++        self.assertCountEqual(
++            Number.objects.filter(pk__in=[n.pk for n in second_half], another_num=F('other_num')),
++            second_half,
++        )
++
++    def test_fk_field_with_plain_f_expression(self):
++        # Assign plain F() to the ForeignKey's attname (column) to avoid descriptor validation.
++        tags = [Tag.objects.create(name=f'tag-{i}') for i in range(3)]
++        notes = [
++            Note.objects.create(note=f"n{i}", misc=f"m{i}", tag=tags[i % len(tags)])
++            for i in range(9)
++        ]
++        for note in notes:
++            note.tag_id = F('tag_id')
++        rows = Note.objects.bulk_update(notes, ['tag'])
++        self.assertEqual(rows, len(notes))
++        self.assertCountEqual(Note.objects.filter(tag_id=F('tag_id')), notes)
++
++    def test_cross_type_assignment_char_from_int_id(self):
++        notes = [Note.objects.create(note=f"n{i}", misc="init") for i in range(5)]
++        for note in notes:
++            note.misc = F('id')
++        rows = Note.objects.bulk_update(notes, ['misc'])
++        self.assertEqual(rows, len(notes))
++        for note in Note.objects.all():
++            self.assertEqual(note.misc, str(note.id))
++
++    def test_plain_literal_value_assignment(self):
++        # Verify non-expression literals are wrapped with Value() and applied correctly.
++        numbers = [
++            Number.objects.create(num=i, other_num=None, another_num=None)
++            for i in range(10)
++        ]
++        for n in numbers:
++            n.another_num = 123
++        rows = Number.objects.bulk_update(numbers, ['another_num'])
++        self.assertEqual(rows, len(numbers))
++        self.assertCountEqual(Number.objects.filter(another_num=123), numbers)

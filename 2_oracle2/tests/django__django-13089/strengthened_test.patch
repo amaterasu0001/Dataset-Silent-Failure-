@@ -1,0 +1,214 @@
+diff --git a/tests/cache/test_db_cull_extra.py b/tests/cache/test_db_cull_extra.py
+new file mode 100644
+index 0000000000..5adc8d9c89
+--- /dev/null
++++ b/tests/cache/test_db_cull_extra.py
+@@ -0,0 +1,208 @@
++from django.conf import settings
++from django.core.cache import caches
++from django.core.cache.backends.base import InvalidCacheBackendError
++from django.core.management import call_command
++from django.test import TestCase, override_settings
++
++
++DB_BACKEND = 'django.core.cache.backends.db.DatabaseCache'
++
++
++def make_cache_alias(name, options):
++    return {
++        'BACKEND': DB_BACKEND,
++        'LOCATION': 'test_cache_table_%s' % name,
++        'OPTIONS': options or {},
++    }
++
++
++def _ensure_cache_table(cache):
++    # Only ensure table for DB cache backend.
++    if cache.__class__.__module__.startswith('django.core.cache.backends.db'):
++        try:
++            call_command('createcachetable', cache._table, verbosity=0)
++        except Exception:
++            # Ignore if table already exists or any benign error.
++            pass
++
++
++class DBCullEdgeCasesTests(TestCase):
++    databases = {'default'}
++
++    # Regression: ensure no crash when _cull deletes with empty result set.
++    def test_cull_delete_when_store_empty(self):
++        try:
++            cull_cache = caches['cull']
++        except InvalidCacheBackendError:
++            self.skipTest("Culling isn't implemented.")
++        _ensure_cache_table(cull_cache)
++        old_max_entries = getattr(cull_cache, '_max_entries', None)
++        # Force _cull to execute on first set while store is empty.
++        cull_cache._max_entries = -1
++        try:
++            cull_cache.set('force_cull_delete', 'value', 1000)
++            self.assertIs(cull_cache.has_key('force_cull_delete'), True)
++        finally:
++            if old_max_entries is not None:
++                cull_cache._max_entries = old_max_entries
++
++    # With CULL_FREQUENCY=1, cull_num == num leads to OFFSET == count.
++    # fetchone() may return None; fix must prevent crash.
++    @override_settings(CACHES={**settings.CACHES, 'cull_freq_one': make_cache_alias('cullfreq1', {'MAX_ENTRIES': 10, 'CULL_FREQUENCY': 1})})
++    def test_cull_with_cull_frequency_one_no_crash(self):
++        try:
++            cache = caches['cull_freq_one']
++        except InvalidCacheBackendError:
++            self.skipTest("Culling isn't implemented.")
++        _ensure_cache_table(cache)
++
++        # Pre-fill to the limit.
++        for i in range(10):
++            cache.set('k%d' % i, 'v', 30)
++        self.assertTrue(cache.has_key('k9'))
++
++        # Next set will trigger cull; ensure no crash and cache remains functional.
++        cache.set('k10', 'v', 30)
++        self.assertIsNotNone(cache.get('k10'))
++
++    # Ensure forced cull on an empty store path doesn't crash and set proceeds.
++    @override_settings(CACHES={**settings.CACHES, 'cull_expired_cleanup': make_cache_alias('cullexp', {'MAX_ENTRIES': 1, 'CULL_FREQUENCY': 3})})
++    def test_cull_after_empty_store_no_crash(self):
++        try:
++            cache = caches['cull_expired_cleanup']
++        except InvalidCacheBackendError:
++            self.skipTest("Culling isn't implemented.")
++        _ensure_cache_table(cache)
++
++        old_max_entries = getattr(cache, '_max_entries', None)
++        cache._max_entries = -1
++        try:
++            cache.set('post_cleanup', 'ok', 30)
++            self.assertEqual(cache.get('post_cleanup'), 'ok')
++        finally:
++            if old_max_entries is not None:
++                cache._max_entries = old_max_entries
++
++    # Stress: repeatedly trigger culls to ensure stability and no crashes.
++    @override_settings(CACHES={**settings.CACHES, 'cull_stress': make_cache_alias('cullstress', {'MAX_ENTRIES': 5, 'CULL_FREQUENCY': 1})})
++    def test_repeated_cull_triggers_no_crash(self):
++        try:
++            cache = caches['cull_stress']
++        except InvalidCacheBackendError:
++            self.skipTest("Culling isn't implemented.")
++        _ensure_cache_table(cache)
++
++        for i in range(30):
++            cache.set('s%d' % i, i, 60)
++            self.assertIsNotNone(cache.get('s%d' % i))
++
++        found = 0
++        for i in range(25, 30):
++            if cache.has_key('s%d' % i):
++                found += 1
++        self.assertGreater(found, 0)
++
++    # Ensure delete executes when a last_cache_key exists (truthy) by using
++    # CULL_FREQUENCY > 1 and lexicographically ordered keys.
++    @override_settings(CACHES={**settings.CACHES, 'cull_freq_three': make_cache_alias('cullfreq3', {'MAX_ENTRIES': 10, 'CULL_FREQUENCY': 3})})
++    def test_cull_executes_delete_with_threshold_key(self):
++        try:
++            cache = caches['cull_freq_three']
++        except InvalidCacheBackendError:
++            self.skipTest("Culling isn't implemented.")
++        _ensure_cache_table(cache)
++
++        # Insert enough keys to trigger culling with a real last_cache_key.
++        for i in range(12):
++            cache.set('item%03d' % i, 'v', 1000)
++
++        # Earliest items should be deleted by 'DELETE ... WHERE cache_key < %s'.
++        self.assertIs(cache.has_key('item000'), False)
++        self.assertIs(cache.has_key('item001'), False)
++        self.assertIs(cache.has_key('item002'), False)
++        # Threshold and later items should remain.
++        self.assertIs(cache.has_key('item003'), True)
++        self.assertIs(cache.has_key('item004'), True)
++        self.assertIsNotNone(cache.get('item011'))
++
++
++    @override_settings(USE_TZ=False, CACHES={**settings.CACHES, 'cull_boundary': make_cache_alias('cullboundary', {'MAX_ENTRIES': 1, 'CULL_FREQUENCY': 3})})
++    def test_cull_does_not_delete_expires_equal_now_boundary(self):
++        try:
++            cache = caches['cull_boundary']
++        except InvalidCacheBackendError:
++            self.skipTest("Culling isn't implemented.")
++        _ensure_cache_table(cache)
++
++        import time
++        from datetime import datetime
++        from unittest.mock import patch
++        from django.db import connections
++
++        # Fix "now" to integer seconds and zero microseconds to match DB trimming.
++        fixed_now_ts = int(time.time())
++        fixed_now = datetime.fromtimestamp(fixed_now_ts).replace(microsecond=0)
++
++        # Patch timezone.now used inside _base_set/_cull to ensure boundary alignment.
++        with patch('django.utils.timezone.now', return_value=fixed_now):
++            # Insert an entry strictly expired before now; it will be deleted by cull.
++            timeout_offset_lt = (fixed_now_ts - 10) - time.time()
++            cache.set('expired_lt', 'x', timeout_offset_lt)
++
++            # Insert an entry with expires exactly equal to now (boundary case).
++            timeout_offset_eq = fixed_now_ts - time.time()
++            cache.set('boundary_eq', 'y', timeout_offset_eq)
++
++            # Trigger cull by inserting a third item; before insertion, num == 2 > MAX_ENTRIES.
++            cache.set('trigger', 'z', 1000)
++
++            # After cull, in the correct implementation (Gold), boundary_eq remains in the table.
++            key_str = cache.make_key('boundary_eq')
++            with connections['default'].cursor() as cursor:
++                table = connections['default'].ops.quote_name(cache._table)
++                cursor.execute('SELECT COUNT(*) FROM %s WHERE cache_key = %%s' % table, [key_str])
++                count = cursor.fetchone()[0]
++            # Gold: count == 1 (expires == now not deleted). Mutated: count == 0 (deleted).
++            self.assertEqual(count, 1)
++from unittest.mock import patch
++from django.db.backends.utils import CursorWrapper
++from django.db import DatabaseError
++
++class DBCullDeleteErrorPropagationTests(TestCase):
++    databases = {'default'}
++
++    @override_settings(CACHES={**settings.CACHES, 'cull_delete_error': make_cache_alias('culldelerr', {'MAX_ENTRIES': 10, 'CULL_FREQUENCY': 3})})
++    def test_cull_delete_exception_propagates(self):
++        try:
++            cache = caches['cull_delete_error']
++        except InvalidCacheBackendError:
++            self.skipTest("Culling isn't implemented.")
++        _ensure_cache_table(cache)
++
++        # Pre-fill more than MAX_ENTRIES while disabling culling to ensure next set triggers cull.
++        old_max_entries = getattr(cache, '_max_entries', None)
++        try:
++            cache._max_entries = 1000000
++            for i in range(11):
++                cache.set('err%03d' % i, 'v', 1000)
++        finally:
++            if old_max_entries is not None:
++                cache._max_entries = old_max_entries
++
++        # Set to configured MAX_ENTRIES so that the next set triggers cull.
++        cache._max_entries = 10
++
++        orig_execute = CursorWrapper.execute
++
++        def execute_with_fail(self, sql, params=None):
++            if isinstance(sql, str) and 'DELETE FROM' in sql and 'WHERE cache_key <' in sql:
++                raise DatabaseError('simulated cull delete failure')
++            return orig_execute(self, sql, params)
++
++        with patch('django.db.backends.utils.CursorWrapper.execute', side_effect=execute_with_fail, autospec=True):
++            with self.assertRaises(DatabaseError):
++                cache.set('trigger_fail', 'v', 1000)
++
++        # Restore original max entries after the assertion.
++        if old_max_entries is not None:
++            cache._max_entries = old_max_entries

@@ -1,0 +1,93 @@
+diff --git a/tests/validators/test_url_userinfo.py b/tests/validators/test_url_userinfo.py
+new file mode 100644
+index 0000000000..47af00f56a
+--- /dev/null
++++ b/tests/validators/test_url_userinfo.py
+@@ -0,0 +1,87 @@
++from django.core.validators import URLValidator
++from django.core.exceptions import ValidationError
++from django.test import SimpleTestCase
++
++
++class URLUserinfoTests(SimpleTestCase):
++    def assertValid(self, url):
++        try:
++            URLValidator()(url)
++        except ValidationError as e:
++            self.fail("Expected valid URL, got ValidationError for %r: %s" % (url, e))
++
++    def assertInvalid(self, url):
++        with self.assertRaises(ValidationError, msg="Expected invalid URL to be rejected: %r" % url):
++            URLValidator()(url)
++
++    def test_valid_userinfo_variants(self):
++        urls = [
++            # Basic auth delimiter and no password.
++            "http://user:pass@example.com",
++            "http://user@example.com",
++            # Percent-encoded reserved characters within username/password.
++            "http://user%40name:%2Fpass%3Aword@example.com",
++            "http://user%3A:%40@example.com",
++            "http://user%2Fname:%40%3A%2F@example.com",
++            # Common punctuation allowed by the regex.
++            "http://user+name:pass+word@example.com",
++            "http://user.name-123:pass.name-123@example.com",
++            # IPv6 host with userinfo.
++            "http://user:pass@[2001:db8::1]/",
++            # Known valid complex case from suite.
++            "http://-.~_!$&'()*+,;=%40:80%2f@example.com",
++            # Reserved characters in path/query/fragment should be fine.
++            "http://example.com/path@to/resource?m=foo@example.com#frag@ment",
++            # Port and path present.
++            "http://user:pass@example.com:8080/path",
++            # Percent-encoded space in user/password.
++            "http://%20user:%20pass@example.com",
++        ]
++        for url in urls:
++            self.assertValid(url)
++
++    def test_invalid_userinfo_unencoded_reserved(self):
++        urls = [
++            # Unencoded '@' in username.
++            "http://foo@bar@example.com",
++            # Unencoded '/' in username.
++            "http://foo/bar@example.com",
++            # Unencoded ':' within password.
++            "http://foo:bar:baz@example.com",
++            # Unencoded '@' within password.
++            "http://foo:bar@baz@example.com",
++            # Unencoded '/' within password.
++            "http://foo:bar/baz@example.com",
++            # Empty username before '@' is invalid (username must have at least one char).
++            "http://@example.com",
++        ]
++        for url in urls:
++            self.assertInvalid(url)
++
++    def test_whitespace_in_userinfo_invalid(self):
++        urls = [
++            "http://user name:pass@example.com",   # space in username
++            "http://user:\tpass@example.com",      # tab in password
++            "http://user:\npass@example.com",      # newline in password
++        ]
++        for url in urls:
++            self.assertInvalid(url)
++
++    def test_query_string_exploitation_case_invalid(self):
++        # Previously, auth could be misparsed from the query string due to overly broad \S in auth regex.
++        # The fixed regex forbids ':' '@' '/' in user/password, preventing misparsing across a '/'.
++        self.assertInvalid("http://invalid-.com/?m=foo@example.com")
++
++    def test_ipv6_with_unencoded_reserved_in_userinfo_invalid(self):
++        self.assertInvalid("http://user:pa:ss@[2001:db8::1]/")
++        self.assertInvalid("http://user:pa/ss@[2001:db8::1]/")
++
++    def test_percent_encoded_reserved_in_userinfo_valid(self):
++        # Explicitly ensure encoded reserved characters are allowed in user and password.
++        urls = [
++            "http://user%40:%40@example.com",
++            "http://user%2F:%2F@example.com",
++            "http://user%3A:%3A@example.com",
++        ]
++        for url in urls:
++            self.assertValid(url)

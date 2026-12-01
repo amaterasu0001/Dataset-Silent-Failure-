@@ -1,0 +1,283 @@
+diff --git a/tests/generic_inline_admin/test_modeladmin_get_inlines.py b/tests/generic_inline_admin/test_modeladmin_get_inlines.py
+new file mode 100644
+index 0000000000..922e035feb
+--- /dev/null
++++ b/tests/generic_inline_admin/test_modeladmin_get_inlines.py
+@@ -0,0 +1,277 @@
++from django.contrib import admin
++from django.contrib.admin.sites import AdminSite
++from django.contrib.contenttypes.admin import GenericTabularInline
++from django.contrib.auth.models import User
++from django.test import RequestFactory, TestCase
++
++from .models import Episode, Media
++
++
++class GetInlinesHookTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.superuser = User.objects.create_superuser(
++            username='super', password='secret', email='super@example.com'
++        )
++
++    def setUp(self):
++        self.factory = RequestFactory()
++        self.admin_site = AdminSite()
++
++    def _get_request(self):
++        req = self.factory.get('/')
++        req.user = self.superuser
++        return req
++
++    def test_get_inline_instances_override_get_inlines_request_based(self):
++        class MediaInline(GenericTabularInline):
++            model = Media
++
++        class AlternateInline(GenericTabularInline):
++            model = Media
++
++        class EpisodeAdmin(admin.ModelAdmin):
++            inlines = (AlternateInline, MediaInline)
++
++            def get_inlines(self, request, obj=None):
++                if hasattr(request, 'name'):
++                    if request.name == 'alternate':
++                        return self.inlines[:1]
++                    elif request.name == 'media':
++                        return self.inlines[1:2]
++                return []
++
++        ma = EpisodeAdmin(Episode, self.admin_site)
++        request = self._get_request()
++
++        # Default: nothing returned
++        self.assertEqual(ma.get_inlines(request, None), [])
++        self.assertEqual(ma.get_inline_instances(request), [])
++
++        # Select AlternateInline
++        request.name = 'alternate'
++        self.assertEqual(ma.get_inlines(request, None), (AlternateInline,))
++        instances = ma.get_inline_instances(request)
++        self.assertEqual(len(instances), 1)
++        self.assertIsInstance(instances[0], AlternateInline)
++
++        # Select MediaInline
++        request.name = 'media'
++        self.assertEqual(ma.get_inlines(request, None), (MediaInline,))
++        instances = ma.get_inline_instances(request)
++        self.assertEqual(len(instances), 1)
++        self.assertIsInstance(instances[0], MediaInline)
++
++    def test_get_inlines_obj_based_selection_add_vs_change(self):
++        class MediaInline(GenericTabularInline):
++            model = Media
++
++        class AlternateInline(GenericTabularInline):
++            model = Media
++
++        class EpisodeAdmin(admin.ModelAdmin):
++            inlines = (AlternateInline, MediaInline)
++
++            def get_inlines(self, request, obj=None):
++                # No obj on add: no inlines
++                if obj is None:
++                    return []
++                # Choose inline based on obj.name
++                if obj.name and obj.name.lower().startswith('a'):
++                    return (AlternateInline,)
++                return (MediaInline,)
++
++        ma = EpisodeAdmin(Episode, self.admin_site)
++        request = self._get_request()
++
++        # Add view: obj is None
++        self.assertEqual(ma.get_inlines(request, None), [])
++        self.assertEqual(ma.get_inline_instances(request, None), [])
++
++        # Change view: obj provided, name starts with 'A' -> AlternateInline
++        obj_a = Episode.objects.create(name='Alpha episode')
++        inlines_a = ma.get_inlines(request, obj_a)
++        self.assertEqual(inlines_a, (AlternateInline,))
++        instances_a = ma.get_inline_instances(request, obj_a)
++        self.assertEqual(len(instances_a), 1)
++        self.assertIsInstance(instances_a[0], AlternateInline)
++
++        # Change view: obj provided, name not starting with 'A' -> MediaInline
++        obj_b = Episode.objects.create(name='beta episode')
++        inlines_b = ma.get_inlines(request, obj_b)
++        self.assertEqual(inlines_b, (MediaInline,))
++        instances_b = ma.get_inline_instances(request, obj_b)
++        self.assertEqual(len(instances_b), 1)
++        self.assertIsInstance(instances_b[0], MediaInline)
++
++    def test_get_inline_instances_permission_filtering(self):
++        class NoPermInline(GenericTabularInline):
++            model = Media
++            def has_view_or_change_permission(self, request, obj=None):
++                return False
++            def has_add_permission(self, request, obj=None):
++                return False
++            def has_delete_permission(self, request, obj=None):
++                return False
++
++        class YesViewInline(GenericTabularInline):
++            model = Media
++            def has_view_or_change_permission(self, request, obj=None):
++                return True
++            # add/delete permission not needed when view/change is allowed
++
++        class EpisodeAdmin(admin.ModelAdmin):
++            inlines = (NoPermInline, YesViewInline)
++            def get_inlines(self, request, obj=None):
++                # Intentionally return both, permission filtering should apply.
++                return self.inlines
++
++        ma = EpisodeAdmin(Episode, self.admin_site)
++        request = self._get_request()
++        obj = Episode.objects.create(name='perm test')
++
++        # get_inlines returns both classes
++        self.assertEqual(ma.get_inlines(request, obj), (NoPermInline, YesViewInline))
++
++        # get_inline_instances should only include the inline with permissions
++        instances = ma.get_inline_instances(request, obj)
++        self.assertEqual(len(instances), 1)
++        self.assertIsInstance(instances[0], YesViewInline)
++
++        # get_formsets_with_inlines should align with filtered inline instances
++        formsets_with_inlines = list(ma.get_formsets_with_inlines(request, obj))
++        self.assertEqual(len(formsets_with_inlines), 1)
++        formset, inline = formsets_with_inlines[0]
++        # The inline instance returned with the formset should be the permitted one.
++        self.assertIsInstance(inline, YesViewInline)
++
++    def test_get_inlines_order_preserved(self):
++        # Ensure that the order returned by get_inlines is preserved in instances.
++        class FirstInline(GenericTabularInline):
++            model = Media
++
++        class SecondInline(GenericTabularInline):
++            model = Media
++
++        class ThirdInline(GenericTabularInline):
++            model = Media
++
++        class EpisodeAdmin(admin.ModelAdmin):
++            inlines = (SecondInline, ThirdInline, FirstInline)
++            def get_inlines(self, request, obj=None):
++                # Custom order distinct from self.inlines to verify preservation.
++                return (ThirdInline, FirstInline, SecondInline)
++
++        ma = EpisodeAdmin(Episode, self.admin_site)
++        request = self._get_request()
++        obj = Episode.objects.create(name='order test')
++
++        instances = ma.get_inline_instances(request, obj)
++        self.assertEqual([type(i) for i in instances], [ThirdInline, FirstInline, SecondInline])
++
++        # get_formsets_with_inlines should follow the same order.
++        fw = list(ma.get_formsets_with_inlines(request, obj))
++        self.assertEqual([type(inline) for (_, inline) in fw], [ThirdInline, FirstInline, SecondInline])
++
++    def test_permissions_check_skipped_when_request_is_none(self):
++        # When request is None, get_inline_instances should not perform permission checks.
++        class NoPermInline(GenericTabularInline):
++            model = Media
++            def has_view_or_change_permission(self, request, obj=None):
++                return False
++            def has_add_permission(self, request, obj=None):
++                return False
++            def has_delete_permission(self, request, obj=None):
++                return False
++
++        class YesViewInline(GenericTabularInline):
++            model = Media
++            def has_view_or_change_permission(self, request, obj=None):
++                return True
++
++        class EpisodeAdmin(admin.ModelAdmin):
++            inlines = (NoPermInline, YesViewInline)
++            def get_inlines(self, request, obj=None):
++                return self.inlines
++
++        ma = EpisodeAdmin(Episode, self.admin_site)
++        obj = Episode.objects.create(name='no-request')
++        instances = ma.get_inline_instances(None, obj)
++        self.assertEqual([type(i) for i in instances], [NoPermInline, YesViewInline])
++
++
++class GetInlinesHookAdditionalTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.superuser = User.objects.create_superuser(username="super2", password="secret", email="super2@example.com")
++    def setUp(self):
++        self.factory = RequestFactory()
++        self.admin_site = AdminSite()
++    def _get_request(self):
++        req = self.factory.get("/")
++        req.user = self.superuser
++        return req
++    def test_default_get_inlines_returns_self_inlines(self):
++        class InlineA(GenericTabularInline):
++            model = Media
++        class InlineB(GenericTabularInline):
++            model = Media
++        ma = admin.ModelAdmin(Episode, self.admin_site)
++        ma.inlines = (InlineA, InlineB)
++        request = self._get_request()
++        obj = Episode.objects.create(name="default hook")
++        self.assertEqual(ma.get_inlines(request, obj), ma.inlines)
++    def test_max_num_set_to_zero_when_add_disallowed(self):
++        class ViewOnlyInline(GenericTabularInline):
++            model = Media
++            def has_view_or_change_permission(self, request, obj=None):
++                return True
++            def has_add_permission(self, request, obj=None):
++                return False
++        class EpisodeAdmin(admin.ModelAdmin):
++            inlines = (ViewOnlyInline,)
++        ma = EpisodeAdmin(Episode, self.admin_site)
++        request = self._get_request()
++        obj = Episode.objects.create(name="no add")
++        instances = ma.get_inline_instances(request, obj)
++        self.assertEqual(len(instances), 1)
++        inline = instances[0]
++        self.assertEqual(inline.max_num, 0)
++
++if __name__ == '__main__':
++    # Allow running this module directly if needed.
++    import django
++    from django.conf import settings
++    if not settings.configured:
++        from tests import test_sqlite as test_settings  # noqa
++        settings.configure(**{k: getattr(test_settings, k) for k in dir(test_settings) if k.isupper()})
++        django.setup()
++    import unittest
++    unittest.main()
++class GetInlinesNoneRequestDefaultBehavior(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.superuser = User.objects.create_superuser(username="super3", password="secret", email="super3@example.com")
++    def setUp(self):
++        self.factory = RequestFactory()
++        self.admin_site = AdminSite()
++    def test_default_get_inlines_with_request_none_returns_inlines(self):
++        class InlineA(GenericTabularInline):
++            model = Media
++        class InlineB(GenericTabularInline):
++            model = Media
++        ma = admin.ModelAdmin(Episode, self.admin_site)
++        ma.inlines = (InlineA, InlineB)
++        obj = Episode.objects.create(name="request-none-default-inlines")
++        # Default hook should return configured inlines even when request is None.
++        self.assertEqual(ma.get_inlines(None, obj), ma.inlines)
++    def test_get_inline_instances_with_request_none_constructs_all_inlines(self):
++        class InlineA(GenericTabularInline):
++            model = Media
++        class InlineB(GenericTabularInline):
++            model = Media
++        ma = admin.ModelAdmin(Episode, self.admin_site)
++        ma.inlines = (InlineA, InlineB)
++        obj = Episode.objects.create(name="request-none-inline-instances")
++        instances = ma.get_inline_instances(None, obj)
++        self.assertEqual([type(i) for i in instances], [InlineA, InlineB])

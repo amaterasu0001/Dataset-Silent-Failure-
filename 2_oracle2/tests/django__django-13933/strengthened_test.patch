@@ -1,0 +1,77 @@
+diff --git a/tests/forms_tests/tests/test_error_messages.py b/tests/forms_tests/tests/test_error_messages.py
+index 1a6d1386c3..33e8ee3db1 100644
+--- a/tests/forms_tests/tests/test_error_messages.py
++++ b/tests/forms_tests/tests/test_error_messages.py
+@@ -308,3 +308,72 @@ class ModelChoiceFieldErrorMessagesTestCase(TestCase, AssertFormErrorsMixin):
+         self.assertFormErrors(['REQUIRED'], f.clean, '')
+         self.assertFormErrors(['NOT A LIST OF VALUES'], f.clean, '3')
+         self.assertFormErrors(['4 IS INVALID CHOICE'], f.clean, ['4'])
++    def test_modelchoicefield_value_placeholder(self):
++        # Custom invalid_choice message should receive the invalid value and
++        # interpolate it into the message, similar to ChoiceField.
++        ChoiceModel.objects.create(pk=1, name='a')
++        f = ModelChoiceField(
++            queryset=ChoiceModel.objects.all(),
++            error_messages={
++                'invalid_choice': '"%(value)s" is not one of the available choices.',
++            },
++        )
++        self.assertFormErrors(
++            ['"invalid" is not one of the available choices.'],
++            f.clean,
++            'invalid',
++        )
++
++    def test_modelchoicefield_value_placeholder_with_non_string(self):
++        # Non-string invalid values should also be passed through for interpolation.
++        ChoiceModel.objects.create(pk=1, name='a')
++        f = ModelChoiceField(
++            queryset=ChoiceModel.objects.all(),
++            error_messages={
++                'invalid_choice': '%(value)r is not one of the available choices.',
++            },
++        )
++        self.assertFormErrors(
++            ['42 is not one of the available choices.'],
++            f.clean,
++            42,
++        )
++
++    def test_modelchoicefield_value_placeholder_with_model_instance(self):
++        # When an unrelated object instance is passed, its string representation
++        # should be used in the error message via the value placeholder.
++        ChoiceModel.objects.create(pk=1, name='a')
++
++        class Dummy:
++            def __str__(self):
++                return 'dummy-instance'
++
++        dummy = Dummy()
++        f = ModelChoiceField(
++            queryset=ChoiceModel.objects.all(),
++            error_messages={
++                'invalid_choice': '"%(value)s" is not a valid ChoiceModel.',
++            },
++        )
++        self.assertFormErrors(
++            ['"dummy-instance" is not a valid ChoiceModel.'],
++            f.clean,
++            dummy,
++        )
++
++    def test_modelchoicefield_default_error_works_with_value_param(self):
++        # The default invalid_choice message should still work when the field
++        # passes a "value" parameter to ValidationError. This test ensures that
++        # no interpolation errors occur and that a ValidationError is raised
++        # with at least one message.
++        ChoiceModel.objects.create(pk=1, name='a')
++        f = ModelChoiceField(queryset=ChoiceModel.objects.all())
++        try:
++            f.clean('999')
++        except ValidationError as e:
++            messages = e.messages
++        else:
++            self.fail('ValidationError not raised for invalid choice.')
++        self.assertIsInstance(messages, list)
++        self.assertTrue(messages, 'ValidationError should include at least one message.')
++

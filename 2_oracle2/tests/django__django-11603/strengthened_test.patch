@@ -1,0 +1,129 @@
+diff --git a/tests/aggregation/test_distinct_avg_sum.py b/tests/aggregation/test_distinct_avg_sum.py
+new file mode 100644
+index 0000000000..34006a7fef
+--- /dev/null
++++ b/tests/aggregation/test_distinct_avg_sum.py
+@@ -0,0 +1,123 @@
++import datetime
++from decimal import Decimal
++
++from django.test import TestCase
++from django.db.models import Avg, Sum, Count, F, Value, Q, DecimalField, DurationField
++from .models import Author, Publisher, Book
++
++
++class DistinctAvgSumTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Authors.
++        cls.a1 = Author.objects.create(name='Author 1', age=34)
++        cls.a2 = Author.objects.create(name='Author 2', age=35)
++        cls.a3 = Author.objects.create(name='Author 3', age=45)
++
++        # Publishers with duration (including nulls).
++        cls.p1 = Publisher.objects.create(name='Pub 1', num_awards=3, duration=datetime.timedelta(days=1))
++        cls.p2 = Publisher.objects.create(name='Pub 2', num_awards=1, duration=datetime.timedelta(days=2))
++        cls.p3 = Publisher.objects.create(name='Pub 3', num_awards=0, duration=None)
++
++        # Books with duplicated ratings and duplicated prices to exercise DISTINCT.
++        # Distinct ratings should be: {4.5, 3.0, 4.0, 5.0}
++        # Distinct prices should be: {30.00, 23.09, 29.69, 82.80, 75.00}
++        Book.objects.create(
++            isbn='111111111', name='B1', pages=447, rating=4.5, price=Decimal('30.00'),
++            contact=cls.a1, publisher=cls.p1, pubdate=datetime.date(2007, 12, 6)
++        )
++        Book.objects.create(
++            isbn='222222222', name='B2', pages=528, rating=3.0, price=Decimal('23.09'),
++            contact=cls.a2, publisher=cls.p2, pubdate=datetime.date(2008, 3, 3)
++        )
++        Book.objects.create(
++            isbn='333333333', name='B3', pages=300, rating=4.0, price=Decimal('29.69'),
++            contact=cls.a3, publisher=cls.p1, pubdate=datetime.date(2008, 6, 23)
++        )
++        Book.objects.create(
++            isbn='444444444', name='B4', pages=350, rating=4.0, price=Decimal('29.69'),
++            contact=cls.a3, publisher=cls.p3, pubdate=datetime.date(2008, 11, 3)
++        )
++        Book.objects.create(
++            isbn='555555555', name='B5', pages=1132, rating=4.0, price=Decimal('82.80'),
++            contact=cls.a1, publisher=cls.p3, pubdate=datetime.date(1995, 1, 15)
++        )
++        Book.objects.create(
++            isbn='666666666', name='B6', pages=946, rating=5.0, price=Decimal('75.00'),
++            contact=cls.a2, publisher=cls.p2, pubdate=datetime.date(1991, 10, 15)
++        )
++
++    def test_basic_distinct_on_field(self):
++        res = Book.objects.aggregate(
++            avg_distinct=Avg('rating', distinct=True),
++            sum_distinct=Sum('rating', distinct=True),
++            count_distinct=Count('rating', distinct=True),
++        )
++        # Distinct ratings: 4.5 + 3.0 + 4.0 + 5.0 = 16.5; avg = 16.5 / 4 = 4.125
++        self.assertEqual(res['count_distinct'], 4)
++        self.assertEqual(res['sum_distinct'], 16.5)
++        self.assertEqual(res['avg_distinct'], 4.125)
++
++    def test_distinct_on_expression(self):
++        # Expression that preserves values; DISTINCT applies to the expression output.
++        res = Book.objects.aggregate(
++            avg_distinct=Avg(F('rating') + Value(0.0), distinct=True),
++            sum_distinct=Sum(F('rating') + Value(0.0), distinct=True),
++        )
++        self.assertEqual(res['sum_distinct'], 16.5)
++        self.assertEqual(res['avg_distinct'], 4.125)
++
++    def test_distinct_with_filter(self):
++        # Apply a filter to include only ratings >= 4.0, then distinct on the aggregate.
++        res = Book.objects.aggregate(
++            sum_ge4_distinct=Sum('rating', distinct=True, filter=Q(rating__gte=4.0)),
++            avg_ge4_distinct=Avg('rating', distinct=True, filter=Q(rating__gte=4.0)),
++        )
++        # Distinct ratings >= 4.0: {4.0, 4.5, 5.0} -> sum = 13.5, avg = 4.5
++        self.assertEqual(res['sum_ge4_distinct'], 13.5)
++        self.assertEqual(res['avg_ge4_distinct'], 4.5)
++
++    def test_distinct_duration_field(self):
++        # Explicit output field to ensure Duration output type is returned.
++        res = Publisher.objects.aggregate(
++            avg_distinct=Avg('duration', distinct=True, output_field=DurationField()),
++            sum_distinct=Sum('duration', distinct=True, output_field=DurationField()),
++        )
++        # Distinct durations (ignoring NULL): {1 day, 2 days}
++        self.assertEqual(res['avg_distinct'], datetime.timedelta(days=1, hours=12))
++        self.assertEqual(res['sum_distinct'], datetime.timedelta(days=3))
++
++    def test_distinct_decimal_field(self):
++        res = Book.objects.aggregate(
++            sum_price_distinct=Sum('price', distinct=True),
++            avg_price_distinct=Avg('price', distinct=True, output_field=DecimalField(max_digits=12, decimal_places=3)),
++        )
++        # Distinct prices: 30.00 + 23.09 + 29.69 + 82.80 + 75.00 = 240.58; avg = 48.116
++        self.assertEqual(res['sum_price_distinct'], Decimal('240.58'))
++        self.assertEqual(res['avg_price_distinct'], Decimal('48.116'))
++
++    def test_group_by_with_distinct_aggregate(self):
++        # Sum of distinct ratings per publisher.
++        # p1: ratings {4.5, 4.0} -> 8.5
++        # p2: ratings {3.0, 5.0} -> 8.0
++        # p3: ratings {4.0} -> 4.0
++        qs = (
++            Book.objects.values('publisher__name')
++            .annotate(distinct_sum=Sum('rating', distinct=True))
++            .order_by('publisher__name')
++        )
++        result = {row['publisher__name']: row['distinct_sum'] for row in qs}
++        self.assertEqual(result['Pub 1'], 8.5)
++        self.assertEqual(result['Pub 2'], 8.0)
++        self.assertEqual(result['Pub 3'], 4.0)
++    def test_stddev_distinct_disallowed(self):
++        # DISTINCT should not be allowed on StdDev.
++        from django.db.models import StdDev
++        with self.assertRaises(TypeError):
++            StdDev('rating', distinct=True)
++
++    def test_variance_distinct_disallowed(self):
++        # DISTINCT should not be allowed on Variance.
++        from django.db.models import Variance
++        with self.assertRaises(TypeError):
++            Variance('rating', distinct=True)

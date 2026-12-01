@@ -1,0 +1,111 @@
+diff --git a/tests/middleware_exceptions/tests.py b/tests/middleware_exceptions/tests.py
+index 8b019ba524..208957ad15 100644
+--- a/tests/middleware_exceptions/tests.py
++++ b/tests/middleware_exceptions/tests.py
+@@ -182,6 +182,8 @@ class MiddlewareNotUsedTests(SimpleTestCase):
+                 self.client.get('/middleware_exceptions/view/')
+ 
+ 
++
++
+ @override_settings(
+     DEBUG=True,
+     ROOT_URLCONF='middleware_exceptions.urls',
+@@ -282,6 +284,59 @@ class MiddlewareSyncAsyncTests(SimpleTestCase):
+         self.assertEqual(response.content, b'OK')
+         self.assertEqual(response.status_code, 200)
+ 
++    @override_settings(MIDDLEWARE=[
++        'middleware_exceptions.middleware.SyncAndAsyncMiddleware',
++        'middleware_exceptions.tests.MyMiddleware',
++    ])
++    async def test_async_and_sync_middleware_chain_async_call(self):
++        with self.assertLogs('django.request', 'DEBUG') as cm:
++            response = await self.async_client.get('/middleware_exceptions/view/')
++        self.assertEqual(response.content, b'OK')
++        self.assertEqual(response.status_code, 200)
++        messages = [record.getMessage() for record in cm.records]
++        # Do not rely on specific ordering or exact message formatting.
++        # Ensure adaptation and MiddlewareNotUsed events were logged involving MyMiddleware.
++        self.assertTrue(any('adapted' in m and 'middleware_exceptions.tests.MyMiddleware' in m for m in messages))
++        self.assertTrue(any('MiddlewareNotUsed' in m and 'middleware_exceptions.tests.MyMiddleware' in m for m in messages))
++
++    @override_settings(MIDDLEWARE=[
++        'middleware_exceptions.tests.MyMiddleware',
++        'middleware_exceptions.middleware.SyncAndAsyncMiddleware',
++    ])
++    async def test_middleware_not_used_first_in_chain_async_call(self):
++        with self.assertLogs('django.request', 'DEBUG') as cm:
++            response = await self.async_client.get('/middleware_exceptions/view/')
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(response.content, b'OK')
++        messages = [record.getMessage() for record in cm.records]
++        self.assertTrue(any('MiddlewareNotUsed' in msg for msg in messages))
++        self.assertTrue(any('middleware_exceptions.tests.MyMiddleware' in msg for msg in messages))
++
++    @override_settings(
++        DEBUG=False,
++        MIDDLEWARE=[
++            'middleware_exceptions.middleware.SyncAndAsyncMiddleware',
++            'middleware_exceptions.tests.MyMiddleware',
++        ],
++    )
++    async def test_middleware_not_used_chain_async_call_no_debug_logging(self):
++        with self.assertRaisesMessage(AssertionError, 'no logs'):
++            with self.assertLogs('django.request', 'DEBUG'):
++                await self.async_client.get('/middleware_exceptions/view/')
++
++    @override_settings(MIDDLEWARE=[
++        'middleware_exceptions.middleware.SyncAndAsyncMiddleware',
++        'middleware_exceptions.tests.MyMiddleware',
++    ])
++    def test_async_and_sync_middleware_chain_sync_call(self):
++        with self.assertLogs('django.request', 'DEBUG') as cm:
++            response = self.client.get('/middleware_exceptions/view/')
++        self.assertEqual(response.status_code, 200)
++        self.assertEqual(response.content, b'OK')
++        messages = [record.getMessage() for record in cm.records]
++        self.assertTrue(any('MiddlewareNotUsed' in msg for msg in messages))
++        self.assertTrue(any('middleware_exceptions.tests.MyMiddleware' in msg for msg in messages))
++
+ 
+ @override_settings(ROOT_URLCONF='middleware_exceptions.urls')
+ class AsyncMiddlewareTests(SimpleTestCase):
+@@ -339,3 +394,37 @@ class AsyncMiddlewareTests(SimpleTestCase):
+     async def test_process_view_return_response(self):
+         response = await self.async_client.get('/middleware_exceptions/view/')
+         self.assertEqual(response.content, b'Processed view normal_view')
++from django.core.handlers.base import BaseHandler
++
++class AdaptationThreadSensitivityTests(SimpleTestCase):
++    def test_sync_method_adapted_to_async_is_thread_sensitive(self):
++        # Adapt a synchronous method to async mode and assert thread sensitivity.
++        handler = BaseHandler()
++        def sync_method():
++            return 'ok'
++        adapted = handler.adapt_method_mode(
++            is_async=True,
++            method=sync_method,
++            method_is_async=False,
++            debug=True,
++            name='test method',
++        )
++        # sync_to_async should preserve thread affinity for sync functions.
++        self.assertTrue(hasattr(adapted, '_thread_sensitive'))
++        self.assertIs(adapted._thread_sensitive, True)
++from django.core.handlers.base import BaseHandler
++
++class AdaptationThreadSensitivityTests(SimpleTestCase):
++    def test_sync_method_adapted_to_async_is_thread_sensitive(self):
++        handler = BaseHandler()
++        def sync_method():
++            return 'ok'
++        adapted = handler.adapt_method_mode(
++            is_async=True,
++            method=sync_method,
++            method_is_async=False,
++            debug=True,
++            name='test method',
++        )
++        self.assertTrue(hasattr(adapted, '_thread_sensitive'))
++        self.assertIs(adapted._thread_sensitive, True)

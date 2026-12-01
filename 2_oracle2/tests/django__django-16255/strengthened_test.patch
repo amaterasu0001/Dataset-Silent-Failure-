@@ -1,0 +1,198 @@
+diff --git a/tests/sitemaps_tests/test_callable_lastmod_empty.py b/tests/sitemaps_tests/test_callable_lastmod_empty.py
+new file mode 100644
+index 0000000000..8d38569add
+--- /dev/null
++++ b/tests/sitemaps_tests/test_callable_lastmod_empty.py
+@@ -0,0 +1,192 @@
++from datetime import datetime
++from unittest.mock import patch
++from django.test import TestCase, RequestFactory
++from django.contrib.sitemaps import Sitemap
++from django.contrib.sitemaps import views as sitemap_views
++import warnings
++from django.utils.deprecation import RemovedInDjango50Warning
++
++
++class EmptyItemsCallableLastmodSitemap(Sitemap):
++    location = "/location/"
++
++    def items(self):
++        return []
++
++    def lastmod(self, obj):
++        return getattr(obj, "lastmod", None)
++
++
++class EmptyItemsCallableLastmodGeneratorSitemap(Sitemap):
++    location = "/location/"
++
++    def items(self):
++        return iter(())
++
++    def lastmod(self, obj):
++        return getattr(obj, "lastmod", None)
++
++
++class EmptyItemsWrongSignatureLastmodSitemap(Sitemap):
++    location = "/location/"
++
++    def items(self):
++        return []
++
++    # Wrong signature: no parameters, but since items() is empty, it won't be called.
++    def lastmod(self):
++        return datetime(2013, 3, 13, 10, 0, 0)
++
++
++class AllNoneLastmodSitemap(Sitemap):
++    location = "/location/"
++
++    class Obj:
++        lastmod = None
++
++    def items(self):
++        # Non-empty iterable with lastmod always None to exercise TypeError path in max().
++        return [self.Obj(), self.Obj()]
++
++    def lastmod(self, obj):
++        # Explicitly return None to ensure the comparator hits None values.
++        return obj.lastmod
++
++
++class EmptyItemsFixedLastmodSitemap(Sitemap):
++    location = "/location/"
++    lastmod = datetime(2013, 3, 13, 10, 0, 0)
++
++    def items(self):
++        return []
++
++
++class SitemapEmptyItemsTests(TestCase):
++    def setUp(self):
++        self.rf = RequestFactory()
++
++    def test_get_latest_lastmod_callable_no_items_list(self):
++        site = EmptyItemsCallableLastmodSitemap()
++        # Should not raise and should return None (was ValueError before fix).
++        self.assertIsNone(site.get_latest_lastmod())
++
++    def test_get_latest_lastmod_callable_no_items_generator(self):
++        site = EmptyItemsCallableLastmodGeneratorSitemap()
++        # Should not raise and should return None for empty generator.
++        self.assertIsNone(site.get_latest_lastmod())
++
++    def test_get_latest_lastmod_callable_no_items_wrong_signature(self):
++        site = EmptyItemsWrongSignatureLastmodSitemap()
++        # Items are empty, so lastmod() isn't invoked; should still return None.
++        self.assertIsNone(site.get_latest_lastmod())
++
++    def test_get_latest_lastmod_all_none_lastmods(self):
++        site = AllNoneLastmodSitemap()
++        # Non-empty items with lastmod returning None should be handled (TypeError) and return None.
++        self.assertIsNone(site.get_latest_lastmod())
++
++    def test_index_no_last_modified_header_callable_no_items_class(self):
++        request = self.rf.get("/callable-empty/index.xml", HTTP_HOST="example.com")
++
++        def fake_reverse(viewname, args=None, kwargs=None):
++            if viewname == "django.contrib.sitemaps.views.sitemap":
++                section = kwargs["section"] if kwargs and "section" in kwargs else (args[0] if args else None)
++                if section is not None:
++                    return f"/simple/sitemap-{section}.xml"
++            return "/unknown/"
++
++        sitemaps = {"callable-empty": EmptyItemsCallableLastmodSitemap}
++        with patch("django.contrib.sitemaps.views.reverse", new=fake_reverse):
++            response = sitemap_views.index(request, sitemaps=sitemaps, template_name='custom_sitemap_index.xml')
++        self.assertEqual(response.status_code, 200)
++        self.assertNotIn("Last-Modified", response)
++        # Ensure sitemapindex renders.
++        with warnings.catch_warnings():
++            warnings.simplefilter('ignore', RemovedInDjango50Warning)
++            response.render()
++        content = response.content.decode()
++        self.assertIn("<sitemapindex", content)
++        # Verify it includes a link to the section's sitemap.
++        self.assertIn("http://example.com/simple/sitemap-callable-empty.xml", content)
++
++    def test_index_no_last_modified_header_callable_no_items_instance(self):
++        request = self.rf.get("/callable-empty-instance/index.xml", HTTP_HOST="example.com")
++
++        def fake_reverse(viewname, args=None, kwargs=None):
++            if viewname == "django.contrib.sitemaps.views.sitemap":
++                section = kwargs["section"] if kwargs and "section" in kwargs else (args[0] if args else None)
++                if section is not None:
++                    return f"/simple/sitemap-{section}.xml"
++            return "/unknown/"
++
++        sitemaps = {"callable-empty-instance": EmptyItemsCallableLastmodSitemap()}
++        with patch("django.contrib.sitemaps.views.reverse", new=fake_reverse):
++            response = sitemap_views.index(request, sitemaps=sitemaps, template_name='custom_sitemap_index.xml')
++        self.assertEqual(response.status_code, 200)
++        self.assertNotIn("Last-Modified", response)
++        with warnings.catch_warnings():
++            warnings.simplefilter('ignore', RemovedInDjango50Warning)
++            response.render()
++        content = response.content.decode()
++        self.assertIn("<sitemapindex", content)
++        self.assertIn("http://example.com/simple/sitemap-callable-empty-instance.xml", content)
++
++    def test_index_last_modified_header_fixed_lastmod_no_items(self):
++        request = self.rf.get("/fixed-lastmod-empty/index.xml", HTTP_HOST="example.com")
++
++        def fake_reverse(viewname, args=None, kwargs=None):
++            if viewname == "django.contrib.sitemaps.views.sitemap":
++                section = kwargs["section"] if kwargs and "section" in kwargs else (args[0] if args else None)
++                if section is not None:
++                    return f"/simple/sitemap-{section}.xml"
++            return "/unknown/"
++
++        sitemaps = {"fixed-lastmod-empty": EmptyItemsFixedLastmodSitemap}
++        with patch("django.contrib.sitemaps.views.reverse", new=fake_reverse):
++            response = sitemap_views.index(request, sitemaps=sitemaps, template_name='custom_sitemap_index.xml')
++        self.assertEqual(response.status_code, 200)
++        # Fixed lastmod should produce Last-Modified header even with empty items.
++        self.assertIn("Last-Modified", response)
++class I18NCallableLastmodSitemap(Sitemap):
++    i18n = True
++    location = "/location/"
++
++    class Obj:
++        def __init__(self, lm):
++            self.lastmod = lm
++
++    def items(self):
++        # Two items with different lastmod values.
++        return [
++            self.Obj(datetime(2013, 3, 12, 10, 0, 0)),
++            self.Obj(datetime(2013, 3, 13, 10, 0, 0)),
++        ]
++
++    def lastmod(self, obj):
++        # Access attribute directly to ensure tuple passed by _items() breaks.
++        return obj.lastmod
++
++
++class SitemapI18NCallableLastmodTests(TestCase):
++    def test_get_latest_lastmod_callable_i18n_items(self):
++        site = I18NCallableLastmodSitemap()
++        # Should return the latest lastmod across original items.
++        self.assertEqual(site.get_latest_lastmod(), datetime(2013, 3, 13, 10, 0, 0))
++class ErrorLastmodRaisesSitemap(Sitemap):
++    location = "/location/"
++
++    def items(self):
++        # Non-empty items ensure lastmod() is invoked.
++        return [object()]
++
++    def lastmod(self, obj):
++        # Raise a non-TypeError to verify it isn't swallowed.
++        raise AttributeError("unexpected attribute error in lastmod")
++
++
++class SitemapErrorPropagationTests(TestCase):
++    def test_get_latest_lastmod_callable_non_typeerror_propagates(self):
++        site = ErrorLastmodRaisesSitemap()
++        # Non-TypeError exceptions raised by callable lastmod should propagate.
++        with self.assertRaises(AttributeError):
++            site.get_latest_lastmod()

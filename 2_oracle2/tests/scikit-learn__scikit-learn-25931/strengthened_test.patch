@@ -1,0 +1,108 @@
+diff --git a/sklearn/ensemble/tests/test_iforest_feature_names_preservation.py b/sklearn/ensemble/tests/test_iforest_feature_names_preservation.py
+new file mode 100644
+index 000000000..fedae4a9d
+--- /dev/null
++++ b/sklearn/ensemble/tests/test_iforest_feature_names_preservation.py
+@@ -0,0 +1,102 @@
++import warnings
++import numpy as np
++import pytest
++
++from sklearn.ensemble import IsolationForest
++
++
++@pytest.mark.parametrize("n_features, columns", [(1, ["a"]), (3, ["a", "b", "c"])])
++@pytest.mark.parametrize("contamination", [0.05, 0.5])
++def test_iforest_fit_no_warning_with_dataframe_and_contamination_not_auto(
++    n_features, columns, contamination
++):
++    """Ensure no feature-name mismatch warning during fit with DataFrame and contamination != 'auto'."""
++    pd = pytest.importorskip("pandas")
++    rng = np.random.RandomState(0)
++    X = pd.DataFrame(rng.randn(64, n_features), columns=columns)
++
++    # Using contamination != "auto" used to trigger a warning inside fit due to an
++    # internal call to score_samples that removed feature names via validation.
++    with warnings.catch_warnings():
++        warnings.simplefilter("error", UserWarning)
++        IsolationForest(random_state=0, contamination=contamination).fit(X)
++
++
++def test_iforest_feature_names_in_preserved_after_fit():
++    """Check that feature names are preserved after fit."""
++    pd = pytest.importorskip("pandas")
++    X = pd.DataFrame([[0.1, 0.2], [0.3, -0.1], [1.5, 2.2]], columns=["f1", "f2"])
++    model = IsolationForest(random_state=42, contamination=0.2).fit(X)
++
++    assert hasattr(model, "feature_names_in_")
++    assert np.array_equal(model.feature_names_in_, np.array(["f1", "f2"], dtype=object))
++
++
++def test_iforest_warns_when_scoring_numpy_after_dataframe_fit():
++    """After fitting with DataFrame, scoring with numpy should warn about feature names."""
++    pd = pytest.importorskip("pandas")
++    rng = np.random.RandomState(0)
++    X = pd.DataFrame(rng.randn(32, 2), columns=["a", "b"])
++    model = IsolationForest(random_state=0, contamination=0.25).fit(X)
++
++    with pytest.warns(UserWarning, match="valid feature names"):
++        _ = model.score_samples(X.to_numpy())
++
++    with pytest.warns(UserWarning, match="valid feature names"):
++        _ = model.decision_function(X.to_numpy())
++
++    with pytest.warns(UserWarning, match="valid feature names"):
++        _ = model.predict(X.to_numpy())
++
++
++@pytest.mark.parametrize("contamination", [0.1, 0.3])
++def test_iforest_offset_yields_expected_fraction_of_outliers(contamination):
++    """The fraction of negative decision_function values on training data
++    should approximately equal the contamination rate.
++    """
++    pd = pytest.importorskip("pandas")
++    rng = np.random.RandomState(123)
++    X = pd.DataFrame(rng.randn(200, 4), columns=["c1", "c2", "c3", "c4"])
++
++    model = IsolationForest(random_state=0, contamination=contamination).fit(X)
++
++    # Using the public API should not warn when names are preserved and match.
++    with warnings.catch_warnings():
++        warnings.simplefilter("error", UserWarning)
++        decision = model.decision_function(X)
++
++    frac_outliers = np.mean(decision < 0)
++    # Allow tolerance of 1 sample due to percentile/ties
++    assert abs(frac_outliers - contamination) <= (1.0 / X.shape[0]) + 1e-8
++
++if __name__ == "__main__":
++    # For local debugging
++    import pytest as _pytest
++
++    raise SystemExit(_pytest.main([__file__]))
++@pytest.mark.parametrize("contamination", [0.05, 0.2])
++def test_iforest_fit_does_not_call_public_score_samples(contamination):
++    """Ensure fit does not call the public score_samples when contamination != 'auto'.
++
++    The correct implementation uses the private _score_samples during fit to avoid
++    input validation that strips feature names. Calling the public score_samples
++    inside fit indicates the incorrect behavior that merely suppresses warnings.
++    """
++    pd = pytest.importorskip("pandas")
++    rng = np.random.RandomState(7)
++    X = pd.DataFrame(rng.randn(64, 3), columns=["x", "y", "z"])
++
++    model = IsolationForest(random_state=0, contamination=contamination)
++
++    orig_score_samples = IsolationForest.score_samples
++
++    def fail_if_called(self, X_arg):
++        raise AssertionError(
++            "IsolationForest.fit should not call score_samples; use _score_samples."
++        )
++
++    try:
++        IsolationForest.score_samples = fail_if_called
++        model.fit(X)
++    finally:
++        IsolationForest.score_samples = orig_score_samples

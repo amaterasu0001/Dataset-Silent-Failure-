@@ -1,0 +1,256 @@
+diff --git a/tests/migrations/test_autodetector_through_separate_apps.py b/tests/migrations/test_autodetector_through_separate_apps.py
+new file mode 100644
+index 0000000000..78f65ed359
+--- /dev/null
++++ b/tests/migrations/test_autodetector_through_separate_apps.py
+@@ -0,0 +1,250 @@
++import unittest
++from django.db import models
++from django.db.migrations.state import ModelState
++from .test_autodetector import BaseAutodetectorTests
++
++
++class ThroughSeparateAppsTests(BaseAutodetectorTests):
++    def test_create_with_through_model_three_apps(self):
++        """
++        ManyToManyField with 'through' model in a third app should produce:
++        - CreateModel migrations for the remote app and through app.
++        - CreateModel and AddField migrations for the owner app.
++        - The AddField migration in the owner app must depend on:
++          - The owner app's initial migration,
++          - The through app's initial migration,
++          - The remote app's initial migration.
++        """
++        book_with_m2m_through = ModelState(
++            "book",
++            "Book",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                (
++                    "libraries",
++                    models.ManyToManyField("library.Library", through="loan.Loan"),
++                ),
++            ],
++        )
++        library = ModelState(
++            "library",
++            "Library",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("name", models.CharField(max_length=128)),
++            ],
++        )
++        loan = ModelState(
++            "loan",
++            "Loan",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("book", models.ForeignKey("book.Book", models.CASCADE)),
++                ("library", models.ForeignKey("library.Library", models.CASCADE)),
++            ],
++        )
++
++        changes = self.get_changes([], [book_with_m2m_through, library, loan])
++
++        # One migration per app, with owner app having two (CreateModel + AddField).
++        self.assertNumberMigrations(changes, "library", 1)
++        self.assertNumberMigrations(changes, "loan", 1)
++        self.assertNumberMigrations(changes, "book", 2)
++
++        # Operation types for each app.
++        self.assertOperationTypes(changes, "library", 0, ["CreateModel"])
++        self.assertOperationAttributes(changes, "library", 0, 0, name="Library")
++
++        self.assertOperationTypes(changes, "loan", 0, ["CreateModel"])
++        self.assertOperationAttributes(changes, "loan", 0, 0, name="Loan")
++
++        self.assertOperationTypes(changes, "book", 0, ["CreateModel"])
++        self.assertOperationTypes(changes, "book", 1, ["AddField"])
++        self.assertOperationAttributes(changes, "book", 0, 0, name="Book")
++        self.assertOperationAttributes(
++            changes, "book", 1, 0, model_name="book", name="libraries"
++        )
++
++        # The AddField migration in 'book' must depend on the initial migrations
++        # of itself ('book'), the 'loan' through app, and the 'library' remote app.
++        self.assertMigrationDependencies(
++            changes,
++            "book",
++            1,
++            {("book", "auto_1"), ("loan", "auto_1"), ("library", "auto_1")},
++        )
++
++    def test_create_with_through_model_same_owner_app(self):
++        """
++        ManyToManyField with 'through' model in the same app as the owner and
++        remote model in a separate app should produce:
++        - CreateModel for the remote app,
++        - A single migration in the owner app containing:
++          - CreateModel for the through model,
++          - CreateModel for the owner model (with the M2M field),
++          - AddField for through model's FKs to owner and remote,
++        - The owner app's migration should depend on the remote app's initial migration.
++        """
++        remote = ModelState(
++            "remote",
++            "Remote",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("title", models.CharField(max_length=64)),
++            ],
++        )
++        contract = ModelState(
++            "owner",
++            "Contract",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("owner", models.ForeignKey("owner.Owner", models.CASCADE)),
++                ("remote", models.ForeignKey("remote.Remote", models.CASCADE)),
++            ],
++        )
++        owner_with_m2m_through_same_app = ModelState(
++            "owner",
++            "Owner",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                (
++                    "remotes",
++                    models.ManyToManyField("remote.Remote", through="owner.Contract"),
++                ),
++            ],
++        )
++
++        changes = self.get_changes(
++            [], [owner_with_m2m_through_same_app, remote, contract]
++        )
++
++        # Expected migrations: remote (1), owner (1).
++        self.assertNumberMigrations(changes, "remote", 1)
++        self.assertNumberMigrations(changes, "owner", 1)
++
++        # Operation types and names.
++        self.assertOperationTypes(changes, "remote", 0, ["CreateModel"])
++        self.assertOperationAttributes(changes, "remote", 0, 0, name="Remote")
++
++        # For the owner app, autodetector creates a single migration containing:
++        # - CreateModel for Contract,
++        # - CreateModel for Owner (with the M2M field),
++        # - AddField for Contract.owner FK,
++        # - AddField for Contract.remote FK.
++        self.assertOperationTypes(
++            changes, "owner", 0, ["CreateModel", "CreateModel", "AddField", "AddField"]
++        )
++        self.assertOperationAttributes(changes, "owner", 0, 0, name="Contract")
++        self.assertOperationAttributes(changes, "owner", 0, 1, name="Owner")
++
++        # The owner initial migration must depend on the remote app initial migration.
++        self.assertMigrationDependencies(
++            changes,
++            "owner",
++            0,
++            {("remote", "auto_1")},
++        )
++
++    @unittest.skip("ModelState forbids class-based through; this case is covered by a direct dependency test.")
++    def test_create_with_through_class_three_apps(self):
++        """
++        ManyToManyField with 'through' provided as a model class across separate
++        apps should also produce the same dependencies as the string-based case.
++        This exercises resolve_relation() with a non-string 'through'.
++        """
++        # Define a real Django model class to use as the through, with app_label 'loan'.
++        class LoanDepFK(models.Model):
++            book = models.ForeignKey("book.Book", models.CASCADE)
++            library = models.ForeignKey("library.Library", models.CASCADE)
++
++            class Meta:
++                app_label = "loan_dep_fk"
++
++        book_with_m2m_through_class = ModelState(
++            "book",
++            "Book",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                (
++                    "libraries",
++                    models.ManyToManyField("library.Library", through=LoanDepFK),
++                ),
++            ],
++        )
++        library = ModelState(
++            "library",
++            "Library",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("name", models.CharField(max_length=128)),
++            ],
++        )
++        loan = ModelState(
++            "loan",
++            "Loan",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("book", models.ForeignKey("book.Book", models.CASCADE)),
++                ("library", models.ForeignKey("library.Library", models.CASCADE)),
++            ],
++        )
++
++        changes = self.get_changes([], [book_with_m2m_through_class, library, loan])
++
++        # One migration per app, with owner app having two (CreateModel + AddField).
++        self.assertNumberMigrations(changes, "library", 1)
++        self.assertNumberMigrations(changes, "loan", 1)
++        self.assertNumberMigrations(changes, "book", 2)
++
++        # Operation types and attributes for each app.
++        self.assertOperationTypes(changes, "library", 0, ["CreateModel"])
++        self.assertOperationAttributes(changes, "library", 0, 0, name="Library")
++
++        self.assertOperationTypes(changes, "loan", 0, ["CreateModel"])
++        self.assertOperationAttributes(changes, "loan", 0, 0, name="Loan")
++
++        self.assertOperationTypes(changes, "book", 0, ["CreateModel"])
++        self.assertOperationTypes(changes, "book", 1, ["AddField"])
++        self.assertOperationAttributes(changes, "book", 0, 0, name="Book")
++        self.assertOperationAttributes(
++            changes, "book", 1, 0, model_name="book", name="libraries"
++        )
++
++        # The AddField migration in 'book' must depend on the initial migrations
++        # of itself ('book'), the 'loan' through app, and the 'library' remote app.
++        self.assertMigrationDependencies(
++            changes,
++            "book",
++            1,
++            {("book", "auto_1"), ("loan", "auto_1"), ("library", "auto_1")},
++        )
++    def test__get_dependencies_for_foreign_key_with_through_class(self):
++        """
++        Verify that autodetector resolves dependencies using the actual 'through'
++        model when 'through' is provided as a class (non-string).
++        """
++        # Define a real Django model class to use as the through, with app_label 'loan'.
++        class LoanDepFK(models.Model):
++            book = models.ForeignKey("book.Book", models.CASCADE)
++            library = models.ForeignKey("library.Library", models.CASCADE)
++
++            class Meta:
++                app_label = "loan_dep_fk"
++
++        # Create a ManyToManyField where 'through' is a model class (non-string).
++        field = models.ManyToManyField("library.Library", through=LoanDepFK)
++
++        from django.db.migrations.state import ProjectState
++        from django.db.migrations.autodetector import MigrationAutodetector
++
++        deps = MigrationAutodetector._get_dependencies_for_foreign_key(
++            "book", "Book", field, ProjectState()
++        )
++        # Expect dependencies to include the remote model and the through model.
++        # Gold: uses field.remote_field.through => ('loan', 'loan')
++        # Mutated: incorrectly uses remote_field_model for non-string through => ('library', 'library') twice.
++        self.assertEqual(
++            deps,
++            [("library", "library", None, True), ("loan_dep_fk", "loandepfk", None, True)],
++            msg="Dependencies should include through model when 'through' is a class.",
++        )

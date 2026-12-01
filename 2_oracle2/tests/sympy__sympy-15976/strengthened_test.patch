@@ -1,0 +1,238 @@
+diff --git a/sympy/printing/tests/test_mathml_digits.py b/sympy/printing/tests/test_mathml_digits.py
+new file mode 100644
+index 000000000..77f5c5efb
+--- /dev/null
++++ b/sympy/printing/tests/test_mathml_digits.py
+@@ -0,0 +1,232 @@
++from sympy import Symbol, symbols, MatrixSymbol
++from sympy.printing.mathml import MathMLPresentationPrinter
++
++def _text_of(node):
++    # Return text content if node is an mi or mn, else empty string
++    if getattr(node, 'nodeName', '') in ('mi', 'mn'):
++        return node.childNodes[0].nodeValue
++    return ''
++
++def _concat_mi_mn_in_mrow(node):
++    # Concatenate text of mi/mn children of an mrow, ignoring others (like mo)
++    if getattr(node, 'nodeName', '') != 'mrow':
++        return ''
++    parts = []
++    for c in getattr(node, 'childNodes', []):
++        t = _text_of(c)
++        if t:
++            parts.append(t)
++    return ''.join(parts)
++
++def _has_bold_attribute_on(node):
++    return getattr(node, 'getAttribute', lambda x: '')('mathvariant') == 'bold'
++
++def test_presentation_symbol_no_wrapper_for_sup_sub():
++    mpp = MathMLPresentationPrinter()
++
++    # superscript only
++    mml = mpp._print(Symbol("x^2"))
++    assert mml.nodeName == 'msup'
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'x'
++    assert mml.childNodes[1].nodeName in ('mi', 'mn')
++    assert mml.childNodes[1].childNodes[0].nodeValue == '2'
++
++    # subscript only
++    mml = mpp._print(Symbol("x_2"))
++    assert mml.nodeName == 'msub'
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'x'
++    assert mml.childNodes[1].nodeName in ('mi', 'mn')
++    assert mml.childNodes[1].childNodes[0].nodeValue == '2'
++
++    # both sub and sup
++    mml = mpp._print(Symbol("x^3_2"))
++    assert mml.nodeName == 'msubsup'
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'x'
++    assert mml.childNodes[1].nodeName in ('mi', 'mn')
++    assert mml.childNodes[1].childNodes[0].nodeValue == '2'
++    assert mml.childNodes[2].nodeName in ('mi', 'mn')
++    assert mml.childNodes[2].childNodes[0].nodeValue == '3'
++
++def test_symbols_ending_with_digits_simple_and_with_sub_sup():
++    mpp = MathMLPresentationPrinter()
++
++    # simple symbol ending with a digit should be treated as subscript
++    mml = mpp._print(Symbol("x2"))
++    assert mml.nodeName == 'msub'
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'x'
++    assert mml.childNodes[1].nodeName in ('mi', 'mn')
++    assert mml.childNodes[1].childNodes[0].nodeValue == '2'
++
++    # symbol ending with digit and with subscript -> both subs as combined
++    mml = mpp._print(Symbol("x2_3"))
++    assert mml.nodeName == 'msub'
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'x'
++    # Accept either a combined token '23' or an mrow with '2' and '3' (ignoring spacing)
++    subnode = mml.childNodes[1]
++    if subnode.nodeName in ('mi', 'mn'):
++        assert subnode.childNodes[0].nodeValue.replace(' ', '') == '23'
++    elif subnode.nodeName == 'mrow':
++        assert _concat_mi_mn_in_mrow(subnode) == '23'
++    else:
++        assert False, "Unexpected subscript node type"
++
++    # symbol ending with digit and with superscript -> msubsup
++    mml = mpp._print(Symbol("x2^4"))
++    assert mml.nodeName == 'msubsup'
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'x'
++    # subs part (from trailing '2')
++    assert mml.childNodes[1].nodeName in ('mi', 'mn')
++    assert mml.childNodes[1].childNodes[0].nodeValue == '2'
++    # supers part
++    assert mml.childNodes[2].nodeName in ('mi', 'mn')
++    assert mml.childNodes[2].childNodes[0].nodeValue == '4'
++
++    # both subscript and superscript with digit-ending base: combined subs '23'
++    mml = mpp._print(Symbol("x2_3^4"))
++    assert mml.nodeName == 'msubsup'
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'x'
++    # Accept either combined token or mrow for subscripts '23'
++    subs = mml.childNodes[1]
++    if subs.nodeName in ('mi', 'mn'):
++        assert subs.childNodes[0].nodeValue.replace(' ', '') == '23'
++    elif subs.nodeName == 'mrow':
++        assert _concat_mi_mn_in_mrow(subs) == '23'
++    else:
++        assert False, "Unexpected subscript node type"
++    assert mml.childNodes[2].nodeName in ('mi', 'mn')
++    assert mml.childNodes[2].childNodes[0].nodeValue == '4'
++
++def test_bold_style_applies_to_top_element_for_matrixsymbol_with_sub_sup():
++    # Bold style applies to MatrixSymbol via mat_symbol_style setting
++    mpp_bold = MathMLPresentationPrinter(settings={'mat_symbol_style': 'bold'})
++
++    # MatrixSymbol with trailing digit -> treated as subscript, top element msub should be bold
++    A2 = MatrixSymbol('A2', 2, 2)
++    mml = mpp_bold._print(A2)
++    assert mml.nodeName == 'msub'
++    # Bold may apply to the container or to the base child; accept either
++    assert _has_bold_attribute_on(mml) or _has_bold_attribute_on(mml.childNodes[0])
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'A'
++    assert mml.childNodes[1].nodeName in ('mi', 'mn')
++    assert mml.childNodes[1].childNodes[0].nodeValue == '2'
++
++    # Additional explicit subscript
++    A2_3 = MatrixSymbol('A2_3', 2, 2)
++    mml = mpp_bold._print(A2_3)
++    assert mml.nodeName == 'msub'
++    assert _has_bold_attribute_on(mml) or _has_bold_attribute_on(mml.childNodes[0])
++    # Accept combined token or mrow for subscripts '23'
++    subnode = mml.childNodes[1]
++    if subnode.nodeName in ('mi', 'mn'):
++        assert subnode.childNodes[0].nodeValue.replace(' ', '') == '23'
++    elif subnode.nodeName == 'mrow':
++        assert _concat_mi_mn_in_mrow(subnode) == '23'
++    else:
++        assert False, "Unexpected subscript node type"
++
++    # Superscript as well
++    A2sup = MatrixSymbol('A2^4', 2, 2)
++    mml = mpp_bold._print(A2sup)
++    assert mml.nodeName == 'msubsup'
++    assert _has_bold_attribute_on(mml) or _has_bold_attribute_on(mml.childNodes[0])
++    assert mml.childNodes[0].nodeName == 'mi'
++    assert mml.childNodes[0].childNodes[0].nodeValue == 'A'
++    assert mml.childNodes[1].nodeName in ('mi', 'mn')
++    assert mml.childNodes[1].childNodes[0].nodeValue == '2'
++    assert mml.childNodes[2].nodeName in ('mi', 'mn')
++    assert mml.childNodes[2].childNodes[0].nodeValue == '4'
++
++def _collect_text_from(node):
++    # Helper to join all immediate mi texts in a (mi|mrow) node
++    if getattr(node, 'nodeName', '') in ('mi', 'mn'):
++        return node.childNodes[0].nodeValue
++    if getattr(node, 'nodeName', '') == 'mrow':
++        return _concat_mi_mn_in_mrow(node)
++    return ''
++
++def _find_msub_with_base_and_sub(root, base_text, sub_text):
++    # Depth-first search for an msub whose base is base_text and sub is sub_text (joining mi in mrow)
++    nodes = [root]
++    while nodes:
++        n = nodes.pop()
++        if getattr(n, 'nodeName', None) == 'msub':
++            base = n.childNodes[0]
++            sub = n.childNodes[1]
++            if base.nodeName == 'mi' and base.childNodes[0].nodeValue == base_text:
++                if sub.nodeName in ('mi', 'mrow', 'mn'):
++                    if _collect_text_from(sub).replace(' ', '') == sub_text:
++                        return True
++        for c in getattr(n, 'childNodes', []):
++            nodes.append(c)
++    return False
++
++def _find_msup_with_exponent(root, exp_text):
++    nodes = [root]
++    while nodes:
++        n = nodes.pop()
++        if getattr(n, 'nodeName', None) == 'msup':
++            exp = n.childNodes[1]
++            if exp.nodeName in ('mi', 'mn') and exp.childNodes[0].nodeValue == exp_text:
++                return True
++        for c in getattr(n, 'childNodes', []):
++            nodes.append(c)
++    return False
++
++def test_expression_with_digit_ending_symbol_contains_symbol_and_power():
++    # Reproduce the original user scenario in a robust way
++    mpp = MathMLPresentationPrinter()
++    x2, z = symbols('x2 z')
++    expr = x2*z + x2**3
++
++    dom = mpp._print(expr)
++    assert _find_msub_with_base_and_sub(dom, 'x', '2')
++    assert _find_msup_with_exponent(dom, '3')
++
++
++def test_translate_applies_to_supers_and_subs_with_greek_names():
++    mpp = MathMLPresentationPrinter()
++
++    # Base name is plain, superscript is greek 'alpha', subscript is greek 'beta'
++    mml = mpp._print(Symbol("x^alpha_beta"))
++    # Should create an msubsup with:
++    # - base <mi>x</mi>
++    # - subs uses translate() mapping to greek
++    # - supers uses translate() mapping to greek
++    assert mml.nodeName == 'msubsup'
++    base = mml.childNodes[0]
++    sub = mml.childNodes[1]
++    sup = mml.childNodes[2]
++    assert base.nodeName == 'mi' and base.childNodes[0].nodeValue == 'x'
++    # sub and sup use translate(), which maps to greek unicode; accept both mi/mn
++    assert sub.nodeName in ('mi', 'mn') and len(sub.childNodes[0].nodeValue) >= 1
++    assert sup.nodeName in ('mi', 'mn') and len(sup.childNodes[0].nodeValue) >= 1
++
++    # Also test multiple subs/supers to ensure join(mrow) is used
++    mml2 = mpp._print(Symbol("x^alpha_gamma_beta"))
++    assert mml2.nodeName == 'msubsup'
++    b = mml2.childNodes[0]
++    subs = mml2.childNodes[1]
++    sups = mml2.childNodes[2]
++    assert b.nodeName == 'mi' and b.childNodes[0].nodeValue == 'x'
++    # subs and sups should be mi or mrow due to multiple items; accept mn as well
++    assert subs.nodeName in ('mi', 'mn', 'mrow') and sups.nodeName in ('mi', 'mn', 'mrow')
++    # If mrow, ensure mi/mn children exist (we avoid strict ordering beyond type/content)
++    if subs.nodeName == 'mrow':
++        assert any(c.nodeName in ('mi', 'mn') for c in subs.childNodes)
++    if sups.nodeName == 'mrow':
++        assert any(c.nodeName in ('mi', 'mn') for c in sups.childNodes)
++
++def test_symbol_name_ending_with_letter_d_is_not_subscript():
++    mpp = MathMLPresentationPrinter()
++    mml = mpp._print(Symbol("ad"))
++    assert mml.nodeName == 'mi'
++    # For plain mi, the first child is a text node containing the name
++    assert mml.childNodes[0].nodeValue == 'ad'

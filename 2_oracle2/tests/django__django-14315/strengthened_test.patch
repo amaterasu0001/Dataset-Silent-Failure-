@@ -1,0 +1,119 @@
+diff --git a/tests/backends/base/test_client.py b/tests/backends/base/test_client.py
+index 4573bbe97b..b419260cc4 100644
+--- a/tests/backends/base/test_client.py
++++ b/tests/backends/base/test_client.py
+@@ -1,3 +1,5 @@
++from unittest import mock
++
+ from django.db import connection
+ from django.db.backends.base.client import BaseDatabaseClient
+ from django.test import SimpleTestCase
+@@ -14,3 +16,86 @@ class SimpleDatabaseClientTests(SimpleTestCase):
+         )
+         with self.assertRaisesMessage(NotImplementedError, msg):
+             self.client.settings_to_cmd_args_env(None, None)
++
++    def test_runshell_use_environ_when_env_is_none_or_empty(self):
++        """
++        runshell() should inherit the current process environment when
++        settings_to_cmd_args_env() returns env as None or an empty dict.
++
++        Historically, a backend could return {} which incorrectly resulted in
++        an empty environment being passed to subprocess, instead of inheriting
++        os.environ.
++        """
++        for env in [None, {}]:
++            with self.subTest(env=env):
++                with mock.patch('subprocess.run') as run:
++                    with mock.patch.object(
++                        BaseDatabaseClient,
++                        'settings_to_cmd_args_env',
++                        return_value=(['client-cmd'], env),
++                    ):
++                        self.client.runshell(['ignored-parameters'])
++                # When env is falsy, runshell must pass env=None to inherit
++                # the process environment.
++                run.assert_called_once_with(['client-cmd'], env=None, check=True)
++
++    def test_runshell_merges_environ_with_backend_env(self):
++        """
++        When settings_to_cmd_args_env() returns a non-empty env mapping,
++        runshell() should merge it on top of os.environ, with backend-provided
++        values taking precedence on key conflicts.
++        """
++        backend_env = {
++            'FOO': 'backend',
++            'BAR': 'backend-bar',
++        }
++        base_environ = {
++            'FOO': 'original',
++            'BAZ': 'original-baz',
++        }
++        with mock.patch('subprocess.run') as run:
++            with mock.patch.object(
++                BaseDatabaseClient,
++                'settings_to_cmd_args_env',
++                return_value=(['client-cmd', '--flag'], backend_env),
++            ):
++                # Use a minimal fake environment so the test doesn't depend on
++                # the real process environment.
++                with mock.patch.dict('os.environ', base_environ, clear=True):
++                    self.client.runshell(None)
++
++        # Capture the environment that was passed to subprocess.run.
++        ((args,), kwargs) = run.call_args
++        self.assertEqual(args, ['client-cmd', '--flag'])
++        passed_env = kwargs['env']
++        self.assertIsInstance(passed_env, dict)
++
++        # Keys from os.environ are preserved.
++        self.assertEqual(passed_env['BAZ'], 'original-baz')
++        # Backend-provided keys are present.
++        self.assertEqual(passed_env['BAR'], 'backend-bar')
++        # Backend-provided values override os.environ on conflict.
++        self.assertEqual(passed_env['FOO'], 'backend')
++
++    def test_runshell_parameters_are_passed_through(self):
++        """
++        Ensure that whatever command arguments are returned by
++        settings_to_cmd_args_env() are passed unchanged to subprocess.run().
++        """
++        args_from_settings = ['psql', '-U', 'user', 'db']
++        with mock.patch('subprocess.run') as run:
++            with mock.patch.object(
++                BaseDatabaseClient,
++                'settings_to_cmd_args_env',
++                return_value=(args_from_settings, None),
++            ):
++                self.client.runshell(['--ignored'])
++
++        run.assert_called_once()
++        (called_args,), called_kwargs = run.call_args
++        self.assertEqual(called_args, args_from_settings)
++        # env=None means "inherit current environment".
++        self.assertIsNone(called_kwargs['env'])
++        self.assertTrue(called_kwargs['check'])
++
++
+diff --git a/tests/dbshell/test_postgresql.py b/tests/dbshell/test_postgresql.py
+index a96acac6f1..6aaf6c8f77 100644
+--- a/tests/dbshell/test_postgresql.py
++++ b/tests/dbshell/test_postgresql.py
+@@ -39,7 +39,7 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+                 'PORT': '444',
+             }), (
+                 ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname'],
+-                {},
++                None,
+             )
+         )
+ 
+@@ -134,7 +134,7 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+     def test_parameters(self):
+         self.assertEqual(
+             self.settings_to_cmd_args_env({'NAME': 'dbname'}, ['--help']),
+-            (['psql', 'dbname', '--help'], {}),
++            (['psql', 'dbname', '--help'], None),
+         )
+ 
+     @skipUnless(connection.vendor == 'postgresql', 'Requires a PostgreSQL connection')

@@ -1,0 +1,173 @@
+diff --git a/testing/test_dynamic_xfail.py b/testing/test_dynamic_xfail.py
+new file mode 100644
+index 000000000..a0584edab
+--- /dev/null
++++ b/testing/test_dynamic_xfail.py
+@@ -0,0 +1,167 @@
++import pytest
++
++
++def test_dynamic_xfail_set_during_runtest_failed(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++        def test_this(request):
++            request.node.add_marker(pytest.mark.xfail(reason="xfail"))
++            assert 0
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(xfailed=1)
++
++
++def test_dynamic_xfail_set_during_runtest_passed_xpass(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++        def test_this(request):
++            request.node.add_marker(pytest.mark.xfail(reason="xfail"))
++            # passes
++            return
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(xpassed=1)
++
++
++def test_dynamic_xfail_set_during_runtest_passed_strict_fails(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++        def test_this(request):
++            request.node.add_marker(pytest.mark.xfail(reason="xfail", strict=True))
++            # passes, so with strict=True this should fail
++            return
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(failed=1)
++
++
++def test_dynamic_xfail_added_in_fixture_prevents_call(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++
++        @pytest.fixture(autouse=True)
++        def add_xfail(request):
++            request.node.add_marker(pytest.mark.xfail(reason="fixture xfail"))
++
++        def test_wont_run():
++            # would fail if executed
++            assert 0
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(xfailed=1)
++
++
++def test_dynamic_xfail_run_true_failing_is_xfailed(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++        def test_this(request):
++            # run=True means test should execute, but a failure should still be xfailed
++            request.node.add_marker(pytest.mark.xfail(reason="xfail-run", run=True))
++            assert 0
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(xfailed=1)
++
++
++def test_dynamic_xfail_with_runxfail_option_does_not_mark_xfail(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++        def test_this(request):
++            request.node.add_marker(pytest.mark.xfail(reason="xfail"))
++            assert 0
++        """
++    )
++    result = testdir.runpytest(p, "--runxfail")
++    result.assert_outcomes(failed=1)
++
++
++def test_dynamic_xfail_added_in_teardown_does_not_affect_outcome(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++
++        @pytest.fixture
++        def add_marker_in_teardown(request):
++            yield
++            # adding xfail after the test has executed should not affect the outcome
++            request.node.add_marker(pytest.mark.xfail(reason="teardown-added"))
++
++        def test_pass(add_marker_in_teardown):
++            pass
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(passed=1)
++
++
++def test_static_xfail_notrun(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++        @pytest.mark.xfail(reason='static xfail')
++        def test_static():
++            assert 0
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(xfailed=1)
++
++
++def test_xfail_added_in_user_runtest_setup_hook_notrun(testdir):
++    testdir.makeconftest(
++        """
++        import pytest
++        def pytest_runtest_setup(item):
++            # Add xfail after pytest's internal tryfirst hook runs,
++            # so it will be picked up during runtest_call and cause NOTRUN xfail.
++            item.add_marker(pytest.mark.xfail(reason='hook xfail'))
++        """
++    )
++    p = testdir.makepyfile(
++        """
++        def test_body():
++            assert 0
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(xfailed=1)
++def test_cached_xfail_strict_preserved_when_dynamic_inserted_first(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++        @pytest.mark.xfail(reason="static-strict", strict=True)
++        def test_body(request):
++            # dynamically add a non-strict xfail at the front; mutant will overwrite cached xfail after call
++            request.node.add_marker(pytest.mark.xfail(reason="dynamic-nonstrict"), append=False)
++            # passes, so with strict=True this should fail (XPASS(strict)) if the original xfail is preserved
++            return
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(failed=1)
++
++def test_dynamic_xfail_run_false_failing_is_xfailed(testdir):
++    p = testdir.makepyfile(
++        """
++        import pytest
++        def test_this(request):
++            # dynamically add xfail with run=False; even though the test runs (since added during call),
++            # a subsequent failure should still be treated as xfailed in reporting.
++            request.node.add_marker(pytest.mark.xfail(reason="xfail-run-false", run=False))
++            assert 0
++        """
++    )
++    result = testdir.runpytest(p)
++    result.assert_outcomes(xfailed=1)

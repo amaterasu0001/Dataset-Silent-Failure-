@@ -1,0 +1,88 @@
+diff --git a/tests/auth_tests/test_readonly_password_disabled.py b/tests/auth_tests/test_readonly_password_disabled.py
+new file mode 100644
+index 0000000000..9e8595c299
+--- /dev/null
++++ b/tests/auth_tests/test_readonly_password_disabled.py
+@@ -0,0 +1,82 @@
++from django import forms
++from django.test import SimpleTestCase, TestCase
++from django.contrib.auth import get_user_model
++from django.contrib.auth.forms import ReadOnlyPasswordHashField, UserChangeForm
++
++User = get_user_model()
++
++
++class ReadOnlyPasswordHashFieldDisabledUnitTests(SimpleTestCase):
++    def test_default_disabled_true(self):
++        field = ReadOnlyPasswordHashField()
++        self.assertIs(field.disabled, True)
++
++    def test_can_override_disabled_false(self):
++        field = ReadOnlyPasswordHashField(disabled=False)
++        self.assertIs(field.disabled, False)
++        # When not disabled, has_changed should reflect changes.
++        self.assertTrue(field.has_changed('initial', 'tampered'))
++        self.assertFalse(field.has_changed('same', 'same'))
++
++    def test_has_changed_false_when_disabled_even_if_values_differ(self):
++        field = ReadOnlyPasswordHashField()
++        self.assertFalse(field.has_changed('aaa', 'bbb'))
++        self.assertFalse(field.has_changed(None, 'tampered'))
++        self.assertFalse(field.has_changed('original', None))
++
++    def test_standalone_form_ignores_tampered_post_and_reports_no_change(self):
++        class DummyForm(forms.Form):
++            password = ReadOnlyPasswordHashField()
++        initial_value = 'pbkdf2_sha256$100000$SALT$HASH'
++        data = {'password': 'tampered_value'}
++        form = DummyForm(data=data, initial={'password': initial_value})
++        self.assertTrue(form.is_valid())
++        # Cleaned data should use the initial value, not the tampered one.
++        self.assertEqual(form.cleaned_data['password'], initial_value)
++        # Form should report no changes when only disabled field differs.
++        self.assertEqual(form.changed_data, [])
++
++
++class ReadOnlyPasswordHashFieldInUserChangeFormTests(TestCase):
++    def setUp(self):
++        # Create a user with a usable password.
++        self.user = User.objects.create_user(
++            username='testclient_disabled_ro', password='test123', email='a@example.com'
++        )
++        # Create a user with an unusable password.
++        self.user_unusable = User.objects.create_user(
++            username='empty_password_disabled_ro', password=None, email='b@example.com'
++        )
++        self.user_unusable.set_unusable_password()
++        self.user_unusable.save()
++
++    def test_password_field_disabled_and_ignores_tampering(self):
++        user = self.user
++        base_form = UserChangeForm(instance=user)
++        self.assertIn('password', base_form.fields)
++        self.assertIs(base_form.fields['password'].disabled, True)
++
++        initial = dict(base_form.initial)
++        post_data = dict(initial)
++        post_data['password'] = 'totally-new-password-should-be-ignored'
++
++        form = UserChangeForm(instance=user, data=post_data)
++        self.assertTrue(form.is_valid())
++        # Cleaned password should be the initial (hash), not the tampered post.
++        self.assertEqual(form.cleaned_data['password'], initial['password'])
++        # No changes detected since only disabled field differed.
++        self.assertNotIn('password', form.changed_data)
++
++    def test_password_field_disabled_and_ignores_tampering_unusable_password(self):
++        user = self.user_unusable
++        base_form = UserChangeForm(instance=user)
++        self.assertIs(base_form.fields['password'].disabled, True)
++
++        initial = dict(base_form.initial)
++        post_data = dict(initial)
++        post_data['password'] = 'malicious'
++
++        form = UserChangeForm(instance=user, data=post_data)
++        self.assertTrue(form.is_valid())
++        self.assertEqual(form.cleaned_data['password'], initial.get('password'))
++        self.assertNotIn('password', form.changed_data)

@@ -1,0 +1,95 @@
+diff --git a/tests/test_blueprint_name_validation.py b/tests/test_blueprint_name_validation.py
+new file mode 100644
+index 00000000..3956c07a
+--- /dev/null
++++ b/tests/test_blueprint_name_validation.py
+@@ -0,0 +1,89 @@
++import pytest
++import flask
++
++# Reproduce and extend tests for Blueprint name validation.
++
++@pytest.mark.parametrize("name", ["", None, False, 0, [], (), {}])
++def test_empty_name_and_falsey_values_not_allowed(name):
++    # Any falsey value should be considered empty and raise ValueError.
++    with pytest.raises(ValueError) as e:
++        flask.Blueprint(name, __name__)
++
++
++@pytest.mark.parametrize(
++    "name",
++    [
++        "a.b",
++        ".",
++        "..",
++        "...",
++        "leading.dot.",
++        ".leadingdot",
++        "mid.dle",
++    ],
++)
++def test_dotted_name_not_allowed_variants(name):
++    # Names containing a dot should raise a specific ValueError.
++    with pytest.raises(ValueError) as e:
++        flask.Blueprint(name, __name__)
++
++
++@pytest.mark.parametrize("name", [" ", "\t", "\n", "\r\n", "  \t"])
++def test_whitespace_only_name_allowed_and_routes_work(app, client, name):
++    # Whitespace-only names are "non-empty" and should be allowed by current logic.
++    bp = flask.Blueprint(name, __name__)
++
++    @bp.route("/hello")
++    def hello():
++        return "ok"
++
++    @bp.route("/rel")
++    def rel():
++        # Relative endpoint resolution within the blueprint should work.
++        return flask.url_for(".hello")
++
++    # Register with a URL prefix to avoid collisions.
++    app.register_blueprint(bp, url_prefix="/w")
++
++    # Route works as expected.
++    rv = client.get("/w/hello")
++    assert rv.status_code == 200
++    assert rv.data == b"ok"
++
++    rv = client.get("/w/rel")
++    assert rv.status_code == 200
++    assert rv.data == b"/w/hello"
++
++
++def test_normal_name_allowed_and_url_for_works(app, client):
++    bp = flask.Blueprint("abc", __name__)
++
++    @bp.route("/hello")
++    def hello():
++        return "hi"
++
++    @bp.route("/rel")
++    def rel():
++        return flask.url_for(".hello")
++
++    app.register_blueprint(bp)
++
++    # Define an app route before any request is handled to avoid setup-finished errors.
++    @app.route("/from-app")
++    def from_app():
++        return flask.url_for("abc.hello")
++
++    # Ensure blueprint routes are accessible.
++    rv = client.get("/hello")
++    assert rv.status_code == 200
++    assert rv.data == b"hi"
++
++    # Relative URL building within blueprint.
++    rv = client.get("/rel")
++    assert rv.status_code == 200
++    assert rv.data == b"/hello"
++
++    # URL building from the app using the explicit blueprint name.
++    rv = client.get("/from-app")
++    assert rv.status_code == 200
++    assert rv.data == b"/hello"

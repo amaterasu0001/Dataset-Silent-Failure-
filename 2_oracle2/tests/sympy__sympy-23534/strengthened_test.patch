@@ -1,0 +1,119 @@
+diff --git a/sympy/core/tests/test_symbols_cls_nested.py b/sympy/core/tests/test_symbols_cls_nested.py
+new file mode 100644
+index 0000000000..c29651cf03
+--- /dev/null
++++ b/sympy/core/tests/test_symbols_cls_nested.py
+@@ -0,0 +1,113 @@
++from sympy.core.symbol import symbols, Symbol, Dummy
++from sympy.core.function import Function, UndefinedFunction
++
++def test_symbols_cls_function_with_extra_parentheses_issue_23532():
++    # Original reported scenario: extra parentheses around a tuple of ranges
++    q, u = symbols(('q:2', 'u:2'), cls=Function)
++    assert isinstance(q, tuple) and isinstance(u, tuple)
++    assert all(isinstance(f, UndefinedFunction) for f in q)
++    assert all(isinstance(f, UndefinedFunction) for f in u)
++    assert isinstance(q[0], UndefinedFunction)
++    assert isinstance(u[1], UndefinedFunction)
++
++def test_symbols_cls_function_nested_tuples_and_lists():
++    # Nested mixture of tuples and lists with ranges and plain names
++    res = symbols((('f:2',), ['g:3', 'h'], 'k:2'), cls=Function)
++    # Outer container is a tuple of length 3
++    assert isinstance(res, tuple) and len(res) == 3
++
++    # First element: ('f:2',) -> tuple containing the expanded tuple (f0,f1)
++    f_container = res[0]
++    assert isinstance(f_container, tuple) and len(f_container) == 1
++    f_tuple = f_container[0]
++    assert isinstance(f_tuple, tuple) and len(f_tuple) == 2
++    assert all(isinstance(x, UndefinedFunction) for x in f_tuple)
++
++    # Second element: list -> ['g:3', 'h'] -> [ (g0,g1,g2), h ]
++    gh_list = res[1]
++    assert isinstance(gh_list, list) and len(gh_list) == 2
++    g_part, h_part = gh_list
++    assert isinstance(g_part, tuple) and len(g_part) == 3 and all(isinstance(x, UndefinedFunction) for x in g_part)
++    assert isinstance(h_part, UndefinedFunction)
++
++    # Third element: 'k:2' -> tuple from range
++    k_tuple = res[2]
++    assert isinstance(k_tuple, tuple) and len(k_tuple) == 2
++    assert all(isinstance(x, UndefinedFunction) for x in k_tuple)
++
++def test_symbols_cls_dummy_propagates_through_nesting():
++    # Ensure propagation for non-Function classes like Dummy as well
++    # Deeply nested structure
++    obj = symbols((('a:2',), ['b:2', ('c:3',)], 'd'), cls=Dummy)
++    # Validate structure and types
++    assert isinstance(obj, tuple) and len(obj) == 3
++
++    # ('a:2',) -> tuple containing the expanded tuple (_a0,_a1)
++    a_container = obj[0]
++    assert isinstance(a_container, tuple) and len(a_container) == 1
++    a_tuple = a_container[0]
++    assert isinstance(a_tuple, tuple) and len(a_tuple) == 2
++    assert all(isinstance(x, Dummy) for x in a_tuple)
++
++    b_and_c = obj[1]
++    assert isinstance(b_and_c, list) and len(b_and_c) == 2
++    b_tuple, c_tuple_container = b_and_c
++    assert isinstance(b_tuple, tuple) and len(b_tuple) == 2 and all(isinstance(x, Dummy) for x in b_tuple)
++
++    # ('c:3',) -> tuple containing the expanded tuple (_c0,_c1,_c2)
++    assert isinstance(c_tuple_container, tuple) and len(c_tuple_container) == 1
++    c_tuple = c_tuple_container[0]
++    assert isinstance(c_tuple, tuple) and len(c_tuple) == 3
++    assert all(isinstance(x, Dummy) for x in c_tuple)
++
++    d_obj = obj[2]
++    assert isinstance(d_obj, Dummy)
++
++def test_symbols_cls_function_nonrange_nested_plain_names():
++    # Non-range names with extra parentheses should still give UndefinedFunction
++    res = symbols((('F', 'G'),), cls=Function)
++    assert isinstance(res, tuple) and len(res) == 1
++    inner = res[0]
++    assert isinstance(inner, tuple) and len(inner) == 2
++    assert all(isinstance(x, UndefinedFunction) for x in inner)
++
++def test_symbols_default_behavior_unchanged_without_cls():
++    # Ensure that without cls specified, behavior remains Symbols for nested sequences
++    res = symbols(('x:2', 'y:3'))
++    assert isinstance(res, tuple) and len(res) == 2
++    x_tuple, y_tuple = res
++    assert isinstance(x_tuple, tuple) and len(x_tuple) == 2
++    assert isinstance(y_tuple, tuple) and len(y_tuple) == 3
++    assert all(isinstance(x, Symbol) for x in x_tuple)
++    assert all(isinstance(y, Symbol) for y in y_tuple)
++
++def test_symbols_cls_dummy_with_singleton_nested_tuple():
++    # Double nesting parentheses around a single range
++    res = symbols((('z:2',),), cls=Dummy)
++    assert isinstance(res, tuple) and len(res) == 1
++    inner = res[0]
++    assert isinstance(inner, tuple) and len(inner) == 1
++    inner2 = inner[0]
++    assert isinstance(inner2, tuple) and len(inner2) == 2
++    assert all(isinstance(z, Dummy) for z in inner2)
++def test_symbols_literals_and_trailing_comma_with_letter_range_and_cls():
++    # Triggers:
++    # - literal replacements for '\ ' and '\,' (lines 711-714)
++    # - trailing comma handling (line 725)
++    # - letter-range expansion with len(split_list)==1 (line 778)
++    # - use of literal(s) in extend when literals exist (line 782)
++    res = symbols(r'a:c,foo\ bar\,,', cls=Function)
++    assert isinstance(res, tuple)
++    # Expect expansion of a:c -> produces three UndefinedFunction entries
++    assert len(res) == 4
++    assert all(isinstance(x, UndefinedFunction) for x in res[:3])
++    # The next item should be a single function with literal space and comma in its name
++    last = res[3]
++    assert isinstance(last, UndefinedFunction)
++    assert str(last) == 'foo bar,'
++
++def test_symbols_escaped_colon_not_a_range_with_cls():
++    # Ensure that '\:' prevents range parsing and literal is preserved post-processing
++    f = symbols(r'q\:2', cls=Function)
++    assert isinstance(f, UndefinedFunction)
++    assert str(f) == 'q:2'

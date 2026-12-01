@@ -1,0 +1,98 @@
+diff --git a/tests/utils_tests/test_autoreload_module_spec.py b/tests/utils_tests/test_autoreload_module_spec.py
+new file mode 100644
+index 0000000000..6cfdd31c5b
+--- /dev/null
++++ b/tests/utils_tests/test_autoreload_module_spec.py
+@@ -0,0 +1,92 @@
++import sys
++import types
++from unittest import mock
++from django.test import SimpleTestCase
++from django.utils import autoreload
++
++
++class TestAutoreloadModuleSpec(SimpleTestCase):
++    def make_main(self, spec_name, spec_parent=None):
++        main = types.ModuleType('__main__')
++        main.__spec__ = types.SimpleNamespace(name=spec_name, parent=spec_parent)
++        main.__file__ = __file__
++        return main
++
++    @mock.patch('sys.warnoptions', [])
++    def test_non_package_dotted_module_uses_full_name(self):
++        # Simulate "python -m utils_tests.test_module.main_module"
++        main = self.make_main('utils_tests.test_module.main_module', spec_parent='utils_tests.test_module')
++        with mock.patch.dict(sys.modules, {'__main__': main}), mock.patch('sys.argv', [main.__file__, 'runserver']):
++            self.assertEqual(
++                autoreload.get_child_arguments(),
++                [sys.executable, '-m', 'utils_tests.test_module.main_module', 'runserver'],
++            )
++
++    @mock.patch('sys.warnoptions', [])
++    def test_package_main_module_uses_parent(self):
++        # Simulate "python -m utils_tests.test_module" where __main__ is inside the package.
++        main = self.make_main('utils_tests.test_module.__main__', spec_parent='utils_tests.test_module')
++        with mock.patch.dict(sys.modules, {'__main__': main}), mock.patch('sys.argv', [main.__file__, 'runserver']):
++            self.assertEqual(
++                autoreload.get_child_arguments(),
++                [sys.executable, '-m', 'utils_tests.test_module', 'runserver'],
++            )
++
++    @mock.patch('sys.warnoptions', [])
++    def test_top_level_main_with_parent_uses_parent(self):
++        # Simulate a top-level package executed via -m that reports spec.name == '__main__'
++        main = self.make_main('__main__', spec_parent='top_level_pkg')
++        with mock.patch.dict(sys.modules, {'__main__': main}), mock.patch('sys.argv', [main.__file__, 'runserver']):
++            self.assertEqual(
++                autoreload.get_child_arguments(),
++                [sys.executable, '-m', 'top_level_pkg', 'runserver'],
++            )
++
++
++    @mock.patch('sys.warnoptions', [])
++    def test_nested_package_main_uses_nested_parent(self):
++        # Simulate nested package "a.b" executed via -m where spec.name endswith('.__main__').
++        main = self.make_main('a.b.__main__', spec_parent='a.b')
++        with mock.patch.dict(sys.modules, {'__main__': main}), mock.patch('sys.argv', [main.__file__, 'runserver']):
++            self.assertEqual(
++                autoreload.get_child_arguments(),
++                [sys.executable, '-m', 'a.b', 'runserver'],
++            )
++
++    @mock.patch('sys.warnoptions', [])
++    def test_single_module_name_used_as_is(self):
++        # Spec for a single module. Parent may be None or empty.
++        main = self.make_main('singlemodule', spec_parent=None)
++        with mock.patch.dict(sys.modules, {'__main__': main}), mock.patch('sys.argv', [main.__file__, 'runserver']):
++            self.assertEqual(
++                autoreload.get_child_arguments(),
++                [sys.executable, '-m', 'singlemodule', 'runserver'],
++            )
++import tempfile
++from pathlib import Path
++
++
++class TestAutoreloadEntrypointFallback(SimpleTestCase):
++    @mock.patch('sys.warnoptions', [])
++    def test_script_entrypoint_fallback(self):
++        # Ensure when sys.argv[0] doesn't exist but a "-script.py" exists, the script entrypoint is used.
++        with tempfile.TemporaryDirectory() as tmpdir:
++            script_path = Path(tmpdir) / 'django-admin-script.py'
++            script_path.touch()
++            with mock.patch('sys.argv', [script_path.with_name('django-admin'), 'runserver']):
++                self.assertEqual(
++                    autoreload.get_child_arguments(),
++                    [sys.executable, script_path, 'runserver'],
++                )
++class TestAutoreloadSingleDotNonPackage(SimpleTestCase):
++    @mock.patch('sys.warnoptions', [])
++    def test_single_dot_non_package_module_uses_full_name(self):
++        # Simulate "python -m package.module" where "module" is a file module (not a package).
++        main = types.ModuleType('__main__')
++        main.__spec__ = types.SimpleNamespace(name='package.module', parent='package')
++        main.__file__ = __file__
++        with mock.patch.dict(sys.modules, {'__main__': main}), mock.patch('sys.argv', [main.__file__, 'runserver']):
++            self.assertEqual(
++                autoreload.get_child_arguments(),
++                [sys.executable, '-m', 'package.module', 'runserver'],
++            )

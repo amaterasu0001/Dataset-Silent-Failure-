@@ -1,0 +1,152 @@
+diff --git a/tests/invalid_models_tests/test_ordering_lookups.py b/tests/invalid_models_tests/test_ordering_lookups.py
+new file mode 100644
+index 0000000000..c71ed7967e
+--- /dev/null
++++ b/tests/invalid_models_tests/test_ordering_lookups.py
+@@ -0,0 +1,146 @@
++import unittest
++
++from django.core.checks import Error
++from django.db import models
++from django.test import SimpleTestCase
++from django.test.utils import register_lookup, isolate_apps
++
++
++class OrderingLookupsTests(SimpleTestCase):
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_simple_field_isnull_lookup(self):
++        class Model(models.Model):
++            test = models.CharField(max_length=10, null=True)
++
++            class Meta:
++                ordering = ('test__isnull',)
++
++        self.assertEqual(Model.check(), [])
++
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_simple_field_isnull_lookup_desc(self):
++        class Model(models.Model):
++            test = models.CharField(max_length=10, null=True)
++
++            class Meta:
++                ordering = ('-test__isnull',)
++
++        self.assertEqual(Model.check(), [])
++
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_related_field_isnull_lookup(self):
++        class Parent(models.Model):
++            name = models.CharField(max_length=10, null=True)
++
++        class Child(models.Model):
++            parent = models.ForeignKey(Parent, models.CASCADE, null=True)
++
++            class Meta:
++                ordering = ('parent__isnull',)
++
++        self.assertEqual(Child.check(), [])
++
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_deep_related_field_isnull_lookup(self):
++        class GrandParent(models.Model):
++            name = models.CharField(max_length=10, null=True)
++
++        class Parent(models.Model):
++            gp = models.ForeignKey(GrandParent, models.CASCADE, null=True)
++
++        class Child(models.Model):
++            parent = models.ForeignKey(Parent, models.CASCADE)
++
++            class Meta:
++                ordering = ('parent__gp__isnull',)
++
++        self.assertEqual(Child.check(), [])
++
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_pk_alias_then_isnull_lookup(self):
++        class Model(models.Model):
++            test = models.CharField(max_length=10, null=True)
++
++            class Meta:
++                ordering = ('pk__isnull',)
++
++        self.assertEqual(Model.check(), [])
++
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_related_pk_alias_then_isnull_lookup(self):
++        class Parent(models.Model):
++            pass
++
++        class Child(models.Model):
++            parent = models.ForeignKey(Parent, models.CASCADE, null=True)
++
++            class Meta:
++                ordering = ('parent__pk__isnull',)
++
++        self.assertEqual(Child.check(), [])
++
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_registered_transform_then_lookup(self):
++        class Model(models.Model):
++            test = models.CharField(max_length=100, null=True)
++
++            class Meta:
++                ordering = ('test__lower__isnull',)
++
++        from django.db.models.functions import Lower
++
++        with register_lookup(models.CharField, Lower):
++            self.assertEqual(Model.check(), [])
++
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_invalid_unknown_lookup_raises(self):
++        class Model(models.Model):
++            test = models.CharField(max_length=10)
++
++            class Meta:
++                ordering = ('test__nonexistentlookup',)
++
++        errors = Model.check()
++        self.assertEqual(len(errors), 1)
++        self.assertEqual(errors[0].id, 'models.E015')
++        self.assertIs(errors[0].obj, Model)
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_lookup_then_isnull_lookup_allowed(self):
++        class Model(models.Model):
++            test = models.CharField(max_length=10, null=True)
++
++            class Meta:
++                # 'exact' is a lookup; chaining another lookup ('isnull') is allowed
++                # if both lookups are registered on the field.
++                ordering = ('test__exact__isnull',)
++
++        self.assertEqual(Model.check(), [])
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_isnull_then_isnull_lookup_allowed(self):
++        class Model(models.Model):
++            test = models.CharField(max_length=10, null=True)
++
++            class Meta:
++                # Chaining 'isnull' after 'isnull' is allowed by the lookup registration.
++                ordering = ('test__isnull__isnull',)
++
++        self.assertEqual(Model.check(), [])
++
++    @isolate_apps('invalid_models_tests')
++    def test_ordering_field_without_isnull_lookup_raises(self):
++        class NoIsNullCharField(models.CharField):
++            def get_lookup(self, name):
++                if name == 'isnull':
++                    return None
++                return super().get_lookup(name)
++
++        class Model(models.Model):
++            test = NoIsNullCharField(max_length=10, null=True)
++
++            class Meta:
++                ordering = ('test__isnull',)
++
++        errors = Model.check()
++        self.assertEqual(len(errors), 1)
++        self.assertEqual(errors[0].id, 'models.E015')
++        self.assertIs(errors[0].obj, Model)

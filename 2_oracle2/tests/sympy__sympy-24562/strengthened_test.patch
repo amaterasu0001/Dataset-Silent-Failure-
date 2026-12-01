@@ -1,0 +1,189 @@
+diff --git a/sympy/core/tests/test_rational_issue_24543.py b/sympy/core/tests/test_rational_issue_24543.py
+new file mode 100644
+index 0000000000..e32b6243e4
+--- /dev/null
++++ b/sympy/core/tests/test_rational_issue_24543.py
+@@ -0,0 +1,183 @@
++from sympy import Rational, S, Symbol, Symbol
++from sympy.core.numbers import Float
++from sympy.testing.pytest import raises
++
++
++def _as_rational_from_string_pair(p, q):
++    """
++    Helper that builds a Rational from the textual fraction "p/q".
++
++    This only makes sense when p and q are representable as strings
++    that Rational understands directly (numbers or numeric strings).
++    """
++    return Rational(f"{p}/{q}")
++
++
++def test_issue_24543_original_examples():
++    # Original report: Rational('0.5', '100') should be 1/200
++    assert Rational('0.5', '100') == Rational(1, 200)
++
++    # Symmetry with pure numeric inputs (these were already working,
++    # but we guard against regressions).
++    assert Rational(0.5, 100) == Rational(1, 200)
++    assert Rational(Float(0.5), 100) == Rational(1, 200)
++
++    # Basic consistency check from the original test patch:
++    # for simple 1.5/2-style values, Rational(p, q) should agree with
++    # Rational("p/q") numerically.
++    for p in ('1.5', 1.5, 2):
++        for q in ('1.5', 1.5, 2):
++            r1 = Rational(p, q)
++            r2 = _as_rational_from_string_pair(p, q)
++            # Use as_numer_denom so we compare exact rational content.
++            assert r1.as_numer_denom() == r2.as_numer_denom()
++
++
++
++def test_rational_mixed_string_and_numeric_inputs_expected():
++    """Explicit sanity checks for a variety of (p, q) forms."""
++    cases = [
++        # simple decimal / integer
++        ('0.5', '100', Rational(1, 200)),
++        ('0.25', '2', Rational(1, 8)),
++        ('2', '0.5', Rational(4, 1)),
++        ('1.25', '0.5', Rational(5, 2)),
++        # both decimals
++        ('0.25', '0.5', Rational(1, 2)),
++        ('1.5', '0.75', Rational(2, 1)),
++        ('2.5', '0.5', Rational(5, 1)),
++        # decimal with negative
++        ('-0.5', '2', Rational(-1, 4)),
++        ('0.5', '-2', Rational(-1, 4)),
++        ('-0.5', '-2', Rational(1, 4)),
++        # larger magnitudes
++        ('1e3', '1e2', Rational(10, 1)),
++        ('1e-2', '1e2', Rational(1, 10000)),
++        ('1e2', '1e-2', Rational(10000, 1)),
++        # mix decimal strings and ints
++        ('0.5', 4, Rational(1, 8)),
++        (4, '0.5', Rational(8, 1)),
++        # floats plus strings
++        (0.5, '100', Rational(1, 200)),
++        ('0.5', 100.0, Rational(1, 200)),
++        (0.5, 0.25, Rational(2, 1)),
++        # negatives and ones
++        ('-1.0', '2', Rational(-1, 2)),
++        ('1.0', '-2', Rational(-1, 2)),
++        # unity
++        ('1.0', '1.0', S.One),
++        (1.0, '1.0', S.One),
++        ('1.0', 1.0, S.One),
++    ]
++    for p, q, expected in cases:
++        assert Rational(p, q) == expected
++
++
++
++def test_rational_two_arg_matches_fraction_string_when_defined():
++    """
++    For many simple (p, q) combinations, Rational(p, q) should be
++    numerically equal to Rational("p/q").
++
++    This is a behavioral specification and does not depend on the
++    particular internal implementation details of Rational.__new__.
++    """
++    cases = [
++        # int / float / string mixes that should behave like p/q
++        (1, 2),
++        (2, 3.5),
++        (2.5, 4),
++        ('3', 5),
++        (3, '5'),
++        ('3.5', 7),
++        (7, '3.5'),
++        # with negative values
++        (-3.5, 7),
++        (3.5, -7),
++        ('-3.5', '7'),
++        ('3.5', '-7'),
++        # both non-integer rationals as strings/floats
++        ('0.125', '0.25'),
++        (0.125, 0.25),
++        ('1.75', '0.25'),
++        ('-1.75', '0.25'),
++        ('1.75', '-0.25'),
++        # large exponents
++        ('1e10', '1e5'),
++        ('1e-10', '1e5'),
++        ('1e10', '1e-5'),
++    ]
++    for p, q in cases:
++        r1 = Rational(p, q)
++        r2 = _as_rational_from_string_pair(p, q)
++        assert r1.as_numer_denom() == r2.as_numer_denom()
++
++
++def test_rational_two_arg_zero_and_unity_cases():
++    # zero numerator
++    assert Rational(0, '1.5') == S.Zero
++    assert Rational('0.0', '100') == S.Zero
++    # zero denominator should still produce ComplexInfinity
++    assert Rational(1, 0) is S.ComplexInfinity
++    assert Rational('1.0', 0) is S.ComplexInfinity
++    assert Rational(1.0, 0) is S.ComplexInfinity
++
++    # unity-like combinations
++    assert Rational('2.0', '2.0') == S.One
++    assert Rational(2.0, '2') == S.One
++    assert Rational('2', 2.0) == S.One
++
++
++def test_rational_two_arg_large_and_small_scales():
++    # very small over large and vice versa
++    r1 = Rational('1e-20', '1e20')
++    assert r1 == Rational(1, 10**40)
++
++    r2 = Rational('1e20', '1e-20')
++    assert r2 == Rational(10**40, 1)
++
++    # mixtures with ints
++    r3 = Rational('1e-10', 10**5)
++    assert r3 == Rational(1, 10**15)
++
++    r4 = Rational(10**5, '1e-10')
++    assert r4 == Rational(10**15, 1)
++
++
++def test_rational_two_arg_symmetry_with_single_string_fraction():
++    """
++    Cross-check that certain two-argument constructions are consistent
++    with giving a single fraction string to Rational.
++    """
++    # Simple case
++    assert Rational('3', '4') == Rational('3/4')
++    # mixed decimal and integer
++    assert Rational('0.5', '2') == Rational('0.5/2')
++    # both decimals
++    assert Rational('0.25', '0.5') == Rational('0.25/0.5')
++    # scientific notation
++    assert Rational('1e2', '1e-2') == Rational('1e2/1e-2')
++
++
++
++def test_rational_single_arg_idempotent_return_p():
++    # Covers line 1592: if p is already Rational and q is None, return p
++    a = Rational(3, 5)
++    assert Rational(a) is a
++
++
++def test_rational_single_arg_sympify_invalid_input():
++    # Covers line 1602 (sympify) and lines 1622-1623 (invalid non-Rational)
++    # Symbol is not a Rational; sympify(Symbol('x')) succeeds but leads to TypeError
++    raises(TypeError, lambda: Rational(Symbol('x')))
++
++
++def test_rational_single_arg_invalid_string_multiple_slashes():
++    # Covers line 1607: string with more than one slash is invalid
++    raises(TypeError, lambda: Rational('1/2/3'))
++
++
++def test_rational_single_arg_int_sets_q_one():
++    # Covers lines 1625-1626: after processing single integer input, q=1 is set
++    n = Rational(7)
++    assert n.p == 7 and n.q == 1

@@ -1,0 +1,153 @@
+diff --git a/sympy/parsing/tests/test_sympy_parser_issue_24288_extended.py b/sympy/parsing/tests/test_sympy_parser_issue_24288_extended.py
+new file mode 100644
+index 0000000000..e286434f98
+--- /dev/null
++++ b/sympy/parsing/tests/test_sympy_parser_issue_24288_extended.py
+@@ -0,0 +1,147 @@
++from sympy.core import Symbol, Eq, Lt, Le, Gt, Ge, Ne
++from sympy.core.relational import Relational
++from sympy.logic import And, Or
++from sympy.parsing.sympy_parser import (
++    parse_expr, standard_transformations, convert_equals_signs,
++)
++
++
++def _assert_rel_op(expr, op_cls, lhs, rhs):
++    """Helper: check expr is a Relational of given class with given args, up to algebraic equality."""
++    assert isinstance(expr, op_cls)
++    assert isinstance(expr, Relational)
++    # Do not rely on any specific internal normalization beyond algebraic equality
++    assert expr.lhs == lhs
++    assert expr.rhs == rhs
++
++
++def test_issue_24288_basic_relationals_evaluate_false():
++    x = Symbol('x')
++    y = Symbol('y')
++
++    # Simple numeric relationals must not collapse to bool
++    e = parse_expr("1 < 2", evaluate=False)
++    _assert_rel_op(e, Lt, 1, 2)
++    assert not isinstance(e, bool)
++
++    e = parse_expr("1 <= 2", evaluate=False)
++    _assert_rel_op(e, Le, 1, 2)
++    assert not isinstance(e, bool)
++
++    e = parse_expr("1 > 2", evaluate=False)
++    _assert_rel_op(e, Gt, 1, 2)
++    assert not isinstance(e, bool)
++
++    e = parse_expr("1 >= 2", evaluate=False)
++    _assert_rel_op(e, Ge, 1, 2)
++    assert not isinstance(e, bool)
++
++    e = parse_expr("1 != 2", evaluate=False)
++    _assert_rel_op(e, Ne, 1, 2)
++    assert not isinstance(e, bool)
++
++    e = parse_expr("1 == 2", evaluate=False)
++    _assert_rel_op(e, Eq, 1, 2)
++    assert not isinstance(e, bool)
++
++    # Symbolic arguments
++    _assert_rel_op(parse_expr("x < y", evaluate=False), Lt, x, y)
++    _assert_rel_op(parse_expr("x <= y", evaluate=False), Le, x, y)
++    _assert_rel_op(parse_expr("x > y", evaluate=False), Gt, x, y)
++    _assert_rel_op(parse_expr("x >= y", evaluate=False), Ge, x, y)
++    _assert_rel_op(parse_expr("x != y", evaluate=False), Ne, x, y)
++    _assert_rel_op(parse_expr("x == y", evaluate=False), Eq, x, y)
++
++    # With arithmetic on both sides: only require operator and symbol presence,
++    # not exact algebraic form or ordering, to avoid overconstraining.
++    e = parse_expr("x+1 < y-2", evaluate=False)
++    assert isinstance(e, Lt) and isinstance(e, Relational)
++    assert not isinstance(e, bool)
++    # Both x and y must appear somewhere in lhs/rhs
++    assert x in e.free_symbols and y in e.free_symbols
++
++    e = parse_expr("x*2 >= y/3", evaluate=False)
++    assert isinstance(e, Ge) and isinstance(e, Relational)
++    assert not isinstance(e, bool)
++    assert x in e.free_symbols and y in e.free_symbols
++
++
++def test_issue_24288_chained_comparisons_evaluate_false():
++    # Gold patch only modifies simple binary comparisons. For chained
++    # comparisons we just assert that parse_expr returns a SymPy object and
++    # not a bare bool; exact internal structure is left unconstrained.
++    expr = parse_expr("1 < x < 3", evaluate=False)
++    assert not isinstance(expr, bool)
++
++    expr2 = parse_expr("x < y < z", evaluate=False)
++    assert not isinstance(expr2, bool)
++
++    expr3 = parse_expr("1 < x == y <= 5", evaluate=False)
++    assert not isinstance(expr3, bool)
++
++
++def test_issue_24288_with_convert_equals_signs_and_evaluate_false():
++    transformations = standard_transformations + (convert_equals_signs,)
++    x = Symbol('x')
++    y = Symbol('y')
++
++    # convert_equals_signs must still produce Eq, and evaluate=False should
++    # not cause it to become a bare bool.
++    expr = parse_expr("1*2 = x", transformations=transformations, evaluate=False)
++    assert isinstance(expr, Eq)
++    assert not isinstance(expr, bool)
++    # Just assert that x is present as one side; do not constrain the other side
++    assert x in (expr.lhs, expr.rhs)
++
++    expr2 = parse_expr("x = y", transformations=transformations, evaluate=False)
++    assert isinstance(expr2, Eq)
++    assert not isinstance(expr2, bool)
++    # Both x and y must appear as the two sides (order not specified)
++    assert x in (expr2.lhs, expr2.rhs)
++    assert y in (expr2.lhs, expr2.rhs)
++
++    # Mixed equalities and inequalities shouldn't reduce to a bare bool
++    expr3 = parse_expr("x = y < 3", transformations=transformations, evaluate=False)
++    assert not isinstance(expr3, bool)
++
++
++def test_issue_24288_boolean_combinations_evaluate_false():
++    x = Symbol('x')
++    y = Symbol('y')
++
++    r1 = parse_expr("x < y", evaluate=False)
++    r2 = parse_expr("x >= 0", evaluate=False)
++
++    assert isinstance(r1, Lt)
++    assert isinstance(r2, Ge)
++
++    expr = And(r1, r2)
++    assert isinstance(expr, And)
++    # Relationals inside And should still be relational instances
++    assert any(isinstance(arg, Relational) for arg in expr.args)
++
++    expr_or = Or(parse_expr("x != 0", evaluate=False),
++                 parse_expr("y == 1", evaluate=False))
++    assert isinstance(expr_or, Or)
++    assert any(isinstance(arg, Relational) for arg in expr_or.args)
++
++
++def test_issue_24288_default_evaluate_not_forced_to_unevaluated_relationals():
++    # When evaluate is not False, the result should still be a SymPy object.
++    # The important part is that the special "unevaluated" handling is only
++    # triggered when evaluate=False.
++    e1 = parse_expr("1 < 2")
++    assert e1 is not None
++
++    e2 = parse_expr("1 >= 2")
++    assert e2 is not None
++
++    e3 = parse_expr("1 == 1")
++    assert e3 is not None
++def test_issue_24288_unmapped_compare_ops_eval_false():
++    # Operators like "is" and "is not" are Compare nodes that are not transformed
++    # by the EvaluateFalseTransformer; ensure parsing with evaluate=False produces
++    # a normal Python boolean and does not error.
++    assert isinstance(parse_expr("x is x", evaluate=False), bool)
++    assert isinstance(parse_expr("x is y", evaluate=False), bool)
++    assert isinstance(parse_expr("x is not y", evaluate=False), bool)

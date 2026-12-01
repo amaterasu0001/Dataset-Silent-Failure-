@@ -1,0 +1,99 @@
+diff --git a/tests/admin_changelist/test_regex_prefixes.py b/tests/admin_changelist/test_regex_prefixes.py
+new file mode 100644
+index 0000000000..599e04082a
+--- /dev/null
++++ b/tests/admin_changelist/test_regex_prefixes.py
+@@ -0,0 +1,93 @@
++from django.test import TestCase, override_settings
++from django.test.client import RequestFactory
++from django.urls import reverse
++from django.contrib.auth.models import User
++
++from .models import Swallow
++from .admin import SwallowAdmin, site as custom_site
++
++
++@override_settings(ROOT_URLCONF="admin_changelist.urls")
++class AdminChangelistRegexPrefixTests(TestCase):
++    factory = RequestFactory()
++
++    @classmethod
++    def setUpTestData(cls):
++        cls.superuser = User.objects.create_superuser(username='superuser', email='a@b.com', password='xxx')
++
++    def _build_common_management_data(self, prefix, total='2', initial='2'):
++        return {
++            f'{prefix}-TOTAL_FORMS': total,
++            f'{prefix}-INITIAL_FORMS': initial,
++            f'{prefix}-MIN_NUM_FORMS': '0',
++            f'{prefix}-MAX_NUM_FORMS': '1000',
++            '_save': 'Save',
++        }
++
++    def _assert_only_a_matched(self, prefix, data, a):
++        m = SwallowAdmin(Swallow, custom_site)
++        changelist_url = reverse('admin:admin_changelist_swallow_changelist')
++        request = self.factory.post(changelist_url, data=data)
++        request.user = self.superuser
++        queryset = m._get_list_editable_queryset(request, prefix=prefix)
++        # Avoid ordering assumptions by comparing sets of PKs.
++        pks = set(queryset.values_list('pk', flat=True))
++        self.assertEqual(pks, {a.pk})
++
++    def test_original_case_with_dollar_in_prefix(self):
++        a = Swallow.objects.create(origin='Swallow A', load=4, speed=1)
++        Swallow.objects.create(origin='Swallow B', load=2, speed=2)
++        prefix = 'form$'
++        data = self._build_common_management_data(prefix)
++        data.update({
++            f'{prefix}-0-uuid': str(a.pk),
++            f'{prefix}-0-load': '10',
++        })
++        self._assert_only_a_matched(prefix, data, a)
++
++    def test_various_regex_special_prefixes(self):
++        cases = [
++            ('form.', 'forma'),           # '.' would match any char without escaping.
++            ('form*', 'for'),             # '*' could allow zero 'm' without escaping.
++            ('form+', 'formm'),           # '+' could allow one or more 'm' without escaping.
++            ('form?', 'for'),             # '?' makes 'm' optional without escaping.
++            ('form[ab]', 'forma'),        # character class without escaping.
++            ('form(x)', 'formx'),         # group without escaping.
++            ('^form', 'form'),            # anchor at start; 'form' would match without escaping '^'.
++            ('form$', 'form'),            # anchor at end; 'form' would match without escaping '$'.
++            ('form|x', 'x'),              # alternation without escaping.
++            ('form\\w', 'formx'),         # \w class without escaping.
++            ('form{2}', 'formm'),         # quantifier without escaping.
++        ]
++        for prefix, confuser_base in cases:
++            with self.subTest(prefix=prefix, confuser=confuser_base):
++                a = Swallow.objects.create(origin='A', load=1, speed=1)
++                b = Swallow.objects.create(origin='B', load=2, speed=2)
++                data = self._build_common_management_data(prefix)
++                # Correct editable keys for 'a'.
++                data[f'{prefix}-0-uuid'] = str(a.pk)
++                data[f'{prefix}-0-load'] = '10'
++                # Add a confuser key for 'b' that would incorrectly match if prefix isn't escaped.
++                data[f'{confuser_base}-0-uuid'] = str(b.pk)
++                data[f'{confuser_base}-0-load'] = '20'
++                self._assert_only_a_matched(prefix, data, a)
++
++    def test_prefix_with_literal_dollar_and_caret(self):
++        for prefix in ('form$', 'form^'):
++            with self.subTest(prefix=prefix):
++                a = Swallow.objects.create(origin='A', load=1, speed=1)
++                Swallow.objects.create(origin='B', load=2, speed=2)
++                data = self._build_common_management_data(prefix)
++                data[f'{prefix}-0-uuid'] = str(a.pk)
++                data[f'{prefix}-0-load'] = '10'
++                self._assert_only_a_matched(prefix, data, a)
++
++    def test_prefix_with_unmatched_open_brace(self):
++        # A prefix that would produce an invalid regex without escaping should still work.
++        prefix = 'form{'
++        a = Swallow.objects.create(origin='A', load=1, speed=1)
++        Swallow.objects.create(origin='B', load=2, speed=2)
++        data = self._build_common_management_data(prefix)
++        data[f'{prefix}-0-uuid'] = str(a.pk)
++        data[f'{prefix}-0-load'] = '10'
++        self._assert_only_a_matched(prefix, data, a)

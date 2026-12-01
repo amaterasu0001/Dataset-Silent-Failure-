@@ -1,0 +1,108 @@
+diff --git a/tests/httpwrappers/test_memoryview_content.py b/tests/httpwrappers/test_memoryview_content.py
+new file mode 100644
+index 0000000000..1908f8ff43
+--- /dev/null
++++ b/tests/httpwrappers/test_memoryview_content.py
+@@ -0,0 +1,102 @@
++import unittest
++
++from django.http import HttpResponse
++from django.test import SimpleTestCase
++
++
++class MemoryviewHttpResponseTests(SimpleTestCase):
++    def test_memoryview_content_init(self):
++        # Original test: initializing with memoryview yields the underlying bytes.
++        r = HttpResponse(memoryview(b'memoryview'))
++        self.assertEqual(r.content, b'memoryview')
++
++    def test_memoryview_content_set(self):
++        # Assigning memoryview to .content should also yield bytes.
++        r = HttpResponse()
++        r.content = memoryview(b'abc123')
++        self.assertEqual(r.content, b'abc123')
++
++    def test_memoryview_write(self):
++        # Writing a memoryview should append bytes as expected.
++        r = HttpResponse()
++        r.write(memoryview(b'hello'))
++        r.write(memoryview(b'world'))
++        self.assertEqual(r.content, b'helloworld')
++
++    def test_memoryview_slice_init(self):
++        # Sliced memoryviews should be handled (contiguous slice).
++        mv = memoryview(b'abcdef')[1:]
++        r = HttpResponse(mv)
++        self.assertEqual(r.content, bytes(mv))
++
++    def test_memoryview_non_contiguous_slice_init(self):
++        # Non-contiguous (stepped) memoryviews should also be handled.
++        mv = memoryview(b'abcdef')[::2]  # b'ace'
++        r = HttpResponse(mv)
++        self.assertEqual(r.content, bytes(mv))
++
++    def test_memoryview_over_bytearray_immutable_capture(self):
++        # Ensure HttpResponse captures bytes at the time of assignment,
++        # not a live view into the buffer.
++        ba = bytearray(b'foobar')
++        mv = memoryview(ba)
++        r = HttpResponse(mv)
++        self.assertEqual(r.content, b'foobar')
++        # Mutate underlying bytearray; response content should not change.
++        ba[0:3] = b'bar'
++        self.assertEqual(r.content, b'foobar')
++        # But a fresh bytes(mv) would reflect the mutation; sanity check.
++        self.assertEqual(bytes(mv), b'barbar')
++
++    def test_iter_content_memoryview_list(self):
++        # Iterable of memoryviews should be concatenated as bytes.
++        chunks = [memoryview(b'abc'), memoryview(b'def'), memoryview(b'ghi')]
++        r = HttpResponse(chunks)
++        self.assertEqual(r.content, b'abcdefghi')
++
++    def test_memoryview_with_different_charset_bytes(self):
++        # Passing a memoryview of non-UTF-8 bytes should not be re-encoded as str.
++        latin1_bytes = 'café'.encode('latin-1')
++        r = HttpResponse(memoryview(latin1_bytes), content_type='text/plain; charset=iso-8859-1')
++        self.assertEqual(r.content, latin1_bytes)
++
++
++if __name__ == "__main__":
++    unittest.main()
++class MemoryviewFormatTests(SimpleTestCase):
++    def test_memoryview_over_array_signed_bytes_init(self):
++        # memoryview with format 'b' (signed bytes) should be treated as raw bytes.
++        from array import array
++        arr = array('b', [1, 2, -1])  # -1 should be 0xFF in two's complement
++        mv = memoryview(arr)
++        r = HttpResponse(mv)
++        self.assertEqual(r.content, bytes(mv))
++
++    def test_memoryview_over_array_signed_bytes_set(self):
++        # Assigning memoryview with format 'b' to .content should yield bytes.
++        from array import array
++        arr = array('b', [10, -10, 0])
++        mv = memoryview(arr)
++        r = HttpResponse()
++        r.content = mv
++        self.assertEqual(r.content, bytes(mv))
++
++    def test_memoryview_over_array_signed_bytes_write(self):
++        # Writing memoryview with format 'b' should append raw bytes.
++        from array import array
++        arr1 = array('b', [1, 2, 3])
++        arr2 = array('b', [-1, 0, 4])
++        mv1 = memoryview(arr1)
++        mv2 = memoryview(arr2)
++        r = HttpResponse()
++        r.write(mv1)
++        r.write(mv2)
++        self.assertEqual(r.content, bytes(mv1) + bytes(mv2))
++
++    def test_memoryview_over_array_multi_byte_items(self):
++        # memoryview with multi-byte item format (e.g., 'h' for short) should still be treated as bytes.
++        from array import array
++        arr = array('h', [256, -257])  # 'h' has itemsize=2; bytes() returns underlying representation
++        mv = memoryview(arr)
++        r = HttpResponse(mv)
++        self.assertEqual(r.content, bytes(mv))

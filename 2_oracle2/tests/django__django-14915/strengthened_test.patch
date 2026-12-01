@@ -1,0 +1,127 @@
+diff --git a/tests/model_forms/test_modelchoicefield_extended.py b/tests/model_forms/test_modelchoicefield_extended.py
+new file mode 100644
+index 0000000000..db15548e77
+--- /dev/null
++++ b/tests/model_forms/test_modelchoicefield_extended.py
+@@ -0,0 +1,121 @@
++from django import forms
++from django.forms.models import ModelChoiceIterator, ModelChoiceIteratorValue
++from django.forms.widgets import Select
++from django.test import TestCase
++
++from .models import Category
++
++
++class ModelChoiceIteratorValueHashTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.c1 = Category.objects.create(name='entertainment', slug='entertainment')
++        cls.c2 = Category.objects.create(name='A test', slug='test')
++        cls.c3 = Category.objects.create(name='Third', slug='third-test')
++
++    def test_hash_and_eq_with_same_value_different_instance(self):
++        v1 = ModelChoiceIteratorValue(self.c1.pk, self.c1)
++        v2 = ModelChoiceIteratorValue(self.c1.pk, self.c2)  # different instance, same value
++        v3 = ModelChoiceIteratorValue(self.c2.pk, self.c2)
++
++        self.assertEqual(v1, v2)
++        self.assertEqual(hash(v1), hash(v2))
++        self.assertNotEqual(v1, v3)
++        self.assertNotEqual(hash(v1), hash(v3))
++
++    def test_hash_and_eq_with_none_instance(self):
++        v1 = ModelChoiceIteratorValue(self.c1.pk, self.c1)
++        v2 = ModelChoiceIteratorValue(self.c1.pk, None)
++        v3 = ModelChoiceIteratorValue(self.c2.pk, None)
++
++        self.assertEqual(v1, v2)
++        self.assertEqual(hash(v1), hash(v2))
++        self.assertNotEqual(v1, v3)
++        self.assertNotEqual(hash(v1), hash(v3))
++
++    def test_equality_with_raw_value_only(self):
++        v = ModelChoiceIteratorValue(self.c1.pk, self.c1)
++        self.assertTrue(v == self.c1.pk)
++        self.assertFalse(v == self.c2.pk)
++        # Symmetry with raw value of same type.
++        self.assertTrue(self.c1.pk == v)
++        self.assertFalse(self.c2.pk == v)
++
++    def test_use_as_dict_keys_with_integer_keys(self):
++        # Simulate user pattern: dict keyed by PK ints, lookup with iterator value.
++        show_fields = {
++            self.c1.pk: ['name'],
++            self.c2.pk: ['name', 'slug'],
++        }
++        v1 = ModelChoiceIteratorValue(self.c1.pk, self.c1)
++        v2 = ModelChoiceIteratorValue(self.c2.pk, self.c2)
++
++        # Membership check triggers hashing.
++        self.assertIn(v1, show_fields)
++        self.assertIn(v2, show_fields)
++        self.assertEqual(show_fields[v1], ['name'])
++        self.assertEqual(show_fields[v2], ['name', 'slug'])
++
++    def test_use_in_set_with_raw_values(self):
++        v1 = ModelChoiceIteratorValue(self.c1.pk, self.c1)
++        v1_other = ModelChoiceIteratorValue(self.c1.pk, None)
++        v2 = ModelChoiceIteratorValue(self.c2.pk, self.c2)
++
++        s = {v1, self.c2.pk}
++        # Adding an equivalent iterator value should not increase size.
++        s.add(v1_other)
++        self.assertIn(v1, s)
++        self.assertIn(self.c1.pk, s)
++        self.assertIn(v2.value, s)
++        self.assertEqual(len(s), 2)
++
++    def test_widget_create_option_with_dict_keyed_by_pk(self):
++        # Simulate a Select widget that stores extra attrs in a dict keyed by PK,
++        # but receives ModelChoiceIteratorValue instances in create_option.
++        show_fields = {
++            self.c1.pk: ['name'],
++            self.c2.pk: ['name', 'slug'],
++        }
++
++        class CustomSelect(Select):
++            def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
++                option = super().create_option(name, value, label, selected, index, subindex, attrs)
++                if value and value in show_fields:
++                    option['attrs']['data-fields'] = ','.join(show_fields[value])
++                return option
++
++        class CustomModelChoiceField(forms.ModelChoiceField):
++            widget = CustomSelect
++
++        field = CustomModelChoiceField(Category.objects.all())
++        html = field.widget.render('category', None)
++        # c1 and c2 should have data-fields attribute based on show_fields dict; c3 should not.
++        self.assertIn('value="%s" data-fields="name"' % self.c1.pk, html)
++        self.assertIn('value="%s" data-fields="name,slug"' % self.c2.pk, html)
++        self.assertIn('value="%s"' % self.c3.pk, html)
++        # Ensure c3 option does not accidentally get data-fields.
++        self.assertNotIn('value="%s" data-fields=' % self.c3.pk, html)
++
++    def test_choice_values_from_iterator_are_hashable_for_dict_lookups(self):
++        # Ensure that values yielded by ModelChoiceIterator are hashable and can be
++        # used as dict keys interchangeably with raw PKs.
++        field = forms.ModelChoiceField(Category.objects.all())
++        iterator = field.choices
++        values = [choice[0] for choice in iterator if choice[0] != '']
++        self.assertTrue(all(isinstance(v, ModelChoiceIteratorValue) for v in values))
++
++        mapping = {self.c1.pk: 'one', self.c2.pk: 'two', self.c3.pk: 'three'}
++        looked_up = [mapping[v] for v in values]
++        self.assertEqual(set(looked_up), {'one', 'two', 'three'})
++
++    def test_modelchoiceiteratorvalue_hash_does_not_depend_on_instance(self):
++        # Explicitly verify that the hash implementation ignores instance.
++        v1 = ModelChoiceIteratorValue(self.c1.pk, self.c1)
++        v2 = ModelChoiceIteratorValue(self.c1.pk, self.c2)
++        v3 = ModelChoiceIteratorValue(self.c1.pk, None)
++        self.assertEqual(hash(v1), hash(v2))
++        self.assertEqual(hash(v1), hash(v3))
++        self.assertEqual(v1, v2)
++        self.assertEqual(v1, v3)
++
++

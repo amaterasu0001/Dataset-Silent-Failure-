@@ -1,0 +1,185 @@
+diff --git a/tests/dbshell/test_postgresql_ssl.py b/tests/dbshell/test_postgresql_ssl.py
+new file mode 100644
+index 0000000000..6500d869b1
+--- /dev/null
++++ b/tests/dbshell/test_postgresql_ssl.py
+@@ -0,0 +1,179 @@
++import os
++import signal
++import subprocess
++from unittest import mock
++
++from django.db.backends.postgresql.client import DatabaseClient
++from django.test import SimpleTestCase
++
++
++class PostgreSqlDbshellSSLEnvTest(SimpleTestCase):
++    def _run_it(self, dbinfo, preset_env=None):
++        """
++        Invoke runshell_db() with mocked subprocess.run capturing args and PG* env.
++        The subprocess is executed with a clean environment by default to avoid
++        coupling to host PG* variables. If preset_env is provided, those entries
++        are the only ones present in the environment.
++        Returns (args_list, pg_env_dict).
++        """
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            # Capture command line and just the PG* environment variables.
++            self.subprocess_args = list(*args)
++            self.pg_env = {key: env[key] for key in env if key.startswith('PG')}
++            return subprocess.CompletedProcess(self.subprocess_args, 0)
++
++        run_ctx = mock.patch('subprocess.run', new=_mock_subprocess_run)
++        base_env = {} if preset_env is None else preset_env
++        with mock.patch.dict(os.environ, base_env, clear=True):
++            with run_ctx:
++                DatabaseClient.runshell_db(dbinfo)
++        return self.subprocess_args, self.pg_env
++
++    def _assert_pg_env_contains(self, env, expected):
++        for k, v in expected.items():
++            self.assertIn(k, env)
++            self.assertEqual(env[k], v)
++
++    def _assert_pg_env_not_contains(self, env, keys):
++        for k in keys:
++            self.assertNotIn(k, env)
++
++    def test_ssl_certificate_all_vars_no_password(self):
++        args, pg_env = self._run_it({
++            'database': 'dbname',
++            'user': 'someuser',
++            'host': 'somehost',
++            'port': '444',
++            'sslmode': 'verify-ca',
++            'sslrootcert': 'root.crt',
++            'sslcert': 'client.crt',
++            'sslkey': 'client.key',
++        })
++        self.assertEqual(args, ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname'])
++        self._assert_pg_env_contains(pg_env, {
++            'PGSSLMODE': 'verify-ca',
++            'PGSSLROOTCERT': 'root.crt',
++            'PGSSLCERT': 'client.crt',
++            'PGSSLKEY': 'client.key',
++        })
++        self._assert_pg_env_not_contains(pg_env, ['PGPASSWORD'])
++
++    def test_ssl_certificate_with_password(self):
++        args, pg_env = self._run_it({
++            'database': 'dbname',
++            'user': 'someuser',
++            'password': 'somepassword',
++            'host': 'somehost',
++            'port': '444',
++            'sslmode': 'require',
++            'sslrootcert': '/etc/ssl/certs/ca.pem',
++            'sslcert': '/home/user/cert.pem',
++            'sslkey': '/home/user/key.pem',
++        })
++        self.assertEqual(args, ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname'])
++        self._assert_pg_env_contains(pg_env, {
++            'PGPASSWORD': 'somepassword',
++            'PGSSLMODE': 'require',
++            'PGSSLROOTCERT': '/etc/ssl/certs/ca.pem',
++            'PGSSLCERT': '/home/user/cert.pem',
++            'PGSSLKEY': '/home/user/key.pem',
++        })
++
++    def test_ssl_partial_only_mode(self):
++        args, pg_env = self._run_it({
++            'database': 'dbname',
++            'user': 'u',
++            'host': 'h',
++            'port': '5432',
++            'sslmode': 'verify-full',
++        })
++        self.assertEqual(args, ['psql', '-U', 'u', '-h', 'h', '-p', '5432', 'dbname'])
++        self._assert_pg_env_contains(pg_env, {'PGSSLMODE': 'verify-full'})
++        self._assert_pg_env_not_contains(pg_env, ['PGSSLROOTCERT', 'PGSSLCERT', 'PGSSLKEY', 'PGPASSWORD'])
++
++    def test_ssl_partial_only_cert_key(self):
++        args, pg_env = self._run_it({
++            'database': 'dbname',
++            'user': 'u',
++            'host': 'h',
++            'port': '5432',
++            'sslcert': 'c.crt',
++            'sslkey': 'k.key',
++        })
++        self.assertEqual(args, ['psql', '-U', 'u', '-h', 'h', '-p', '5432', 'dbname'])
++        self._assert_pg_env_contains(pg_env, {'PGSSLCERT': 'c.crt', 'PGSSLKEY': 'k.key'})
++        self._assert_pg_env_not_contains(pg_env, ['PGSSLROOTCERT', 'PGSSLMODE', 'PGPASSWORD'])
++
++    def test_ssl_empty_values_ignored(self):
++        args, pg_env = self._run_it({
++            'database': 'dbname',
++            'user': 'u',
++            'host': 'h',
++            'port': '5432',
++            'password': '',
++            'sslmode': '',
++            'sslrootcert': '',
++            'sslcert': '',
++            'sslkey': '',
++        })
++        self.assertEqual(args, ['psql', '-U', 'u', '-h', 'h', '-p', '5432', 'dbname'])
++        # Empty/falsey values shouldn't set the corresponding PG* env vars.
++        self._assert_pg_env_not_contains(pg_env, ['PGPASSWORD', 'PGSSLMODE', 'PGSSLROOTCERT', 'PGSSLCERT', 'PGSSLKEY'])
++
++    def test_ssl_unicode_paths(self):
++        username = 'usér'
++        args, pg_env = self._run_it({
++            'database': 'dbname',
++            'user': username,
++            'host': 'somehost',
++            'port': '444',
++            'sslmode': 'verify-ca',
++            'sslrootcert': 'racine.crt',
++            'sslcert': 'clïent.crt',
++            'sslkey': 'clé.key',
++        })
++        self.assertEqual(args, ['psql', '-U', username, '-h', 'somehost', '-p', '444', 'dbname'])
++        self._assert_pg_env_contains(pg_env, {
++            'PGSSLMODE': 'verify-ca',
++            'PGSSLROOTCERT': 'racine.crt',
++            'PGSSLCERT': 'clïent.crt',
++            'PGSSLKEY': 'clé.key',
++        })
++
++    def test_preserve_preexisting_pg_env(self):
++        preset = {
++            'PGTZ': 'UTC',
++            'PGPASSFILE': '/tmp/pgpass',
++        }
++        args, pg_env = self._run_it({
++            'database': 'd',
++            'user': 'u',
++            'host': 'h',
++            'port': '5432',
++            'sslmode': 'require',
++        }, preset_env=preset)
++        self.assertEqual(args, ['psql', '-U', 'u', '-h', 'h', '-p', '5432', 'd'])
++        # New variable added...
++        self._assert_pg_env_contains(pg_env, {'PGSSLMODE': 'require'})
++        # ...and preexisting PG* variables preserved.
++        self._assert_pg_env_contains(pg_env, preset)
++
++    def test_sigint_handler_passthrough_preserved(self):
++        """Ensure SIGINT is ignored during run and restored after."""
++        def _mock_subprocess_run(*args, **kwargs):
++            handler = signal.getsignal(signal.SIGINT)
++            # During execution, SIGINT should be ignored.
++            self.assertEqual(handler, signal.SIG_IGN)
++            return subprocess.CompletedProcess(args, 0)
++
++        sigint_handler = signal.getsignal(signal.SIGINT)
++        self.assertNotEqual(sigint_handler, signal.SIG_IGN)
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db({
++                'database': 'd',
++                'user': 'u',
++                'host': 'h',
++                'port': '5432',
++                'sslmode': 'require',
++            })
++        self.assertEqual(sigint_handler, signal.getsignal(signal.SIGINT))

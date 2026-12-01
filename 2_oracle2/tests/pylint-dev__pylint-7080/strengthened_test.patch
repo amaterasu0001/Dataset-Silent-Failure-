@@ -1,0 +1,140 @@
+diff --git a/tests/test_ignore_paths_recursive_additional.py b/tests/test_ignore_paths_recursive_additional.py
+new file mode 100644
+index 00000000..fdfc0089
+--- /dev/null
++++ b/tests/test_ignore_paths_recursive_additional.py
+@@ -0,0 +1,134 @@
++import os
++import sys
++from io import StringIO
++from os.path import abspath, dirname, join
++
++import pytest
++from pylint.testutils._run import _add_rcfile_default_pylintrc
++from pylint.testutils._run import _Run as Run
++from pylint.testutils.utils import _patch_streams
++
++HERE = abspath(dirname(__file__))
++REGR_DIR = join(HERE, "regrtest_data", "directory")
++
++def _clean_sys_path():
++    # pytest might include regrtest_data in sys.path; remove it to avoid package confusion
++    sys.path = [p for p in sys.path if os.path.basename(p) != "regrtest_data"]
++
++@pytest.fixture()
++def clean_env_cwd():
++    # Context-like fixture to restore cwd after test and clean sys.path
++    old_cwd = os.getcwd()
++    try:
++        yield
++    finally:
++        os.chdir(old_cwd)
++
++def run_pylint(args):
++    # Mimic tests/test_self._run_pylint behavior: patch streams and capture SystemExit code
++    args = _add_rcfile_default_pylintrc(args + ["--persistent=no"])
++    with _patch_streams(StringIO()):
++        with pytest.raises(SystemExit) as cm:
++            Run(args)
++    return cm.value.code, ""
++
++def collect_linted_files(run, roots):
++    linted_files = run.linter._iterate_file_descrs(
++        tuple(run.linter._discover_files(roots))
++    )
++    result = []
++    for item in linted_files:
++        p = item.filepath
++        if not os.path.isabs(p):
++            p = os.path.abspath(p)
++        result.append(p)
++    return result
++
++def test_ignore_paths_anchored_forward_slash_current_dir(clean_env_cwd):
++    _clean_sys_path()
++    os.chdir(REGR_DIR)
++    code, _ = run_pylint(
++        [
++            ".", "--recursive=y",
++            "--ignore-paths=^ignored_subdirectory/.*",
++        ]
++    )
++    assert code == 0
++
++def test_ignore_paths_anchored_backslash_current_dir(clean_env_cwd):
++    _clean_sys_path()
++    os.chdir(REGR_DIR)
++    # Use Windows-style backslashes in the pattern. The input path is normalized by the fix.
++    code, _ = run_pylint(
++        [
++            ".", "--recursive=y",
++            r"--ignore-paths=^ignored_subdirectory\\.*",
++        ]
++    )
++    assert code == 0
++
++def test_ignore_paths_absolute_anchor_from_parent(clean_env_cwd):
++    _clean_sys_path()
++    parent = dirname(REGR_DIR)
++    os.chdir(parent)
++    # Absolute anchored path for ignored_subdirectory
++    ignored_abs = os.path.normpath(join(REGR_DIR, "ignored_subdirectory"))
++    # Escape backslashes properly in the absolute path string for regex
++    escaped_abs = ignored_abs.replace("\\", "\\\\")
++    pattern = "^" + escaped_abs + r"(/|\\).*"
++    code, _ = run_pylint(
++        [
++            REGR_DIR, "--recursive=y",
++            f"--ignore-paths={pattern}",
++        ]
++    )
++    assert code == 0
++
++def test_ignore_paths_mixed_dot_slash(clean_env_cwd):
++    _clean_sys_path()
++    os.chdir(REGR_DIR)
++    # Pattern with leading ./ is not expected to match normalized discovered file paths
++    code, _ = run_pylint(
++        [
++            ".", "--recursive=y",
++            "--ignore-paths=^\\./ignored_subdirectory/.*",
++        ]
++    )
++    assert code != 0
++
++def test_linted_files_exclude_ignored_include_others(clean_env_cwd):
++    _clean_sys_path()
++    # Verify with Run object to inspect which files are linted
++    os.chdir(REGR_DIR)
++    run = Run(
++        _add_rcfile_default_pylintrc(
++            ["--recursive=y", "--ignore-paths=^ignored_subdirectory/.*", "."]
++        ),
++        exit=False,
++    )
++    linted = collect_linted_files(run, roots=["."])
++    ignored_file = abspath(join(REGR_DIR, "ignored_subdirectory", "failing.py"))
++    assert ignored_file not in linted
++    # Ensure some other modules are present
++    expected_present = [
++        abspath(join(REGR_DIR, "subdirectory", "module.py")),
++        abspath(join(REGR_DIR, "subdirectory", "subsubdirectory", "module.py")),
++        abspath(join(REGR_DIR, "package", "module.py")),
++        abspath(join(REGR_DIR, "package", "subpackage", "module.py")),
++    ]
++    for path in expected_present:
++        assert path in linted
++def test_ignore_paths_root_with_parent_dir_ref_excludes_ignored(clean_env_cwd):
++    _clean_sys_path()
++    os.chdir(REGR_DIR)
++    # Use a root path that includes a parent-directory reference to produce a non-normalized element
++    root_with_parent = "subdirectory/.."
++    run = Run(
++        _add_rcfile_default_pylintrc(
++            ["--recursive=y", "--ignore-paths=^ignored_subdirectory/.*", root_with_parent]
++        ),
++        exit=False,
++    )
++    linted = collect_linted_files(run, roots=[root_with_parent])
++    ignored_file = abspath(join(REGR_DIR, "ignored_subdirectory", "failing.py"))
++    assert ignored_file not in linted

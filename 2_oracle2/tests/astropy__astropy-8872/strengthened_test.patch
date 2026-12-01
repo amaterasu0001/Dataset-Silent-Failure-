@@ -1,0 +1,211 @@
+diff --git a/astropy/units/tests/test_quantity_float16_and_casting.py b/astropy/units/tests/test_quantity_float16_and_casting.py
+new file mode 100644
+index 000000000..104057ffc
+--- /dev/null
++++ b/astropy/units/tests/test_quantity_float16_and_casting.py
+@@ -0,0 +1,205 @@
++import numpy as np
++import pytest
++import numbers
++import decimal
++
++import astropy.units as u
++from astropy.units import Quantity
++
++def has_float128():
++    try:
++        np.dtype(np.float128)
++        return True
++    except (TypeError, AttributeError):
++        return False
++
++def test_scalar_float16_preserved_via_multiplication():
++    q = np.float16(1) * u.km
++    assert isinstance(q, Quantity)
++    assert q.unit == u.km
++    # dtype of the Quantity should be preserved as float16
++    assert q.dtype == np.dtype(np.float16)
++    # scalar value is a Python real number; equality check
++    assert isinstance(q.value, numbers.Real)
++    assert q.value == 1.0
++
++def test_array_float16_preserved_via_constructor_and_mul():
++    a = np.array([1.0, 2.0], dtype=np.float16)
++    q1 = Quantity(a, u.m)
++    q2 = a * u.m
++    assert q1.dtype == a.dtype
++    assert q2.dtype == a.dtype
++    assert np.all(q1.value == a)
++    assert np.all(q2.value == a)
++
++def test_other_floats_preserved_scalar_and_array():
++    for dt in [np.float32, np.float64] + ([np.float128] if has_float128() else []):
++        # scalar
++        q = dt(3.5) * u.s
++        assert q.dtype == np.dtype(dt)
++        assert isinstance(q.value, numbers.Real)
++        # array
++        arr = np.array([1, 2, 3], dtype=dt)
++        q2 = Quantity(arr, u.s)
++        assert q2.dtype == np.dtype(dt)
++        assert np.all(q2.value == arr)
++
++def test_int_inputs_cast_to_float_by_default_scalar_and_array():
++    # scalar int
++    q = 5 * u.s
++    assert q.dtype.kind == 'f'
++    assert q.value == 5.0
++    # numpy scalar ints
++    for dt in [np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64]:
++        qn = dt(7) * u.m
++        assert qn.dtype.kind == 'f'
++        assert float(qn.value) == 7.0
++    # arrays of ints
++    for dt in [np.int16, np.int32, np.uint16, np.uint32]:
++        a = np.array([1, 2, 3], dtype=dt)
++        q = Quantity(a, u.m)
++        assert q.dtype.kind == 'f'
++        assert np.all(q.value == a.astype(float))
++
++def test_object_numeric_inputs_cast_to_float_and_non_numeric_raises():
++    # numeric object scalar
++    q = Quantity(decimal.Decimal('10.25'), u.m)
++    assert q.dtype.kind == 'f'
++    assert q.value == float(decimal.Decimal('10.25'))
++    # numeric object array
++    arr = np.array([decimal.Decimal('1.5'), decimal.Decimal('2.5')], dtype=object)
++    qarr = Quantity(arr, u.s)
++    assert qarr.dtype.kind == 'f'
++    assert np.allclose(qarr.value, [1.5, 2.5])
++    # non-numeric object should raise
++    with pytest.raises(TypeError):
++        Quantity(np.array(['a', 'b'], dtype=object), u.m)
++    with pytest.raises(TypeError):
++        Quantity(object(), u.m)
++
++def test_bool_inputs_preserved_by_default_and_can_cast_with_dtype():
++    # By default, bools should be preserved (not auto-cast to float)
++    qb = Quantity(np.array([True, False, True], dtype=bool), u.dimensionless_unscaled)
++    assert qb.dtype == np.dtype(bool)
++    assert np.all(qb.value == np.array([True, False, True], dtype=bool))
++    # But explicit dtype should be respected
++    qb2 = Quantity(np.array([True, False]), u.m, dtype=float)
++    assert qb2.dtype.kind == 'f'
++    assert np.allclose(qb2.value, [1.0, 0.0])
++
++def test_explicit_dtype_override_respected_for_ints_and_floats():
++    # Force float32 from integers
++    q = Quantity([1, 2, 3], u.s, dtype=np.float32)
++    assert q.dtype == np.dtype(np.float32)
++    # Force float16 from integers
++    q2 = Quantity([1, 2, 3], u.s, dtype=np.float16)
++    assert q2.dtype == np.dtype(np.float16)
++    # Force float64 from float16 source
++    a16 = np.array([1.0, 2.0], dtype=np.float16)
++    q3 = Quantity(a16, u.m, dtype=np.float64)
++    assert q3.dtype == np.dtype(np.float64)
++
++def test_preserve_dtype_when_value_has_unit_attribute_same_as_target():
++    class WithUnit(object):
++        def __init__(self, data, unit):
++            self.data = np.array(data)
++            self.unit = unit
++        def __array__(self, dtype=None):
++            return np.array(self.data, dtype=dtype, copy=True)
++    w = WithUnit([1.0, 2.0], u.m)
++    q = Quantity(w, u.m)
++    # Since input has unit attribute equal to target unit, quantity should be created without conversion
++    assert q.unit == u.m
++    # Default dtype from data is float64 here
++    assert q.dtype == np.array([1.0, 2.0]).dtype
++
++def test_conversion_when_value_has_different_unit_attribute():
++    class WithUnit(object):
++        def __init__(self, data, unit):
++            self.data = np.array(data, dtype=np.float32)
++            self.unit = unit
++        def __array__(self, dtype=None):
++            return np.array(self.data, dtype=dtype, copy=True)
++    w = WithUnit([1000.0, 2000.0], u.m)
++    q = Quantity(w, u.km)  # triggers conversion at end
++    assert q.unit == u.km
++    # dtype should be preserved unless conversion forces change; for straight scaling it remains float32
++    assert q.dtype == np.dtype(np.float32)
++    assert np.allclose(q.value, [1.0, 2.0], rtol=1e-6, atol=0)
++
++def test_ndmin_and_order_do_not_affect_dtype_preservation():
++    a16 = np.array([1.0, 2.0], dtype=np.float16)
++    q = Quantity(a16, u.s, ndmin=2, order='C')
++    assert q.ndim == 2
++    assert q.dtype == np.dtype(np.float16)
++def test_subok_uses_unit_quantity_class_and_view():
++    # Units like dex specify a Quantity subclass (Dex). With subok=True, that class should be used.
++    unit = u.dex(u.AA)
++    q = Quantity(1.0, unit, subok=True)
++    # Should be a subclass different from base Quantity and keep unit
++    assert isinstance(q, Quantity)
++    assert q.__class__ is not Quantity
++    assert q.unit == unit
++
++def test_quantity_input_converted_to_target_unit_and_copy_flag_path():
++    # Start with a Quantity and request different unit; should convert early (value.to) and not copy extra
++    q_in = 500.0 * u.m
++    q_out = Quantity(q_in, u.km)
++    assert q_out.unit == u.km
++    assert q_out.value == 0.5
++    assert q_out.dtype.kind == 'f'
++
++def test_integer_ndarray_input_triggers_default_float_dtype_in_ndarray_branch():
++    # ndarray integer path should set dtype=float by default in early branch
++    a = np.array([1, 2, 3], dtype=np.int32)
++    q = Quantity(a, u.m)
++    assert q.dtype.kind == 'f'
++    assert np.allclose(q.value, [1.0, 2.0, 3.0])
++
++def test_string_parsing_parses_value_and_unit_and_sets_unit_when_none():
++    # With value and unit embedded in string
++    q = Quantity(" +1.25e3  m ")
++    assert isinstance(q, Quantity)
++    assert q.unit == u.m
++    assert q.value == 1250.0
++    # Only number string: default to dimensionless
++    q2 = Quantity(" -2.5 ")
++    assert q2.unit == u.dimensionless_unscaled
++    assert q2.value == -2.5
++
++def test_sequence_of_quantities_converted_to_same_unit_and_signal_conversion_done():
++    # Mixed units; without explicit unit, first element's unit is adopted
++    qlist = [1.0 * u.m, 200.0 * u.cm, 0.001 * u.km]
++    q = Quantity(qlist)
++    assert q.unit == u.m
++    assert np.allclose(q.value, [1.0, 2.0, 1.0])
++    # With explicit unit, convert to that unit
++    q_km = Quantity(qlist, u.km)
++    assert q_km.unit == u.km
++    assert np.allclose(q_km.value, [0.001, 0.002, 0.001])
++
++def test_value_with_unit_attribute_none_defaults_to_class_default_unit():
++    # Object with unit attribute None should default to class _default_unit (dimensionless)
++    class WithUnitNone:
++        def __init__(self, data):
++            self.data = data
++            self.unit = None
++        def __array__(self, dtype=None):
++            return np.array(self.data, dtype=dtype)
++    w = WithUnitNone(3.0)
++    q = Quantity(w)
++    assert q.unit == u.dimensionless_unscaled
++    assert q.value == 3.0
++
++def test_value_with_unit_attribute_parsed_to_unit_when_no_target_unit():
++    # Object whose unit attribute can be parsed; no target unit -> adopt that unit
++    class WithUnitStr:
++        def __init__(self, data, unit_str):
++            self.data = data
++            self.unit = unit_str
++        def __array__(self, dtype=None):
++            return np.array(self.data, dtype=dtype)
++    w = WithUnitStr([1.0, 2.0], 'm')
++    q = Quantity(w)
++    assert q.unit == u.m
++    assert np.allclose(q.value, [1.0, 2.0])

@@ -1,0 +1,118 @@
+diff --git a/tests/admin_utils/test_jsonfield_display.py b/tests/admin_utils/test_jsonfield_display.py
+new file mode 100644
+index 0000000000..4b008c77b6
+--- /dev/null
++++ b/tests/admin_utils/test_jsonfield_display.py
+@@ -0,0 +1,112 @@
++from decimal import Decimal
++import json
++
++from django.contrib.admin.utils import display_for_field
++from django.db import models
++from django.test import SimpleTestCase
++
++
++class JSONFieldDisplayTests(SimpleTestCase):
++    def setUp(self):
++        self.empty_value = '-'
++
++    def test_null_jsonfield_display_for_field(self):
++        self.assertEqual(
++            display_for_field(None, models.JSONField(), self.empty_value),
++            self.empty_value,
++        )
++
++    def test_json_serializable_values_display_for_field(self):
++        # Cases expected to produce valid JSON; compare by parsing JSON to avoid
++        # ordering/formatting coupling.
++        json_cases = [
++            ({'a': {'b': 'c'}}, {'a': {'b': 'c'}}),
++            (['a', 'b'], ['a', 'b']),
++            (('a', 'b'), ['a', 'b']),
++            ('a', 'a'),
++            (1, 1),
++            (1.5, 1.5),
++            (True, True),
++            ({'a': None}, {'a': None}),
++            ({'x': True, 'y': False}, {'x': True, 'y': False}),
++            ({}, {}),
++        ]
++        for value, expected_obj in json_cases:
++            with self.subTest(value=value):
++                out = display_for_field(value, models.JSONField(), self.empty_value)
++                parsed = json.loads(out)
++                self.assertEqual(parsed, expected_obj)
++
++        # Cases that may produce either JSON serialization or fallback for falsey values;
++        # accept either valid JSON or the display fallback representation.
++        fallback_values = [False, []]
++        for value in fallback_values:
++            with self.subTest(value=value):
++                out = display_for_field(value, models.JSONField(), self.empty_value)
++                try:
++                    parsed = json.loads(out)
++                except Exception:
++                    # Fallback used: compare to standard string representation produced by display_for_value.
++                    if isinstance(value, bool):
++                        self.assertEqual(out, str(value))
++                    elif isinstance(value, (list, tuple)):
++                        self.assertEqual(out, ', '.join(str(v) for v in value))
++                    else:
++                        self.assertEqual(out, str(value))
++                else:
++                    # JSON serialization used: parsed value should match the original in JSON form.
++                    expected_obj = list(value) if isinstance(value, tuple) else value
++                    self.assertEqual(parsed, expected_obj)
++
++    def test_json_invalid_key_fallback_display_for_field(self):
++        # Tuple keys are not valid JSON object keys; json.dumps raises TypeError.
++        # Fallback should be display_for_value (string representation).
++        value = {('a', 'b'): 'c'}
++        expected = "{('a', 'b'): 'c'}"
++        self.assertEqual(
++            display_for_field(value, models.JSONField(), self.empty_value),
++            expected,
++        )
++
++    def test_json_unserializable_top_level_decimal_fallback(self):
++        # Top-level Decimal isn't JSON serializable; fallback to number formatting.
++        value = Decimal('1.5')
++        expected = '1.5'
++        self.assertEqual(
++            display_for_field(value, models.JSONField(), self.empty_value),
++            expected,
++        )
++
++    def test_json_unserializable_nested_decimal_fallback(self):
++        # Nested Decimal in a dict causes json.dumps TypeError; fallback to str(value).
++        value = {'price': Decimal('1.2')}
++        expected = "{'price': Decimal('1.2')}"
++        self.assertEqual(
++            display_for_field(value, models.JSONField(), self.empty_value),
++            expected,
++        )
++
++    def test_json_bytes_fallback(self):
++        # Bytes aren't JSON serializable; fallback should be str(value).
++        value = b'abc'
++        expected = "b'abc'"
++        self.assertEqual(
++            display_for_field(value, models.JSONField(), self.empty_value),
++            expected,
++        )
++
++    def test_json_custom_encoder_decimal_top_level_and_nested(self):
++        # Use a custom encoder to make Decimal JSON serializable.
++        class DecimalEncoder(json.JSONEncoder):
++            def default(self, o):
++                if isinstance(o, Decimal):
++                    return str(o)
++                return super().default(o)
++
++        field = models.JSONField(encoder=DecimalEncoder)
++        # Top-level Decimal becomes a JSON string.
++        out = display_for_field(Decimal('1.23'), field, self.empty_value)
++        self.assertEqual(json.loads(out), "1.23")
++        # Nested Decimal becomes JSON string within dict.
++        out2 = display_for_field({'a': Decimal('2.5')}, field, self.empty_value)
++        self.assertEqual(json.loads(out2), {'a': "2.5"})

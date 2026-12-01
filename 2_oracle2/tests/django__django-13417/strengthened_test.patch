@@ -1,0 +1,144 @@
+diff --git a/tests/queries/test_group_by_default_ordering.py b/tests/queries/test_group_by_default_ordering.py
+new file mode 100644
+index 0000000000..c48b893a58
+--- /dev/null
++++ b/tests/queries/test_group_by_default_ordering.py
+@@ -0,0 +1,138 @@
++from django.test import TestCase
++from django.db.models import Count, F
++from .models import Tag, DumbCategory
++
++
++class GroupByDefaultOrderingTests(TestCase):
++    def test_distinct_without_meta_ordering_is_unordered(self):
++        qs = DumbCategory.objects.distinct()
++        self.assertIs(qs.ordered, False)
++
++    def test_distinct_then_order_by_reset_is_unordered(self):
++        qs = DumbCategory.objects.distinct().order_by()
++        self.assertIs(qs.ordered, False)
++
++    @classmethod
++    def setUpTestData(cls):
++        # Data isn't strictly required to evaluate QuerySet.ordered,
++        # but create a few instances to be safe for any ORM behavior.
++        Tag.objects.create(name='a')
++        Tag.objects.create(name='b')
++        DumbCategory.objects.create()
++        DumbCategory.objects.create()
++
++    def test_annotate_on_model_with_meta_ordering_unordered_due_to_group_by(self):
++        qs = Tag.objects.annotate(num=Count('pk'))
++        self.assertIs(qs.ordered, False)
++        # Explicit ordering should enable ordered=True.
++        self.assertIs(qs.order_by('name').ordered, True)
++        self.assertIs(qs.order_by('pk').ordered, True)
++
++    def test_values_then_annotate_unordered_due_to_group_by(self):
++        qs = Tag.objects.values('name').annotate(num=Count('pk'))
++        self.assertIs(qs.ordered, False)
++        # Explicit order on grouped field should enable ordered=True.
++        self.assertIs(qs.order_by('name').ordered, True)
++
++    def test_values_list_then_annotate_unordered_due_to_group_by(self):
++        qs = Tag.objects.values_list('name').annotate(num=Count('pk'))
++        self.assertIs(qs.ordered, False)
++        # Explicit order on grouped field should enable ordered=True.
++        self.assertIs(qs.order_by('name').ordered, True)
++
++    def test_multiple_values_group_by_fields_unordered_due_to_group_by(self):
++        qs = Tag.objects.values('name', 'category').annotate(num=Count('pk'))
++        self.assertIs(qs.ordered, False)
++        # Ordering by one of the grouped fields should enable ordered=True.
++        self.assertIs(qs.order_by('name').ordered, True)
++
++    def test_order_by_none_keeps_unordered(self):
++        qs = Tag.objects.annotate(num=Count('pk')).order_by()
++        self.assertIs(qs.ordered, False)
++
++    def test_extra_order_by_enables_ordered(self):
++        qs = Tag.objects.annotate(num=Count('pk')).extra(order_by=('name',))
++        self.assertIs(qs.ordered, True)
++
++    def test_disabling_default_ordering_keeps_unordered(self):
++        qs = Tag.objects.annotate(num=Count('pk'))
++        # Simulate disabling default ordering on the underlying query.
++        qs.query.default_ordering = False
++        self.assertIs(qs.ordered, False)
++
++    def test_model_without_meta_ordering_still_unordered_with_group_by(self):
++        qs = DumbCategory.objects.annotate(num=Count('pk'))
++        # No Meta.ordering - should be unordered regardless.
++        self.assertIs(qs.ordered, False)
++        # Explicit ordering should enable ordered=True.
++        self.assertIs(qs.order_by('pk').ordered, True)
++    def test_order_by_annotation_field_enables_ordered(self):
++        qs = Tag.objects.annotate(num=Count('pk'))
++        self.assertIs(qs.order_by('num').ordered, True)
++        self.assertIs(qs.order_by('-num').ordered, True)
++
++    def test_values_then_annotate_order_by_annotation_field_enables_ordered(self):
++        qs = Tag.objects.values('name').annotate(num=Count('pk'))
++        self.assertIs(qs.order_by('num').ordered, True)
++
++    def test_values_list_flat_then_annotate_unordered_and_explicit_order(self):
++        qs = Tag.objects.values_list('name', flat=True).annotate(num=Count('pk'))
++        self.assertIs(qs.ordered, False)
++        self.assertIs(qs.order_by('name').ordered, True)
++
++    def test_random_ordering_enables_ordered(self):
++        qs = Tag.objects.annotate(num=Count('pk')).order_by('?')
++        self.assertIs(qs.ordered, True)
++
++    def test_values_then_annotate_order_by_reset_keeps_unordered(self):
++        qs = Tag.objects.values('name').annotate(num=Count('pk')).order_by()
++        self.assertIs(qs.ordered, False)
++
++    def test_multiple_annotations_unordered_without_explicit_order(self):
++        qs = Tag.objects.annotate(num=Count('pk'), other=Count('name'))
++        self.assertIs(qs.ordered, False)
++
++
++    def test_non_aggregate_annotation_retains_default_ordering(self):
++        qs = Tag.objects.annotate(alias=F("name"))
++        # Non-aggregate annotation should not disable default Meta.ordering.
++        self.assertIs(qs.query.group_by, None)
++        self.assertIs(qs.ordered, True)
++
++        qs = Tag.objects.all()
++        self.assertIs(qs.ordered, True)
++    def test_order_by_annotation_field_enables_ordered(self):
++        qs = Tag.objects.annotate(num=Count('pk'))
++        self.assertIs(qs.order_by('num').ordered, True)
++        self.assertIs(qs.order_by('-num').ordered, True)
++
++    def test_values_then_annotate_order_by_annotation_field_enables_ordered(self):
++        qs = Tag.objects.values('name').annotate(num=Count('pk'))
++        self.assertIs(qs.order_by('num').ordered, True)
++
++    def test_random_ordering_enables_ordered(self):
++        qs = Tag.objects.annotate(num=Count('pk')).order_by('?')
++        self.assertIs(qs.ordered, True)
++
++    def test_values_then_annotate_order_by_reset_keeps_unordered(self):
++        qs = Tag.objects.values('name').annotate(num=Count('pk')).order_by()
++        self.assertIs(qs.ordered, False)
++
++    def test_multiple_annotations_unordered_without_explicit_order(self):
++        qs = Tag.objects.annotate(num=Count('pk'), other=Count('name'))
++        self.assertIs(qs.ordered, False)
++
++    def test_baseline_default_ordering_without_group_by_is_ordered(self):
++        qs = Tag.objects.all()
++        self.assertIs(qs.ordered, True)
++    def test_default_ordering_branch_true_without_group_by(self):
++        # Ensure the default ordering branch is evaluated and returns True.
++        qs = Tag.objects.all()
++        # Clear explicit ordering to force reliance on default ordering.
++        qs.query.extra_order_by = ()
++        qs.query.order_by = ()
++        # No GROUP BY in a simple QuerySet.
++        qs.query.group_by = None
++        # Default ordering is enabled and Tag has Meta.ordering.
++        qs.query.default_ordering = True
++        self.assertIs(qs.ordered, True)

@@ -1,0 +1,287 @@
+diff --git a/tests/servers/test_basehttp.py b/tests/servers/test_basehttp.py
+index a837505feb..cc279c268a 100644
+--- a/tests/servers/test_basehttp.py
++++ b/tests/servers/test_basehttp.py
+@@ -1,4 +1,5 @@
+ from io import BytesIO
++from socketserver import ThreadingMixIn
+ 
+ from django.core.handlers.wsgi import WSGIRequest
+ from django.core.servers.basehttp import WSGIRequestHandler, WSGIServer
+@@ -7,7 +8,7 @@ from django.test.client import RequestFactory
+ from django.test.utils import captured_stderr
+ 
+ 
+-class Stub:
++class Stub(ThreadingMixIn):
+     def __init__(self, **kwargs):
+         self.__dict__.update(kwargs)
+ 
+@@ -15,9 +16,46 @@ class Stub:
+         self.makefile("wb").write(data)
+ 
+ 
++class UnclosableBytesIO(BytesIO):
++    def close(self):
++        # WSGIRequestHandler closes the output file; we need to make this a
++        # no-op so we can still read its contents.
++        pass
++
++
+ class WSGIRequestHandlerTestCase(SimpleTestCase):
+     request_factory = RequestFactory()
+ 
++    def _run_request(self, raw_request_bytes, app, server_extra=None):
++        """
++        Helper to execute a single HTTP request against WSGIRequestHandler.
++
++        Returns: list of response lines (bytes).
++        """
++        rfile = BytesIO(raw_request_bytes)
++        rfile.seek(0)
++        wfile = UnclosableBytesIO()
++
++        def makefile(mode, *a, **kw):
++            if mode == "rb":
++                return rfile
++            elif mode == "wb":
++                return wfile
++
++        request = Stub(makefile=makefile)
++        server_kwargs = {"base_environ": {}, "get_app": lambda: app}
++        if server_extra:
++            server_kwargs.update(server_extra)
++        server = Stub(**server_kwargs)
++
++        # Prevent logging from appearing in test output.
++        with self.assertLogs("django.server", "INFO"):
++            # Instantiating a handler runs the request as a side effect.
++            WSGIRequestHandler(request, "192.168.0.2", server)
++
++        wfile.seek(0)
++        return list(wfile.readlines())
++
+     def test_log_message(self):
+         request = WSGIRequest(self.request_factory.get("/").environ)
+         request.makefile = lambda *args, **kwargs: BytesIO()
+@@ -79,12 +117,6 @@ class WSGIRequestHandlerTestCase(SimpleTestCase):
+         rfile.write(b"Other_Header: bad\r\n")
+         rfile.seek(0)
+ 
+-        # WSGIRequestHandler closes the output file; we need to make this a
+-        # no-op so we can still read its contents.
+-        class UnclosableBytesIO(BytesIO):
+-            def close(self):
+-                pass
+-
+         wfile = UnclosableBytesIO()
+ 
+         def makefile(mode, *a, **kw):
+@@ -106,6 +138,207 @@ class WSGIRequestHandlerTestCase(SimpleTestCase):
+ 
+         self.assertEqual(body, b"HTTP_SOME_HEADER:good")
+ 
++    def test_no_body_returned_for_head_requests_basic(self):
++        """
++        Basic regression test: GET returns body and Content-Length;
++        HEAD returns no body and omits Content-Length and Connection: close.
++        """
++        hello_world_body = b"<!DOCTYPE html><html><body>Hello World</body></html>"
++        content_length = len(hello_world_body)
++
++        def test_app(environ, start_response):
++            """A WSGI app that returns a hello world."""
++            start_response("200 OK", [])
++            return [hello_world_body]
++
++        # GET request.
++        lines = self._run_request(b"GET / HTTP/1.0\r\n\r\n", test_app)
++        body = lines[-1]
++        self.assertEqual(body, hello_world_body)
++        self.assertIn(f"Content-Length: {content_length}\r\n".encode(), lines)
++        self.assertNotIn(b"Connection: close\r\n", lines)
++
++        # HEAD request.
++        lines = self._run_request(b"HEAD / HTTP/1.0\r\n\r\n", test_app)
++        body = lines[-1]
++        self.assertEqual(body, b"\r\n")
++        # No Content-Length header must be sent for HEAD responses.
++        self.assertFalse(any(line.startswith(b"Content-Length:") for line in lines))
++        # HEAD should not force Connection: close when GET would have kept it open.
++        # HEAD must not advertise keep-alive.
++        self.assertNotIn(b"Connection: keep-alive\r\n", lines)
++        self.assertNotIn(b"Connection: close\r\n", lines)
++
++    def test_head_with_explicit_content_length_header(self):
++        """
++        If the WSGI app explicitly sets Content-Length, it must not appear
++        in the final HEAD response, but the GET response should preserve it.
++        """
++
++        body = b"abc123"
++        content_length_header = ("Content-Length", str(len(body)))
++
++        def test_app(environ, start_response):
++            start_response("200 OK", [content_length_header])
++            return [body]
++
++        # GET: Content-Length is preserved and body is returned.
++        lines = self._run_request(b"GET /explicit-cl HTTP/1.1\r\n\r\n", test_app)
++        self.assertIn(b"Content-Length: 6\r\n", lines)
++        self.assertEqual(lines[-1], body)
++
++        # HEAD: Content-Length stripped, no body.
++        lines = self._run_request(b"HEAD /explicit-cl HTTP/1.1\r\n\r\n", test_app)
++        self.assertFalse(any(line.startswith(b"Content-Length:") for line in lines))
++        self.assertEqual(lines[-1], b"\r\n")
++        # Connection should not be forced closed just because we removed the header.
++        self.assertNotIn(b"Connection: close\r\n", lines)
++
++    def test_head_iterator_fully_consumed(self):
++        """
++        For HEAD requests, the iterable must be fully consumed to allow
++        side effects, but no body should be written.
++        """
++
++        chunks = [b"one", b"two", b"three"]
++        consumed = []
++
++        def iterable():
++            for chunk in chunks:
++                consumed.append(chunk)
++                yield chunk
++
++        def test_app(environ, start_response):
++            start_response("200 OK", [])
++            return iterable()
++
++        lines = self._run_request(b"HEAD /iter HTTP/1.1\r\n\r\n", test_app)
++        # Ensure iterator was fully consumed.
++        self.assertEqual(consumed, chunks)
++        # No body should be written.
++        self.assertEqual(lines[-1], b"\r\n")
++        self.assertFalse(any(line.startswith(b"Content-Length:") for line in lines))
++
++    def test_head_empty_body_iterable(self):
++        """
++        Even with an empty body iterable, HEAD must not add a default
++        Content-Length header; omitting it is permitted by the RFC.
++        """
++
++        def test_app(environ, start_response):
++            start_response("204 No Content", [])
++            return []
++
++        lines = self._run_request(b"HEAD /no-content HTTP/1.1\r\n\r\n", test_app)
++        # 204 No Content implies no body; ensure no default Content-Length: 0
++        self.assertFalse(any(line.startswith(b"Content-Length:") for line in lines))
++        self.assertEqual(lines[-1], b"\r\n")
++
++    def test_connection_close_for_get_without_content_length_on_non_threading_server(self):
++        """
++        For non-HEAD requests on a non-threading server when Content-Length is
++        unknown, the handler must add 'Connection: close'.
++        """
++
++        def test_app(environ, start_response):
++            # No Content-Length header and use a generator so length is unknown.
++            start_response("200 OK", [])
++
++            def it():
++                yield b"x" * 10
++
++            return it()
++
++        # Create a server stub that is NOT a ThreadingMixIn to trigger close.
++        class NonThreadingServer:
++            base_environ = {}
++
++            def get_app(self):
++                return test_app
++
++        # Build request and wfile manually because our helper assumes ThreadingMixIn.
++        rfile = BytesIO(b"GET /no-cl HTTP/1.1\r\n\r\n")
++        rfile.seek(0)
++        wfile = UnclosableBytesIO()
++
++        def makefile(mode, *a, **kw):
++            if mode == "rb":
++                return rfile
++            elif mode == "wb":
++                return wfile
++
++        request = Stub(makefile=makefile)
++        server = NonThreadingServer()
++
++        with self.assertLogs("django.server", "INFO"):
++            WSGIRequestHandler(request, "192.168.0.2", server)
++
++        wfile.seek(0)
++        lines = list(wfile.readlines())
++        # For GET, Content-Length is unknown so Connection: close must be present.
++        self.assertIn(b"Connection: close\r\n", lines)
++        # Body is still delivered for GET.
++        self.assertEqual(lines[-1], b"x" * 10)
++
++    def test_connection_not_forced_close_for_head_without_content_length(self):
++        """
++        For HEAD requests without a Content-Length, the handler must not inject
++        'Connection: close' just because the length is unknown.
++        """
++
++        def test_app(environ, start_response):
++            # No Content-Length header and generator body.
++            start_response("200 OK", [])
++
++            def it():
++                yield b"x" * 10
++
++            return it()
++
++        # Use default ThreadingMixIn-based Stub server.
++        lines = self._run_request(b"HEAD /no-cl HTTP/1.1\r\n\r\n", test_app)
++        self.assertNotIn(b"Connection: close\r\n", lines)
++        self.assertEqual(lines[-1], b"\r\n")
++        self.assertFalse(any(line.startswith(b"Content-Length:") for line in lines))
++
++    def test_connection_close_for_get_without_content_length_on_threading_server(self):
++        """
++        On a threading server, for GET without Content-Length, the handler must
++        add Connection: close due to unknown length (covers non-HEAD branch).
++        """
++
++        def test_app(environ, start_response):
++            start_response("200 OK", [])
++
++            def it():
++                yield b"y" * 7
++
++            return it()
++
++        lines = self._run_request(b"GET /no-cl-threading HTTP/1.1\r\n\r\n", test_app)
++        # Connection: close must be present when Content-Length is unknown.
++        self.assertIn(b"Connection: close\r\n", lines)
++        # No Content-Length header since length is unknown at header time.
++        self.assertFalse(any(line.startswith(b"Content-Length:") for line in lines))
++        # Body is still delivered for GET.
++        self.assertEqual(lines[-1], b"y" * 7)
++
++    def test_head_removes_content_length_even_if_zero(self):
++        """
++        HEAD responses must strip Content-Length even if the app explicitly
++        sets Content-Length: 0 (covers HEAD branch in cleanup_headers).
++        """
++
++        def test_app(environ, start_response):
++            start_response("200 OK", [("Content-Length", "0")])
++            return []
++
++        lines = self._run_request(b"HEAD /zero-cl HTTP/1.1\r\n\r\n", test_app)
++        # Ensure Content-Length header was removed.
++        self.assertFalse(any(line.startswith(b"Content-Length:") for line in lines))
++        # No body should be written for HEAD.
++        self.assertEqual(lines[-1], b"\r\n")
++
+ 
+ class WSGIServerTestCase(SimpleTestCase):
+     request_factory = RequestFactory()

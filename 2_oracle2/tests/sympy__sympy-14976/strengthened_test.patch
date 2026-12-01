@@ -1,0 +1,232 @@
+diff --git a/sympy/printing/tests/test_pycode_rational_mpmath_extra.py b/sympy/printing/tests/test_pycode_rational_mpmath_extra.py
+new file mode 100644
+index 000000000..efe90b4dd
+--- /dev/null
++++ b/sympy/printing/tests/test_pycode_rational_mpmath_extra.py
+@@ -0,0 +1,83 @@
++# -*- coding: utf-8 -*-
++from __future__ import (absolute_import, division, print_function)
++
++from sympy.core import symbols, Rational
++from sympy.core.numbers import pi
++from sympy.functions import rf
++from sympy.printing.pycode import MpmathPrinter
++from sympy.utilities.lambdify import lambdify
++
++x = symbols('x')
++
++
++def _mpmath_available():
++    try:
++        import mpmath  # noqa: F401
++        return True
++    except ImportError:
++        return False
++
++
++def test_mpmath_printer_rational_in_expression():
++    p = MpmathPrinter()
++    expr = pi + Rational(1, 3)
++    code = p.doprint(expr)
++    # Minimal structural sanity check that avoids overfitting to the exact
++    # implementation: ensure that pi and the digits of the rational appear.
++    assert 'pi' in code
++    assert '1' in code
++    assert '3' in code
++
++
++def test_lambdify_mpmath_rational_precision_consistency():
++    if not _mpmath_available():
++        return
++
++    import mpmath
++    from sympy import Eq
++
++    # Scenario from the PR description:
++    # rf(18, x) = 77 + 1/3 has a solution near 1.5.
++    eqn = Eq(rf(18, x), 77 + Rational(1, 3))
++
++    # Build a numeric function using the mpmath backend, which internally
++    # relies on MpmathPrinter. The Rational on the right-hand side should
++    # be printed in a way that preserves mpmath precision.
++    f = lambdify(x, eqn.lhs - eqn.rhs, 'mpmath')
++
++    mpmath.mp.dps = 80
++    root = mpmath.findroot(f, 1.5)
++    val = f(root)
++
++    # The residual at the root should be extremely small if the Rational
++    # part is represented using mpf with the full precision.
++    assert abs(val) < mpmath.mpf('1e-70')
++
++
++def test_lambdify_mpmath_rational_various_signs_and_sizes():
++    if not _mpmath_available():
++        return
++
++    import mpmath
++    from sympy import Float
++
++    r1 = Rational(1, 3)
++    r2 = Rational(-5, 7)
++    r3 = Rational(123456789, 10**9)
++
++    f = lambdify(x, r1 + r2*x + r3*x**2, 'mpmath')
++
++    mpmath.mp.dps = 80
++    # Compare the mpmath-evaluated function against a high-precision
++    # SymPy evaluation at several points. This tests that all Rationals
++    # in the expression are handled with full precision by the mpmath
++    # backend.
++    for val in ['-2.5', '-0.1', '0', '0.3', '1.75', '10']:
++        v_mpf = mpmath.mpf(val)
++        res = f(v_mpf)
++
++        v_sym = Float(val, 80)
++        expected = (r1 + r2*v_sym + r3*v_sym**2).evalf(80)
++        expected_mpf = mpmath.mpf(str(expected))
++
++        assert abs(res - expected_mpf) < mpmath.mpf('1e-70')
+diff --git a/sympy/solvers/tests/test_numeric_rational_mpmath_extra.py b/sympy/solvers/tests/test_numeric_rational_mpmath_extra.py
+new file mode 100644
+index 000000000..c1493f329
+--- /dev/null
++++ b/sympy/solvers/tests/test_numeric_rational_mpmath_extra.py
+@@ -0,0 +1,137 @@
++from __future__ import (absolute_import, division, print_function)
++
++from sympy import (Eq, Matrix, Symbol, symbols, sqrt, I, Rational)
++from sympy.solvers import nsolve
++from sympy.utilities.lambdify import lambdify
++
++
++def _mpmath_available():
++    try:
++        import mpmath  # noqa: F401
++        return True
++    except ImportError:
++        return False
++
++
++def test_nsolve_simple_rational_root_high_precision():
++    if not _mpmath_available():
++        return
++
++    import mpmath
++    x = symbols('x')
++
++    # Basic equation with a rational constant.
++    r = Rational(1, 3)
++    sol = nsolve(x - r, 0, prec=100)
++
++    # nsolve returns a Float; check it matches the rational to high precision.
++    expected = r.evalf(100)
++    assert abs(sol - expected) < 10**-95
++
++    # Also check the mpmath-side numerical equality via a lambdified function.
++    f = lambdify(x, x - r, 'mpmath')
++    mpmath.mp.dps = 110
++    residual = f(sol)
++    assert abs(residual) < mpmath.mpf('1e-95')
++
++
++def test_nsolve_rational_in_more_complicated_expression():
++    if not _mpmath_available():
++        return
++
++    import mpmath
++    x = Symbol('x')
++
++    # Equation with several rational coefficients; the exact solution is sqrt(2).
++    r1 = Rational(1, 2)
++    r2 = Rational(3, 4)
++    r3 = Rational(-5, 6)
++    expr = r1*x**2 + r2*x + r3 - (r1*2 + r2*sqrt(2) + r3)  # zero at x = sqrt(2)
++
++    sol = nsolve(expr, 1, prec=100)
++    expected = sqrt(2).evalf(100)
++
++    assert abs(sol - expected) < 10**-95
++
++    # Verify that the underlying lambdified mpmath function sees a tiny residual.
++    f = lambdify(x, expr, 'mpmath')
++    mpmath.mp.dps = 110
++    residual = f(sol)
++    assert abs(residual) < mpmath.mpf('1e-95')
++
++
++def test_nsolve_rational_with_negative_and_large_denominators():
++    if not _mpmath_available():
++        return
++
++    import mpmath
++    x = Symbol('x')
++
++    r1 = Rational(-7, 13)
++    r2 = Rational(123456789, 10**9)
++
++    # Linear equation in x with mixed-size rationals; exact root is known.
++    # r2*x + r1 = 0  ->  x = -r1/r2
++    expr = r2*x + r1
++    sol = nsolve(expr, 0, prec=80)
++    expected = (-r1/r2).evalf(80)
++
++    assert abs(sol - expected) < 10**-75
++
++    f = lambdify(x, expr, 'mpmath')
++    mpmath.mp.dps = 90
++    residual = f(sol)
++    assert abs(residual) < mpmath.mpf('1e-75')
++
++
++def test_nsolve_system_with_rationals():
++    if not _mpmath_available():
++        return
++
++    import mpmath
++    x, y = symbols('x y')
++
++    # System involving rationals whose solution can be expressed in radicals.
++    # x + y = 1/3
++    # x - y = 1/5
++    r1 = Rational(1, 3)
++    r2 = Rational(1, 5)
++
++    eqs = [x + y - r1, x - y - r2]
++    sol = nsolve(eqs, (x, y), (0, 0), prec=80)
++
++    expected_x = ((r1 + r2)/2).evalf(80)
++    expected_y = ((r1 - r2)/2).evalf(80)
++
++    assert abs(sol[0] - expected_x) < 10**-75
++    assert abs(sol[1] - expected_y) < 10**-75
++
++    # Also check via a lambdified vector-valued function using mpmath.
++    f = lambdify((x, y), eqs, 'mpmath')
++    mpmath.mp.dps = 90
++    residual_x, residual_y = f(sol[0], sol[1])
++    assert abs(residual_x) < mpmath.mpf('1e-75')
++    assert abs(residual_y) < mpmath.mpf('1e-75')
++
++
++def test_nsolve_rational_in_complex_equation():
++    if not _mpmath_available():
++        return
++
++    import mpmath
++    z = Symbol('z')
++
++    # Complex equation with a rational constant: z^2 = -1/4
++    r = Rational(1, 4)
++    expr = z**2 + r
++
++    # Use an initial guess near i/2.
++    sol = nsolve(expr, 0.5*I, prec=80)
++
++    expected = (I/2).evalf(80)
++    assert abs(sol - expected) < 10**-75
++
++    f = lambdify(z, expr, 'mpmath')
++    mpmath.mp.dps = 90
++    residual = f(sol)
++    assert abs(residual) < mpmath.mpf('1e-75')

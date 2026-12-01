@@ -1,0 +1,129 @@
+diff --git a/testing/logging/test_caplog_clear_extended.py b/testing/logging/test_caplog_clear_extended.py
+new file mode 100644
+index 000000000..246b8ff60
+--- /dev/null
++++ b/testing/logging/test_caplog_clear_extended.py
+@@ -0,0 +1,123 @@
++import logging
++import pytest
++from _pytest.logging import caplog_records_key
++
++logger = logging.getLogger(__name__)
++
++@pytest.fixture
++def logging_during_setup_and_teardown_ext(caplog):
++    caplog.set_level("INFO")
++    logger.info("a_setup_log_ext")
++    yield
++    logger.info("a_teardown_log_ext")
++    assert [x.message for x in caplog.get_records("teardown")] == ["a_teardown_log_ext"]
++
++def test_clear_for_call_stage_extended(caplog, logging_during_setup_and_teardown_ext):
++    # Initially, no call records
++    assert caplog.get_records("call") == []
++    # Identity between current stage records and caplog.records should hold at call stage
++    assert caplog.get_records("call") is caplog.records
++
++    logger.info("a_call_log1")
++    assert [x.message for x in caplog.get_records("call")] == ["a_call_log1"]
++    assert [x.message for x in caplog.get_records("setup")] == ["a_setup_log_ext"]
++
++    # Hold a reference to the call records list
++    ref_call = caplog.get_records("call")
++    assert ref_call is caplog.records
++
++    # Clear should empty in-place and preserve identity, not affect setup records
++    caplog.clear()
++    assert ref_call == []
++    assert caplog.get_records("call") == []
++    assert [x.message for x in caplog.get_records("setup")] == ["a_setup_log_ext"]
++
++    # After clear, new logs should appear in the same list reference
++    logger.info("a_call_log_after_clear")
++    assert [x.message for x in caplog.get_records("call")] == ["a_call_log_after_clear"]
++    assert [x.message for x in ref_call] == ["a_call_log_after_clear"]
++
++    # Stash should have both setup and call keys
++    assert set(caplog._item.stash[caplog_records_key]) == {"setup", "call"}
++
++def test_identity_stability_after_clear(caplog):
++    caplog.set_level(logging.INFO)
++    assert caplog.records == []
++
++    # The call stage list and caplog.records should be the same object
++    ref_call = caplog.get_records("call")
++    assert ref_call is caplog.records
++    id_before = id(caplog.records)
++
++    logger.warning("w1")
++    assert [x.message for x in ref_call] == ["w1"]
++
++    caplog.clear()
++    assert ref_call == []
++    id_after = id(caplog.records)
++    assert id_after == id_before, "records list identity should be preserved after clear"
++
++    logger.error("w2")
++    assert [x.message for x in ref_call] == ["w2"]
++
++def test_multiple_clear_calls_and_logging(caplog):
++    caplog.set_level(logging.INFO)
++    logger.info("m1")
++    assert [x.message for x in caplog.get_records("call")] == ["m1"]
++
++    caplog.clear()
++    assert caplog.get_records("call") == []
++
++    # Clearing again should be a no-op and preserve identity
++    id_before = id(caplog.records)
++    caplog.clear()
++    assert id(caplog.records) == id_before
++    assert caplog.get_records("call") == []
++
++    logger.info("m2")
++    assert [x.message for x in caplog.get_records("call")] == ["m2"]
++
++@pytest.fixture
++def setup_clear_ref(caplog):
++    caplog.set_level("INFO")
++    logger.info("setup_before_clear")
++    ref_setup = caplog.get_records("setup")
++    # At this moment, setup list contains one message
++    assert [x.message for x in ref_setup] == ["setup_before_clear"]
++
++    # Clear during setup should clear the same list object in-place
++    caplog.clear()
++    assert ref_setup == []
++
++    logger.info("setup_after_clear")
++    yield ref_setup
++
++    # Validate teardown stage unaffected by earlier clears
++    logger.info("teardown_after_setup_clear")
++    assert [x.message for x in caplog.get_records("teardown")] == ["teardown_after_setup_clear"]
++
++def test_clear_during_setup_affects_setup_reference(setup_clear_ref, caplog):
++    ref_setup = setup_clear_ref
++    # The setup reference should reflect logs after the clear in setup
++    assert [x.message for x in ref_setup] == ["setup_after_clear"]
++
++    # Logging and clearing in call stage should not affect setup records
++    logger.info("call_log")
++    assert [x.message for x in caplog.get_records("call")] == ["call_log"]
++    caplog.clear()
++    assert caplog.get_records("call") == []
++    assert [x.message for x in ref_setup] == ["setup_after_clear"]
++
++def test_text_and_messages_reset_on_clear(caplog):
++    caplog.set_level(logging.INFO)
++    logger.info("hello %s", "world")
++    assert "hello world" in caplog.text
++    assert caplog.messages == ["hello world"]
++
++    caplog.clear()
++    assert caplog.text == ""
++    assert caplog.messages == []
++
++    logger.info("again")
++    assert "again" in caplog.text
++    assert caplog.messages == ["again"]

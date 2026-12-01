@@ -1,0 +1,182 @@
+diff --git a/tests/expressions_window/models.py b/tests/expressions_window/models.py
+index ce6f6621e9..9641625f32 100644
+--- a/tests/expressions_window/models.py
++++ b/tests/expressions_window/models.py
+@@ -12,3 +12,5 @@ class Employee(models.Model):
+     hire_date = models.DateField(blank=False, null=False)
+     age = models.IntegerField(blank=False, null=False)
+     classification = models.ForeignKey('Classification', on_delete=models.CASCADE, null=True)
++    bonus = models.DecimalField(decimal_places=2, max_digits=15, null=True)
++    bonus = models.DecimalField(decimal_places=2, max_digits=15, null=True)
+diff --git a/tests/expressions_window/test_window_decimal.py b/tests/expressions_window/test_window_decimal.py
+new file mode 100644
+index 0000000000..3daa1607af
+--- /dev/null
++++ b/tests/expressions_window/test_window_decimal.py
+@@ -0,0 +1,166 @@
++import datetime
++from decimal import Decimal
++
++from django.db.models import F, Window
++from django.db.models.functions import Lag, Lead
++from django.test import TestCase, skipUnlessDBFeature
++
++from .models import Employee
++
++
++@skipUnlessDBFeature('supports_over_clause')
++class WindowFunctionDecimalTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Create dataset (same as expressions_window/tests.py) and set bonus as Decimal.
++        data = [
++            ('Jones', 45000, 'Accounting', datetime.datetime(2005, 11, 1), 20),
++            ('Williams', 37000, 'Accounting', datetime.datetime(2009, 6, 1), 20),
++            ('Jenson', 45000, 'Accounting', datetime.datetime(2008, 4, 1), 20),
++            ('Adams', 50000, 'Accounting', datetime.datetime(2013, 7, 1), 50),
++            ('Smith', 55000, 'Sales', datetime.datetime(2007, 6, 1), 30),
++            ('Brown', 53000, 'Sales', datetime.datetime(2009, 9, 1), 30),
++            ('Johnson', 40000, 'Marketing', datetime.datetime(2012, 3, 1), 30),
++            ('Smith', 38000, 'Marketing', datetime.datetime(2009, 10, 1), 20),
++            ('Wilkinson', 60000, 'IT', datetime.datetime(2011, 3, 1), 40),
++            ('Moore', 34000, 'IT', datetime.datetime(2013, 8, 1), 40),
++            ('Miller', 100000, 'Management', datetime.datetime(2005, 6, 1), 40),
++            ('Johnson', 80000, 'Management', datetime.datetime(2005, 7, 1), 50),
++        ]
++        Employee.objects.bulk_create([
++            Employee(
++                name=e[0],
++                salary=e[1],
++                department=e[2],
++                hire_date=e[3],
++                age=e[4],
++                bonus=Decimal(e[1]) / Decimal('400'),
++            )
++            for e in data
++        ])
++
++    def _transform_row(self, row):
++        # Normalize Decimal/None to floats for stable comparisons.
++        to_float = (lambda v: None if v is None else float(v))
++        return (row.name, float(row.bonus), row.department, to_float(getattr(row, 'x', None)))
++
++    def test_lag_decimalfield(self):
++        """
++        LAG on a DecimalField should work on SQLite with correct casting and results.
++        """
++        qs = Employee.objects.annotate(x=Window(
++            expression=Lag(expression='bonus', offset=1),
++            partition_by=F('department'),
++            order_by=[F('bonus').asc(), F('name').asc()],
++        )).order_by('department', F('bonus').asc(), F('name').asc())
++        self.assertQuerysetEqual(qs, [
++            ('Williams', 37000/400, 'Accounting', None),
++            ('Jenson',   45000/400, 'Accounting', 37000/400),
++            ('Jones',    45000/400, 'Accounting', 45000/400),
++            ('Adams',    50000/400, 'Accounting', 45000/400),
++            ('Moore',    34000/400, 'IT',         None),
++            ('Wilkinson',60000/400, 'IT',         34000/400),
++            ('Johnson',  80000/400, 'Management', None),
++            ('Miller',  100000/400, 'Management', 80000/400),
++            ('Smith',    38000/400, 'Marketing',  None),
++            ('Johnson',  40000/400, 'Marketing',  38000/400),
++            ('Brown',    53000/400, 'Sales',      None),
++            ('Smith',    55000/400, 'Sales',      53000/400),
++        ], transform=self._transform_row)
++
++    def test_lag_decimalfield_with_default(self):
++        """
++        LAG on a DecimalField with a default should return the default for the first row in each partition.
++        """
++        qs = Employee.objects.annotate(x=Window(
++            expression=Lag(expression='bonus', offset=1, default=Decimal('0')),
++            partition_by=F('department'),
++            order_by=[F('bonus').asc(), F('name').asc()],
++        )).order_by('department', F('bonus').asc(), F('name').asc())
++        self.assertQuerysetEqual(qs, [
++            ('Williams', 37000/400, 'Accounting', 0),
++            ('Jenson',   45000/400, 'Accounting', 37000/400),
++            ('Jones',    45000/400, 'Accounting', 45000/400),
++            ('Adams',    50000/400, 'Accounting', 45000/400),
++            ('Moore',    34000/400, 'IT',         0),
++            ('Wilkinson',60000/400, 'IT',         34000/400),
++            ('Johnson',  80000/400, 'Management', 0),
++            ('Miller',  100000/400, 'Management', 80000/400),
++            ('Smith',    38000/400, 'Marketing',  0),
++            ('Johnson',  40000/400, 'Marketing',  38000/400),
++            ('Brown',    53000/400, 'Sales',      0),
++            ('Smith',    55000/400, 'Sales',      53000/400),
++        ], transform=self._transform_row)
++
++    def test_lead_decimalfield(self):
++        """
++        LEAD on a DecimalField should also work correctly on SQLite.
++        """
++        qs = Employee.objects.annotate(x=Window(
++            expression=Lead(expression='bonus', offset=1),
++            partition_by=F('department'),
++            order_by=[F('bonus').asc(), F('name').asc()],
++        )).order_by('department', F('bonus').asc(), F('name').asc())
++        self.assertQuerysetEqual(qs, [
++            ('Williams', 37000/400, 'Accounting', 45000/400),
++            ('Jenson',   45000/400, 'Accounting', 45000/400),
++            ('Jones',    45000/400, 'Accounting', 50000/400),
++            ('Adams',    50000/400, 'Accounting', None),
++            ('Moore',    34000/400, 'IT',         60000/400),
++            ('Wilkinson',60000/400, 'IT',         None),
++            ('Johnson',  80000/400, 'Management', 100000/400),
++            ('Miller',  100000/400, 'Management', None),
++            ('Smith',    38000/400, 'Marketing',  40000/400),
++            ('Johnson',  40000/400, 'Marketing',  None),
++            ('Brown',    53000/400, 'Sales',      55000/400),
++            ('Smith',    55000/400, 'Sales',      None),
++        ], transform=self._transform_row)
++
++    def test_lag_decimalfield_large_offset_no_default(self):
++        """
++        LAG with a large offset over DecimalField should not crash and should yield None when no prior row.
++        """
++        qs = Employee.objects.annotate(x=Window(
++            expression=Lag(expression='bonus', offset=7),
++            partition_by=F('department'),
++            order_by=[F('bonus').asc(), F('name').asc()],
++        )).order_by('department', F('bonus').asc(), F('name').asc())
++        vals = list(qs.values_list('x', flat=True))
++        self.assertEqual(vals, [None] * 12)
++
++    def test_lag_decimalfield_large_offset_with_default(self):
++        """
++        LAG with a large offset and a default over DecimalField should return the default.
++        """
++        qs = Employee.objects.annotate(x=Window(
++            expression=Lag(expression='bonus', offset=7, default=Decimal('0.00')),
++            partition_by=F('department'),
++            order_by=[F('bonus').asc(), F('name').asc()],
++        )).order_by('department', F('bonus').asc(), F('name').asc())
++        vals = list(qs.values_list('x', flat=True))
++        self.assertEqual([float(v) for v in vals], [0.0] * 12)
++
++    def test_lag_non_decimalfield_sqlite_path(self):
++        """
++        LAG on a non-DecimalField (IntegerField) should take the non-casting path
++        in Window.as_sqlite and produce correct results.
++        """
++        qs = Employee.objects.annotate(x=Window(
++            expression=Lag(expression='salary', offset=1),
++            partition_by=F('department'),
++            order_by=[F('salary').asc(), F('name').asc()],
++        )).order_by('department', F('salary').asc(), F('name').asc())
++        self.assertQuerysetEqual(qs, [
++            ('Williams', 37000, 'Accounting', None),
++            ('Jenson',   45000, 'Accounting', 37000),
++            ('Jones',    45000, 'Accounting', 45000),
++            ('Adams',    50000, 'Accounting', 45000),
++            ('Moore',    34000, 'IT',         None),
++            ('Wilkinson',60000, 'IT',         34000),
++            ('Johnson',  80000, 'Management', None),
++            ('Miller',  100000, 'Management', 80000),
++            ('Smith',    38000, 'Marketing',  None),
++            ('Johnson',  40000, 'Marketing',  38000),
++            ('Brown',    53000, 'Sales',      None),
++            ('Smith',    55000, 'Sales',      53000),
++        ], transform=lambda row: (row.name, row.salary, row.department, getattr(row, 'x', None)))

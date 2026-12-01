@@ -1,0 +1,176 @@
+diff --git a/tests/indexes/test_whitespace_create_index.py b/tests/indexes/test_whitespace_create_index.py
+new file mode 100644
+index 0000000000..716380f8e6
+--- /dev/null
++++ b/tests/indexes/test_whitespace_create_index.py
+@@ -0,0 +1,170 @@
++from django.db import connection
++from django.db.models import Index
++from django.test import TestCase, TransactionTestCase
++from django.db.backends.ddl_references import IndexColumns
++from django.db.backends.ddl_references import IndexColumns
++from unittest import skipUnless
++
++from .models import Article, IndexedArticle2
++
++
++class IndexWhitespaceTests(TestCase):
++    """
++    Tests to ensure proper whitespace formatting in CREATE INDEX statements.
++    """
++
++    def test_columns_list_sql(self):
++        index = Index(fields=['headline'], name='whitespace_idx')
++        editor = connection.schema_editor()
++        self.assertIn(
++            '(%s)' % editor.quote_name('headline'),
++            str(index.create_sql(Article, editor)),
++        )
++
++    def test_descending_columns_list_sql(self):
++        index = Index(fields=['-headline'], name='whitespace_idx')
++        editor = connection.schema_editor()
++        self.assertIn(
++            '(%s DESC)' % editor.quote_name('headline'),
++            str(index.create_sql(Article, editor)),
++        )
++
++    def test_mixed_columns_list_sql(self):
++        # Mixed ascending and descending columns should have proper spaces.
++        index = Index(fields=['headline', '-pub_date'], name='whitespace_idx')
++        editor = connection.schema_editor()
++        expected = '(%s, %s DESC)' % (editor.quote_name('headline'), editor.quote_name('pub_date'))
++        self.assertIn(expected, str(index.create_sql(Article, editor)))
++
++    def test_multiple_descending_columns_list_sql(self):
++        # Multiple descending columns should format correctly.
++        index = Index(fields=['-headline', '-pub_date'], name='whitespace_idx')
++        editor = connection.schema_editor()
++        expected = '(%s DESC, %s DESC)' % (editor.quote_name('headline'), editor.quote_name('pub_date'))
++        self.assertIn(expected, str(index.create_sql(Article, editor)))
++
++    def test_multiple_ascending_columns_list_sql(self):
++        # Multiple ascending columns should not include extra whitespace.
++        index = Index(fields=['headline', 'pub_date'], name='whitespace_idx')
++        editor = connection.schema_editor()
++        expected = '(%s, %s)' % (editor.quote_name('headline'), editor.quote_name('pub_date'))
++        self.assertIn(expected, str(index.create_sql(Article, editor)))
++
++
++@skipUnless(connection.vendor == 'postgresql', 'PostgreSQL tests')
++class IndexOpClassWhitespacePostgreSQLTests(TransactionTestCase):
++    """
++    PostgreSQL-specific tests for opclasses formatting with/without ordering.
++    """
++    available_apps = ['indexes']
++
++    def test_ops_class_columns_lists_sql(self):
++        index = Index(
++            fields=['headline'],
++            name='whitespace_idx',
++            opclasses=['text_pattern_ops'],
++        )
++        with connection.schema_editor() as editor:
++            self.assertIn(
++                '(%s text_pattern_ops)' % editor.quote_name('headline'),
++                str(index.create_sql(Article, editor)),
++            )
++
++    def test_ops_class_descending_columns_list_sql(self):
++        index = Index(
++            fields=['-headline'],
++            name='whitespace_idx',
++            opclasses=['text_pattern_ops'],
++        )
++        with connection.schema_editor() as editor:
++            self.assertIn(
++                '(%s text_pattern_ops DESC)' % editor.quote_name('headline'),
++                str(index.create_sql(Article, editor)),
++            )
++
++    def test_ops_class_mixed_columns_list_sql(self):
++        # Mixed ordering with opclasses on multiple columns.
++        index = Index(
++            fields=['headline', '-body'],
++            name='whitespace_idx',
++            opclasses=['varchar_pattern_ops', 'text_pattern_ops'],
++        )
++        with connection.schema_editor() as editor:
++            expected = '(%s varchar_pattern_ops, %s text_pattern_ops DESC)' % (
++                editor.quote_name('headline'),
++                editor.quote_name('body'),
++            )
++            self.assertIn(expected, str(index.create_sql(IndexedArticle2, editor)))
++
++    def test_ops_class_multiple_ascending_columns_list_sql(self):
++        # Multiple ascending columns with opclasses should not include extra whitespace.
++        index = Index(
++            fields=['headline', 'body'],
++            name='whitespace_idx',
++            opclasses=['varchar_pattern_ops', 'text_pattern_ops'],
++        )
++        with connection.schema_editor() as editor:
++            expected = '(%s varchar_pattern_ops, %s text_pattern_ops)' % (
++                editor.quote_name('headline'),
++                editor.quote_name('body'),
++            )
++            self.assertIn(expected, str(index.create_sql(IndexedArticle2, editor)))
++
++class IndexColumnsUnitTests(TestCase):
++    """
++    Direct unit tests for ddl_references.IndexColumns string rendering with
++    opclasses and column suffixes to verify correct whitespace handling.
++    """
++
++    def _quote(self, name):
++        # Use the backend's quote function for consistency in expectations.
++        return connection.ops.quote_name(name)
++
++    def test_opclass_with_empty_suffix_no_trailing_space(self):
++        ic = IndexColumns(
++            table='t',
++            columns=['headline'],
++            quote_name=self._quote,
++            col_suffixes=[''],  # empty suffix should not introduce trailing space
++            opclasses=['text_pattern_ops'],
++        )
++        self.assertEqual(str(ic), '%s text_pattern_ops' % self._quote('headline'))
++
++    def test_opclass_with_desc_suffix_has_space(self):
++        ic = IndexColumns(
++            table='t',
++            columns=['headline'],
++            quote_name=self._quote,
++            col_suffixes=['DESC'],  # non-empty suffix must be appended with a space
++            opclasses=['text_pattern_ops'],
++        )
++        self.assertEqual(str(ic), '%s text_pattern_ops DESC' % self._quote('headline'))
++
++    def test_opclass_multiple_columns_mixed_suffixes(self):
++        ic = IndexColumns(
++            table='t',
++            columns=['headline', 'body'],
++            quote_name=self._quote,
++            col_suffixes=['', 'DESC'],
++            opclasses=['varchar_pattern_ops', 'text_pattern_ops'],
++        )
++        expected = '%s varchar_pattern_ops, %s text_pattern_ops DESC' % (
++            self._quote('headline'),
++            self._quote('body'),
++        )
++        self.assertEqual(str(ic), expected)
++
++    def test_opclass_col_suffixes_shorter_triggers_indexerror_handling(self):
++        # col_suffixes shorter than columns -> second column has no suffix.
++        ic = IndexColumns(
++            table='t',
++            columns=['headline', 'body'],
++            quote_name=self._quote,
++            col_suffixes=['DESC'],
++            opclasses=['varchar_pattern_ops', 'text_pattern_ops'],
++        )
++        expected = '%s varchar_pattern_ops DESC, %s text_pattern_ops' % (
++            self._quote('headline'),
++            self._quote('body'),
++        )
++        self.assertEqual(str(ic), expected)

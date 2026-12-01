@@ -1,0 +1,200 @@
+diff --git a/lib/matplotlib/tests/test_hist_autoscale_issue24097.py b/lib/matplotlib/tests/test_hist_autoscale_issue24097.py
+new file mode 100644
+index 0000000000..c0ef0030a6
+--- /dev/null
++++ b/lib/matplotlib/tests/test_hist_autoscale_issue24097.py
+@@ -0,0 +1,194 @@
++
++import numpy as np
++import matplotlib.pyplot as plt
++import matplotlib.path as mpath
++import matplotlib.patches as mpatches
++import matplotlib as mpl
++
++
++def test_hist_step_density_autoscale_includes_max():
++    # Ensure autoscaling with histtype='step' and density=True includes the tallest bin.
++    rng = np.random.default_rng(42)
++    data = rng.normal(loc=0.0, scale=1.0, size=20000)
++
++    for _simp in (True, False):
++        with mpl.rc_context({'path.simplify': _simp}):
++            fig, ax = plt.subplots()
++            n, bins, patches = ax.hist(data, bins=100, density=True, histtype='step')
++            ax.autoscale()
++            y0, y1 = ax.get_ylim()
++
++            # y-limits should include baseline and the maximum bin height
++            assert y0 <= 0.0
++            assert y1 >= float(np.max(n))
++
++
++def test_hist_step_density_autoscale_scaled_data():
++    # Rescaling data should change heights inversely, but autoscale must still include max height.
++    rng = np.random.default_rng(123)
++    base = rng.normal(loc=0.0, scale=1.0, size=30000)
++    scale = 1.7
++    scaled = base * scale
++
++    for _simp in (True, False):
++        with mpl.rc_context({'path.simplify': _simp}):
++            # Unscaled
++            fig1, ax1 = plt.subplots()
++            n1, b1, _ = ax1.hist(base, bins=120, density=True, histtype='step')
++            ax1.autoscale()
++            y0_1, y1_1 = ax1.get_ylim()
++            assert y0_1 <= 0.0
++            assert y1_1 >= float(np.max(n1))
++
++            # Scaled
++            fig2, ax2 = plt.subplots()
++            n2, b2, _ = ax2.hist(scaled, bins=120, density=True, histtype='step')
++            ax2.autoscale()
++            y0_2, y1_2 = ax2.get_ylim()
++            assert y0_2 <= 0.0
++            assert y1_2 >= float(np.max(n2))
++
++            # Sanity: scaling x by 'scale' should scale the density heights by ~1/scale.
++            # Allow some tolerance due to binning discretization.
++            ratio = (np.max(n1) / np.max(n2))
++            assert np.isfinite(ratio) and ratio > 0
++            assert np.isclose(ratio, scale, rtol=0.2, atol=0.0)
++
++
++def test_hist_step_density_cumulative_autoscale():
++    # Cumulative density should approach 1; autoscale should include it on y-axis.
++    rng = np.random.default_rng(7)
++    data = rng.normal(size=40000)
++
++    for _simp in (True, False):
++        with mpl.rc_context({'path.simplify': _simp}):
++            fig, ax = plt.subplots()
++            n, bins, patches = ax.hist(
++                data, bins=80, density=True, cumulative=True, histtype='step')
++            ax.autoscale()
++            y0, y1 = ax.get_ylim()
++
++            # The maximum of cumulative density should be close to 1.
++            nmax = float(np.max(n))
++            assert nmax <= 1.0 + 1e-12
++            assert nmax >= 1.0 - 1e-2  # allow small numerical tolerance
++            assert y0 <= 0.0
++            # Account for tiny floating point overshoots.
++            assert y1 + 1e-12 >= nmax
++
++
++def test_small_autoscale_path_regression():
++    # Regression test: check autoscale for paths with small values.
++    verts = np.array([
++        [-5.45, 0.00], [-5.45, 0.00], [-5.29, 0.00], [-5.29, 0.00],
++        [-5.13, 0.00], [-5.13, 0.00], [-4.97, 0.00], [-4.97, 0.00],
++        [-4.81, 0.00], [-4.81, 0.00], [-4.65, 0.00], [-4.65, 0.00],
++        [-4.49, 0.00], [-4.49, 0.00], [-4.33, 0.00], [-4.33, 0.00],
++        [-4.17, 0.00], [-4.17, 0.00], [-4.01, 0.00], [-4.01, 0.00],
++        [-3.85, 0.00], [-3.85, 0.00], [-3.69, 0.00], [-3.69, 0.00],
++        [-3.53, 0.00], [-3.53, 0.00], [-3.37, 0.00], [-3.37, 0.00],
++        [-3.21, 0.00], [-3.21, 0.01], [-3.05, 0.01], [-3.05, 0.01],
++        [-2.89, 0.01], [-2.89, 0.01], [-2.73, 0.01], [-2.73, 0.02],
++        [-2.57, 0.02], [-2.57, 0.04], [-2.41, 0.04], [-2.41, 0.04],
++        [-2.25, 0.04], [-2.25, 0.06], [-2.09, 0.06], [-2.09, 0.08],
++        [-1.93, 0.08], [-1.93, 0.10], [-1.77, 0.10], [-1.77, 0.12],
++        [-1.61, 0.12], [-1.61, 0.14], [-1.45, 0.14], [-1.45, 0.17],
++        [-1.30, 0.17], [-1.30, 0.19], [-1.14, 0.19], [-1.14, 0.22],
++        [-0.98, 0.22], [-0.98, 0.25], [-0.82, 0.25], [-0.82, 0.27],
++        [-0.66, 0.27], [-0.66, 0.29], [-0.50, 0.29], [-0.50, 0.30],
++        [-0.34, 0.30], [-0.34, 0.32], [-0.18, 0.32], [-0.18, 0.33],
++        [-0.02, 0.33], [-0.02, 0.32], [0.13, 0.32], [0.13, 0.33], [0.29, 0.33],
++        [0.29, 0.31], [0.45, 0.31], [0.45, 0.30], [0.61, 0.30], [0.61, 0.28],
++        [0.77, 0.28], [0.77, 0.25], [0.93, 0.25], [0.93, 0.22], [1.09, 0.22],
++        [1.09, 0.19], [1.25, 0.19], [1.25, 0.17], [1.41, 0.17], [1.41, 0.15],
++        [1.57, 0.15], [1.57, 0.12], [1.73, 0.12], [1.73, 0.10], [1.89, 0.10],
++        [1.89, 0.08], [2.05, 0.08], [2.05, 0.07], [2.21, 0.07], [2.21, 0.05],
++        [2.37, 0.05], [2.37, 0.04], [2.53, 0.04], [2.53, 0.02], [2.69, 0.02],
++        [2.69, 0.02], [2.85, 0.02], [2.85, 0.01], [3.01, 0.01], [3.01, 0.01],
++        [3.17, 0.01], [3.17, 0.00], [3.33, 0.00], [3.33, 0.00], [3.49, 0.00],
++        [3.49, 0.00], [3.65, 0.00], [3.65, 0.00], [3.81, 0.00], [3.81, 0.00],
++        [3.97, 0.00], [3.97, 0.00], [4.13, 0.00], [4.13, 0.00], [4.29, 0.00],
++        [4.29, 0.00], [4.45, 0.00], [4.45, 0.00], [4.61, 0.00], [4.61, 0.00],
++        [4.77, 0.00], [4.77, 0.00], [4.93, 0.00], [4.93, 0.00],
++    ])
++
++    minx = np.min(verts[:, 0])
++    miny = np.min(verts[:, 1])
++    maxx = np.max(verts[:, 0])
++    maxy = np.max(verts[:, 1])
++
++    p = mpath.Path(verts)
++
++    fig, ax = plt.subplots()
++    ax.add_patch(mpatches.PathPatch(p))
++    ax.autoscale()
++
++    x0, x1 = ax.get_xlim()
++    y0, y1 = ax.get_ylim()
++    assert x0 <= minx
++    assert x1 >= maxx
++    assert y0 <= miny
++    assert y1 >= maxy
++def test_pathpatch_bezier_autoscale_tight_xlimits():
++    # Ensure autoscaling for a PathPatch with cubic Bezier curve is tight (no extra horizontal padding).
++    import matplotlib.path as mpath
++    import matplotlib.patches as mpatches
++
++    # Define a simple symmetric cubic Bezier from (0,0) to (1,0) that bows upward.
++    # Path codes for a cubic Bezier: MOVETO, CURVE4, CURVE4, CURVE4
++    verts = np.array([
++        [0.0, 0.0],     # start
++        [0.25, 0.5],    # control point 1
++        [0.75, 0.5],    # control point 2
++        [1.0, 0.0],     # end
++    ])
++    codes = [mpath.Path.MOVETO, mpath.Path.CURVE4, mpath.Path.CURVE4, mpath.Path.CURVE4]
++    p = mpath.Path(verts, codes)
++
++    for _simp in (True, False):
++        with mpl.rc_context({'path.simplify': _simp,
++                             'axes.autolimit_mode': 'data',
++                             'axes.xmargin': 0.0,
++                             'axes.ymargin': 0.0}):
++            fig, ax = plt.subplots()
++            ax.add_patch(mpatches.PathPatch(p, fill=False))
++            ax.autoscale()
++
++            # Expected tight bounds are exactly the start and end x = 0, 1
++            x0, x1 = ax.get_xlim()
++            minx, maxx = 0.0, 1.0
++
++            # There should be no extra padding beyond tiny numerical noise.
++            # The mutated patch introduces ~1% padding, which this will catch.
++            atol = 1e-6
++            assert x0 >= minx - atol, f"x0 too small: {x0} < {minx} - {atol}"
++            assert x1 <= maxx + atol, f"x1 too large: {x1} > {maxx} + {atol}"
++def test_pathpatch_quadratic_bezier_tight_ylimits():
++    # Ensure autoscaling for a PathPatch with a quadratic Bezier curve is tight on y (no padding).
++    # Quadratic Bezier from (0,0) to (1,0) with control point (0.5, 2.0) has known max y = 1.0 at t=0.5.
++    verts = np.array([
++        [0.0, 0.0],     # start
++        [0.5, 2.0],     # control point
++        [1.0, 0.0],     # end
++    ])
++    codes = [mpath.Path.MOVETO, mpath.Path.CURVE3, mpath.Path.CURVE3]
++    p = mpath.Path(verts, codes)
++
++    for _simp in (True, False):
++        with mpl.rc_context({'path.simplify': _simp,
++                             'axes.autolimit_mode': 'data',
++                             'axes.xmargin': 0.0,
++                             'axes.ymargin': 0.0}):
++            fig, ax = plt.subplots()
++            ax.add_patch(mpatches.PathPatch(p, fill=False))
++            ax.autoscale()
++            y0, y1 = ax.get_ylim()
++
++            # Lower bound should include baseline; allow tiny numerical noise.
++            assert y0 <= 0.0 + 1e-12
++
++            # Upper bound should be tight to the true max (1.0) with tiny tolerance.
++            # The mutated patch inflates by ~1% of the range, which this will catch.
++            atol = 1e-9
++            assert y1 <= 1.0 + atol, f"Upper y-limit inflated: {y1} > 1.0 + {atol}"
++            assert y1 >= 1.0 - atol, f"Upper y-limit too low: {y1} < 1.0 - {atol}"

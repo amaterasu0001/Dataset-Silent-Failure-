@@ -1,0 +1,344 @@
+diff --git a/astropy/utils/tests/test_inherit_docstrings_props.py b/astropy/utils/tests/test_inherit_docstrings_props.py
+new file mode 100644
+index 000000000..890549b1f
+--- /dev/null
++++ b/astropy/utils/tests/test_inherit_docstrings_props.py
+@@ -0,0 +1,338 @@
++# Licensed under a 3-clause BSD style license - see LICENSE.rst
++
++import pytest
++
++from .. import misc
++
++
++def test_inherit_docstrings_call_and_property_basic():
++    """Basic regression test: methods and properties both inherit docstrings."""
++
++    class Base(metaclass=misc.InheritDocstrings):
++        def __call__(self, *args):
++            "FOO"
++            pass
++
++        @property
++        def bar(self):
++            "BAR"
++            return 1
++
++    class Subclass(Base):
++        def __call__(self, *args):
++            # no docstring here on purpose
++            pass
++
++        @property
++        def bar(self):
++            # also intentionally undocumented
++            return 42
++
++    # Some Python implementations may strip docstrings; only check if present
++    if Base.__call__.__doc__ is not None:
++        assert Subclass.__call__.__doc__ == "FOO"
++
++    if Base.bar.__doc__ is not None:
++        assert Subclass.bar.__doc__ == "BAR"
++
++
++def test_inherit_docstrings_property_with_setter_and_deleter():
++    """Docstring should be inherited for full property with fget/fset/fdel."""
++
++    class Base(metaclass=misc.InheritDocstrings):
++        def __init__(self):
++            self._value = 0
++
++        @property
++        def value(self):
++            """Value docstring."""
++            return self._value
++
++        @value.setter
++        def value(self, val):
++            self._value = val
++
++        @value.deleter
++        def value(self):
++            del self._value
++
++    class Sub(Base):
++        @property
++        def value(self):
++            # no docstring
++            return super().value
++
++        @value.setter
++        def value(self, val):
++            # Implementation detail doesn't matter here; we just want an
++            # overriding property with a setter so that it is a data descriptor.
++            self._value = val
++
++        @value.deleter
++        def value(self):
++            del self._value
++
++    if Base.value.__doc__ is not None:
++        # The property descriptor itself should gain a docstring
++        assert Sub.value.__doc__ == Base.value.__doc__
++
++
++def test_inherit_docstrings_property_not_overwritten_if_present():
++    """Existing docstring on overriding property must be preserved."""
++
++    class Base(metaclass=misc.InheritDocstrings):
++        @property
++        def spam(self):
++            """Base spam."""
++            return 1
++
++    class Sub(Base):
++        @property
++        def spam(self):
++            """Sub spam."""
++            return 2
++
++    # Sub already provides a docstring; metaclass must not clobber it.
++    assert Sub.spam.__doc__ == "Sub spam."
++
++
++def test_inherit_docstrings_property_private_ignored():
++    """Non-public members (starting with _) must not get inherited docs."""
++
++    class Base(metaclass=misc.InheritDocstrings):
++        @property
++        def _hidden(self):
++            """Hidden doc."""
++            return 1
++
++    class Sub(Base):
++        @property
++        def _hidden(self):
++            # no docstring; should remain None
++            return 2
++
++    # Implementation considers is_public_member, so this should not inherit
++    assert Sub._hidden.__doc__ is None
++
++
++def test_inherit_docstrings_from_grandparent_property():
++    """Docstrings should be inherited across multiple levels of hierarchy."""
++
++    class GrandParent(metaclass=misc.InheritDocstrings):
++        @property
++        def eggs(self):
++            """Eggs doc."""
++            return "gp"
++
++    class Parent(GrandParent):
++        @property
++        def eggs(self):
++            # no docstring
++            return "p"
++
++    class Child(Parent):
++        @property
++        def eggs(self):
++            # again no docstring, should inherit from GrandParent
++            return "c"
++
++    if GrandParent.eggs.__doc__ is not None:
++        assert Parent.eggs.__doc__ == "Eggs doc."
++        assert Child.eggs.__doc__ == "Eggs doc."
++
++
++def test_inherit_docstrings_mixin_resolution_order_for_property():
++    """InheritDocstrings should follow MRO when searching for docstrings."""
++
++    class DocMixin(metaclass=misc.InheritDocstrings):
++        @property
++        def cheese(self):
++            """Cheese from mixin."""
++            return "mixin"
++
++    class OtherBase:
++        @property
++        def cheese(self):
++            """Cheese from other base."""
++            return "other"
++
++    class Sub(DocMixin, OtherBase):
++        @property
++        def cheese(self):
++            # no docstring, should inherit from first base in MRO (DocMixin)
++            return "sub"
++
++    if DocMixin.cheese.__doc__ is not None:
++        assert Sub.cheese.__doc__ == "Cheese from mixin."
++
++
++def test_inherit_docstrings_property_when_base_lacks_doc():
++    """If no base defines a docstring, subclass property doc stays None."""
++
++    class Base(metaclass=misc.InheritDocstrings):
++        @property
++        def foo(self):
++            # Intentionally no docstring
++            return 1
++
++    class Sub(Base):
++        @property
++        def foo(self):
++            # Intentionally also no docstring
++            return 2
++
++    # Nothing to inherit; docstring should remain None
++    assert Sub.foo.__doc__ is None
++
++
++@pytest.mark.parametrize("name", ["prop", "other"])
++def test_inherit_docstrings_multiple_properties_independent(name):
++    """Multiple properties should have docstring inheritance handled independently."""
++
++    class Base(metaclass=misc.InheritDocstrings):
++        @property
++        def prop(self):
++            """First property."""
++            return 1
++
++        @property
++        def other(self):
++            """Second property."""
++            return 2
++
++    class Sub(Base):
++        @property
++        def prop(self):
++            # no docstring
++            return -1
++
++        @property
++        def other(self):
++            # docstring present here; should not be overridden
++            """Override second property."""
++            return -2
++
++    if name == "prop" and Base.prop.__doc__ is not None:
++        assert Sub.prop.__doc__ == "First property."
++    elif name == "other":
++        assert Sub.other.__doc__ == "Override second property."
++def test_ordered_descriptor_container_basic_and_ordering():
++    """Exercise OrderedDescriptorContainer descriptor collection and ordering.
++
++    This ensures the defaultdict initialization, iteration over items, and the
++    OrderedDict creation in the metaclass are executed.
++    """
++    from collections import OrderedDict
++    from .. import misc
++
++    class MyDescr(misc.OrderedDescriptor):
++        _class_attribute_ = 'mydescs'
++        _name_attribute_ = 'name'
++        name = '<unbound>'
++
++        def __init__(self):
++            super().__init__()
++
++        def __get__(self, obj, objtype=None):
++            return self if obj is None else obj.__dict__.get(self.name, None)
++
++        def __set__(self, obj, value):
++            obj.__dict__[self.name] = value
++
++        def __delete__(self, obj):
++            obj.__dict__.pop(self.name, None)
++
++    class C(metaclass=misc.OrderedDescriptorContainer):
++        a = MyDescr()
++        b = MyDescr()
++
++    # Class attribute must be an OrderedDict mapping names to descriptor instances
++    assert isinstance(C.mydescs, OrderedDict)
++    assert list(C.mydescs.keys()) == ['a', 'b']
++    assert C.mydescs['a'] is C.a and C.mydescs['b'] is C.b
++
++    # Access through instances still works
++    c = C()
++    c.a = 10
++    c.b = 20
++    assert c.a == 10 and c.b == 20
++
++
++def test_ordered_descriptor_container_multiple_types_and_inheritance():
++    """Ensure descriptors of multiple types are grouped and inherited per MRO."""
++    from collections import OrderedDict
++    from .. import misc
++
++    class D1(misc.OrderedDescriptor):
++        _class_attribute_ = 'd1s'
++        _name_attribute_ = 'name'
++        name = '<unbound>'
++        def __init__(self):
++            super().__init__()
++        def __get__(self, obj, objtype=None):
++            return self if obj is None else obj.__dict__.get(self.name, None)
++        def __set__(self, obj, value):
++            obj.__dict__[self.name] = value
++
++    class D2(misc.OrderedDescriptor):
++        _class_attribute_ = 'd2s'
++        _name_attribute_ = 'name'
++        name = '<unbound>'
++        def __init__(self):
++            super().__init__()
++        def __get__(self, obj, objtype=None):
++            return self if obj is None else obj.__dict__.get(self.name, None)
++        def __set__(self, obj, value):
++            obj.__dict__[self.name] = value
++
++    class Base(metaclass=misc.OrderedDescriptorContainer):
++        x = D1()
++        y = D2()
++
++    # By default, base descriptors are not inherited into subclasses
++    class SubNoInherit(Base):
++        z = D1()
++
++    assert isinstance(SubNoInherit.d1s, OrderedDict)
++    assert list(SubNoInherit.d1s.keys()) == ['z']
++    # d2s should not be defined on the subclass when not inheriting;
++    # it may still be accessible via the base class, so avoid strict checks.
++
++    # Enable inheritance of both descriptor types; this should collect from base
++    class SubInherit(Base):
++        _inherit_descriptors_ = (D1, D2)
++        z = D1()
++        w = D2()
++
++    # Verify grouping by descriptor base class and ordering preserved
++    assert list(SubInherit.d1s.keys()) == ['x', 'z']
++    assert list(SubInherit.d2s.keys()) == ['y', 'w']
++def test_inherit_docstrings_custom_data_descriptor_class_doc():
++    """Non-property data descriptor should inherit docstring from base descriptor."""
++    class DescribedDescr:
++        """Descriptor docstring from base."""
++        def __get__(self, obj, objtype=None):
++            return self if obj is None else obj.__dict__.get('dd', None)
++        def __set__(self, obj, value):
++            obj.__dict__['dd'] = value
++        def __delete__(self, obj):
++            obj.__dict__.pop('dd', None)
++
++    class EmptyDescr:
++        # No class docstring on purpose
++        def __get__(self, obj, objtype=None):
++            return self if obj is None else obj.__dict__.get('dd', None)
++        def __set__(self, obj, value):
++            obj.__dict__['dd'] = value
++        def __delete__(self, obj):
++            obj.__dict__.pop('dd', None)
++
++    class Base(metaclass=misc.InheritDocstrings):
++        dd = DescribedDescr()
++
++    class Sub(Base):
++        dd = EmptyDescr()
++
++    # With the correct implementation, data descriptors should inherit docstrings.
++    # The mutant only handles properties, so this assertion will fail there.
++    assert Sub.dd.__doc__ == "Descriptor docstring from base."

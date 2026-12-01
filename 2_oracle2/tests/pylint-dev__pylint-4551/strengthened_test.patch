@@ -1,0 +1,515 @@
+diff --git a/classes.dot/test_dummy.py b/classes.dot/test_dummy.py
+new file mode 100644
+index 00000000..f4f53619
+--- /dev/null
++++ b/classes.dot/test_dummy.py
+@@ -0,0 +1,2 @@
++def test_dummy():
++    assert True
+diff --git a/tests/test_pyreverse_type_hints_extended.py b/tests/test_pyreverse_type_hints_extended.py
+new file mode 100644
+index 00000000..c2c72d5b
+--- /dev/null
++++ b/tests/test_pyreverse_type_hints_extended.py
+@@ -0,0 +1,487 @@
++import os
++import astroid
++import pytest
++from unittest.mock import patch
++
++from pylint.pyreverse.utils import (
++    get_annotation,
++    get_annotation_label,
++    infer_node,
++)
++from pylint.pyreverse.writer import DotWriter
++
++# Reuse a minimal Config as in unittest_pyreverse_writer
++_DEFAULTS = {
++    "all_ancestors": None,
++    "show_associated": None,
++    "module_names": None,
++    "output_format": "dot",
++    "diadefs_file": None,
++    "quiet": 0,
++    "show_ancestors": None,
++    "classes": (),
++    "all_associated": None,
++    "mode": "PUB_ONLY",
++    "show_builtin": False,
++    "only_classnames": False,
++    "output_directory": "",
++}
++
++
++class Config:
++    def __init__(self):
++        for attr, value in _DEFAULTS.items():
++            setattr(self, attr, value)
++
++
++@pytest.mark.parametrize(
++    "assign, label",
++    [
++        ("a: str = None", "Optional[str]"),
++        ("a: str = 'mystr'", "str"),
++        ("a: Optional[str] = 'str'", "Optional[str]"),
++        ("a: Optional[str] = None", "Optional[str]"),
++    ],
++)
++def test_get_annotation_annassign_name_cases(assign, label):
++    node = astroid.extract_node(assign)
++    # ensure we indeed got an AnnAssign
++    assert isinstance(node, astroid.AnnAssign)
++    got_ann = get_annotation(node.value)
++    # annotation object should exist
++    assert got_ann is not None
++    # For name-based annotations, name attribute should be available
++    assert getattr(got_ann, "name", None) == label
++
++
++@pytest.mark.parametrize(
++    "assign, label",
++    [
++        ("a: List[int] = None", "Optional[List[int]]"),
++        ("a: List[int] = 1", "List[int]"),
++        ("a: Dict[str, int] = None", "Optional[Dict[str, int]]"),
++        ("a: Union[int, str] = 0", "Union[int, str]"),
++    ],
++)
++def test_get_annotation_annassign_subscript_label(assign, label):
++    # Validate subscript annotations via label extraction
++    node = astroid.extract_node(assign)
++    assert isinstance(node, astroid.AnnAssign)
++    got_ann = get_annotation(node.value)
++    assert got_ann is not None
++    assert getattr(got_ann, "name", None) == label
++
++
++@pytest.mark.parametrize(
++    "init_method, label",
++    [
++        ("def __init__(self, x: str):                   self.x = x", "str"),
++        ("def __init__(self, x: str = 'str'):           self.x = x", "str"),
++        ("def __init__(self, x: str = None):            self.x = x", "Optional[str]"),
++        ("def __init__(self, x: Optional[str]):         self.x = x", "Optional[str]"),
++        ("def __init__(self, x: Optional[str] = None):  self.x = x", "Optional[str]"),
++        ("def __init__(self, x: Optional[str] = 'str'): self.x = x", "Optional[str]"),
++    ],
++)
++def test_get_annotation_assignattr_name_cases(init_method, label):
++    assign = rf"""
++        class A:
++            {init_method}
++    """
++    node = astroid.extract_node(assign)
++    instance_attrs = node.instance_attrs
++    for _, assign_attrs in instance_attrs.items():
++        for assign_attr in assign_attrs:
++            assert isinstance(assign_attr, astroid.AssignAttr)
++            got_ann = get_annotation(assign_attr)
++            assert got_ann is not None
++            assert getattr(got_ann, "name", None) == label
++
++
++@pytest.mark.parametrize(
++    "init_method, label",
++    [
++        ("def __init__(self, x: List[int]):            self.x = x", "List[int]"),
++        ("def __init__(self, x: List[int] = None):     self.x = x", "Optional[List[int]]"),
++        ("def __init__(self, x: Dict[str, int]):       self.x = x", "Dict[str, int]"),
++        ("def __init__(self, x: Dict[str, int] = None):self.x = x", "Optional[Dict[str, int]]"),
++    ],
++)
++def test_get_annotation_assignattr_subscript_label(init_method, label):
++    assign = rf"""
++        class A:
++            {init_method}
++    """
++    node = astroid.extract_node(assign)
++    instance_attrs = node.instance_attrs
++    for _, assign_attrs in instance_attrs.items():
++        for assign_attr in assign_attrs:
++            got_ann = get_annotation(assign_attr)
++            assert got_ann is not None
++            assert getattr(got_ann, "name", None) == label
++
++
++def test_get_annotation_label_direct():
++    # Name case
++    name_node = astroid.extract_node("x")  # Name('x')
++    name_node.name = "CustomType"
++    assert get_annotation_label(name_node) == "CustomType"
++    # Subscript case
++    ann = astroid.extract_node("a: List[Optional[int]] = 1")
++    assert isinstance(ann, astroid.AnnAssign)
++    label = get_annotation_label(ann.annotation)
++    assert label == "List[Optional[int]]"
++
++
++@patch("pylint.pyreverse.utils.get_annotation")
++@patch("astroid.node_classes.NodeNG.infer", side_effect=astroid.InferenceError)
++def test_infer_node_returns_empty_on_inference_error(mock_infer, mock_get_annotation):
++    mock_get_annotation.return_value = None
++    node = astroid.extract_node("a: str = 'mystr'")
++    assert infer_node(node) == set()
++    assert mock_infer.called
++
++
++@patch("pylint.pyreverse.utils.get_annotation")
++@patch("astroid.node_classes.NodeNG.infer")
++def test_infer_node_returns_inferred_set_when_ok(mock_infer, mock_get_annotation):
++    mock_get_annotation.return_value = None
++    node = astroid.extract_node("a: str = 'mystr'")
++    mock_infer.return_value = "X"
++    assert infer_node(node) == set("X")
++    assert mock_infer.called
++
++
++@patch("pylint.pyreverse.utils.get_annotation")
++@patch("astroid.node_classes.NodeNG.infer")
++def test_infer_node_prefers_annotation_over_infer(mock_infer, mock_get_annotation):
++    # If get_annotation returns a node, infer() should not be needed
++    ann = astroid.extract_node("T")  # Name node
++    ann.name = "MyType"
++    mock_get_annotation.return_value = ann
++    node = astroid.extract_node("a: int = 1")
++    result = infer_node(node)
++    assert result == {ann}
++    # ensure infer not called when annotation is present
++    assert mock_infer.call_count == 0
++
++
++def test_dotwriter_get_values_includes_arg_and_return_annotations():
++    # Build a function with annotated args and return type
++    func = astroid.extract_node(
++        "def f(self, a: str, b, c: Optional[int]) -> List[str]:\n    pass"
++    )
++    # Create a fake object as expected by DotWriter.get_values
++    class FakeObj:
++        def __init__(self, methods):
++            self.title = "MyClass"
++            self.shape = "class"
++            self.attrs = []  # no attributes to keep label simple
++            self.methods = methods
++            class Node:
++                type = "class"
++            self.node = Node()
++
++    obj = FakeObj([func])
++    writer = DotWriter(Config())
++    values = writer.get_values(obj)
++    assert "label" in values
++    label = values["label"]
++    # The label should contain the method signature with annotations
++    # We avoid strict matching and just check essential parts
++    assert "MyClass" in label
++    assert "f(" in label
++    assert "a: str" in label
++    assert "b" in label  # unannotated arg present without ":"
++    assert "c: Optional[int]" in label
++    assert "): List[str]\\l" in label
++
++
++if __name__ == "__main__":
++    pytest.main([__file__])
++
++
++from pylint.pyreverse.diadefslib import DefaultDiadefGenerator, DiadefsHandler
++from pylint.pyreverse.inspector import Linker, project_from_files
++from pylint.pyreverse.writer import VCGWriter
++
++def _get_project_for_path(module_path, name="No Name"):
++    def _astroid_wrapper(func, modname):
++        return func(modname)
++    return project_from_files([module_path], _astroid_wrapper, project_name=name)
++
++def test_end_to_end_attribute_annotations_and_exception(tmp_path):
++    code = """
++from typing import Optional, List, Dict
++X: Dict[str, int] = None
++
++class C:
++    def __init__(self, a: str = None, b: List[int] = None):
++        self.a = a
++        self.b = b
++
++class MyError(Exception):
++    pass
++"""
++    mod = tmp_path / "mod.py"
++    mod.write_text(code)
++    project = _get_project_for_path(str(mod), name="No Name")
++    linker = Linker(project)
++    handler = DiadefsHandler(Config())
++    dd = DefaultDiadefGenerator(linker, handler).visit(project)
++    for diagram in dd:
++        diagram.extract_relationships()
++    writer = DotWriter(Config())
++    writer.write(dd)
++    try:
++        classes_file = "classes_No_Name.dot"
++        with open(classes_file, "r", encoding="latin1") as fh:
++            content = fh.read()
++        assert "a : Optional[str]" in content
++        assert "b : Optional[List[int]]" in content
++        assert 'fontcolor="red"' in content or 'fontcolor=red' in content
++    finally:
++        for fname in ("classes_No_Name.dot", "packages_No_Name.dot"):
++            try:
++                os.remove(fname)
++            except OSError:
++                pass
++
++def test_dotwriter_handles_zero_args_method():
++    func = astroid.extract_node("def h() -> int:\n    pass")
++    class FakeObj:
++        def __init__(self, methods):
++            self.title = "ZeroArgs"
++            self.shape = "class"
++            self.attrs = []
++            self.methods = methods
++            class Node:
++                type = "class"
++            self.node = Node()
++    obj = FakeObj([func])
++    values = DotWriter(Config()).get_values(obj)
++    label = values["label"]
++    assert "h()" in label
++    assert "): int\\l" in label
++
++def test_vcgwritervalues_exception_and_methods():
++    class FakeObj:
++        def __init__(self):
++            self.title = "ExcCls"
++            self.shape = "class"
++            self.attrs = ["attr1", "attr2"]
++            m = astroid.extract_node("def m(self):\n    pass")
++            self.methods = [m]
++            class Node:
++                type = "exception"
++            self.node = Node()
++    vals = VCGWriter(Config()).get_values(FakeObj())
++    assert "attr1" in vals["label"] and "attr2" in vals["label"]
++    assert "m()" in vals["label"]
++
++def test_utils_get_annotation_on_assignname_returns_none():
++    assign = astroid.extract_node("x = 1")
++    target = assign.targets[0]
++    assert isinstance(target, astroid.AssignName)
++    assert get_annotation(target) is None
++from pylint.pyreverse.writer import VCGWriter
++
++def test_dotwriter_interface_label():
++    func = astroid.extract_node("def f(self):\n    pass")
++    class FakeObj:
++        def __init__(self, methods):
++            self.title = "Iface"
++            self.shape = "interface"
++            self.attrs = []
++            self.methods = methods
++            class Node:
++                type = "class"
++            self.node = Node()
++    obj = FakeObj([func])
++    writer = DotWriter(Config())
++    values = writer.get_values(obj)
++    assert "label" in values
++    label = values["label"]
++    assert "«interface»\\nIface" in label
++
++def test_dotwriter_exception_fontcolor_red():
++    func = astroid.extract_node("def f(self, a: int):\n    pass")
++    class FakeObj:
++        def __init__(self, methods):
++            self.title = "ErrCls"
++            self.shape = "class"
++            self.attrs = []
++            self.methods = methods
++            class Node:
++                type = "exception"
++            self.node = Node()
++    obj = FakeObj([func])
++    writer = DotWriter(Config())
++    values = writer.get_values(obj)
++    assert values.get("fontcolor") == "red"
++    assert values.get("shape") == "record"
++    assert "ErrCls" in values.get("label", "")
++
++def test_dotwriter_no_args_branch():
++    # Function with only self should produce empty args list
++    func = astroid.extract_node("def g(self):\n    pass")
++    class FakeObj:
++        def __init__(self, methods):
++            self.title = "NoArgs"
++            self.shape = "class"
++            self.attrs = []
++            self.methods = methods
++            class Node:
++                type = "class"
++            self.node = Node()
++    obj = FakeObj([func])
++    writer = DotWriter(Config())
++    values = writer.get_values(obj)
++    assert "g(" in values["label"]  # presence of function
++    # Ensure no annotation is added for args, since none exist
++    assert "g()" in values["label"]
++
++def test_vcgwriter_get_values_normal_class():
++    # Normal class (not exception), shape should be box and label contain attrs/methods
++    func1 = astroid.extract_node("def m1(self):\n    pass")
++    func2 = astroid.extract_node("def m2(self, x):\n    pass")
++    class FakeObj:
++        def __init__(self, attrs, methods):
++            self.title = "C"
++            self.shape = "class"
++            self.attrs = attrs
++            self.methods = methods
++            class Node:
++                type = "class"
++            self.node = Node()
++    obj = FakeObj(["a", "b"], [func1, func2])
++    writer = VCGWriter(Config())
++    values = writer.get_values(obj)
++    assert values["shape"] == "box"
++    label = values["label"]
++    assert "\\n" in label
++    # essential parts: title, attrs, methods names
++    assert "C" in label
++    assert "a" in label and "b" in label
++    assert "m1" in label and "m2" in label
++
++def test_vcgwriter_get_values_exception_class():
++    # Exception class should have different font style in label
++    func = astroid.extract_node("def err(self):\n    pass")
++    class FakeObj:
++        def __init__(self, methods):
++            self.title = "E"
++            self.shape = "class"
++            self.attrs = []
++            self.methods = methods
++            class Node:
++                type = "exception"
++            self.node = Node()
++    obj = FakeObj([func])
++    writer = VCGWriter(Config())
++    values = writer.get_values(obj)
++    # label should contain the special formatting for exceptions
++    assert "\\fb\\f09E\\fn" in values["label"] or "\\fbE\\fn" in values["label"]
++
++def test_get_annotation_annassign_inference_error_no_optional_wrap():
++    # When inference fails, default is "", so Optional wrapping should not occur
++    assign = "a: List[int] = None"
++    node = astroid.extract_node(assign)
++    assert isinstance(node, astroid.AnnAssign)
++    # Patch NodeNG.infer to raise to simulate inference error inside get_annotation
++    from unittest.mock import patch
++    with patch("astroid.node_classes.NodeNG.infer", side_effect=astroid.InferenceError):
++        got_ann = get_annotation(node.value)
++        assert got_ann is not None
++        # Should not be wrapped since default inference failed
++        assert getattr(got_ann, "name", None) == "List[int]"
++
++
++import astroid
++from types import SimpleNamespace
++from unittest.mock import patch
++from pylint.pyreverse.inspector import Linker
++from pylint.pyreverse.utils import get_annotation
++from pylint.pyreverse.writer import DotWriter, VCGWriter
++
++def test_inspector_locals_and_instance_attrs():
++    code = """
++from typing import Optional, List
++class T:
++    def __init__(self, x: List[int], y: int = 0):
++        self.x = x
++        self.y = y
++TYPE: Optional[int] = None
++top = 1
++"""
++    module = astroid.parse(code)
++    # Linker doesn't require a real project for walking a single module
++    linker = Linker(project=SimpleNamespace(modules=[]))
++    linker.walk(module)
++    # locals_type should be initialized and include both TYPE and top
++    assert hasattr(module, "locals_type")
++    assert "TYPE" in module.locals_type and "top" in module.locals_type
++    # TYPE should reflect Optional[int] due to None default, via utils.infer_node
++    type_entries = module.locals_type["TYPE"]
++    assert any(getattr(t, "name", "") == "Optional[int]" for t in type_entries)
++    # instance_attrs_type should be initialized with x and y
++    klass = module["T"]
++    assert hasattr(klass, "instance_attrs_type")
++    assert "x" in klass.instance_attrs_type and "y" in klass.instance_attrs_type
++
++def test_utils_get_annotation_early_return():
++    # For a plain assignment without annotation, get_annotation should return None
++    assign = astroid.extract_node("a = 1")
++    target = assign.targets[0]
++    got = get_annotation(target)
++    assert got is None
++
++@patch("astroid.node_classes.NodeNG.infer", side_effect=astroid.InferenceError)
++def test_get_annotation_handles_inference_error(mock_infer):
++    # When inference fails inside get_annotation, default should be "", no Optional wrapping
++    node = astroid.extract_node("a: str = 'value'")
++    assert isinstance(node, astroid.AnnAssign)
++    ann = get_annotation(node.value)
++    assert ann is not None
++    # Should not wrap with Optional since default inference failed
++    assert getattr(ann, "name", None) == "str"
++
++def test_dotwriter_interface_and_exception_branches():
++    # Interface shape should add the «interface» prefix
++    func = astroid.extract_node("def f(self):\n    pass")
++    class FakeObj:
++        def __init__(self, shape, node_type):
++            self.title = "IfaceClass"
++            self.shape = shape
++            self.attrs = []
++            self.methods = [func]
++            class Node:
++                type = node_type
++            self.node = Node()
++    writer = DotWriter(Config())
++    iface_values = writer.get_values(FakeObj("interface", "class"))
++    assert "label" in iface_values and "«interface»\\nIfaceClass" in iface_values["label"]
++    # Exception node should set fontcolor to red
++    exc_values = writer.get_values(FakeObj("class", "exception"))
++    assert exc_values.get("fontcolor") == "red"
++
++def test_vcgwriter_values_cover_paths():
++    # Cover VCGWriter label construction for exception and non-exception
++    class FakeObj:
++        def __init__(self, node_type):
++            class Node:
++                type = node_type
++            self.node = Node()
++            self.title = "VCGClass"
++            self.attrs = ["attr1", "attr2"]
++            class Meth:
++                def __init__(self, name): self.name = name
++            self.methods = [Meth("m1"), Meth("m2")]
++            self.shape = "box"
++    writer = VCGWriter(Config())
++    exc_vals = writer.get_values(FakeObj("exception"))
++    assert "\\fb\\f09VCGClass\\fn" in exc_vals["label"]
++    normal_vals = writer.get_values(FakeObj("class"))
++    assert "\\fbVCGClass\\fn" in normal_vals["label"]
++    # Ensure attrs and methods were incorporated
++    assert "attr1" in normal_vals["label"] and "m1()" in normal_vals["label"]
+diff --git a/tests/tmp_inspect_diagram.py b/tests/tmp_inspect_diagram.py
+new file mode 100644
+index 00000000..88f8e4d3
+--- /dev/null
++++ b/tests/tmp_inspect_diagram.py
+@@ -0,0 +1,8 @@
++
++from typing import Optional, List
++class T:
++    def __init__(self, x: List[int], y: int = 0):
++        self.x = x
++        self.y = y
++TYPE: Optional[int] = None
++top = 1

@@ -1,0 +1,111 @@
+diff --git a/sklearn/feature_extraction/tests/test_text_strip_accents_extended.py b/sklearn/feature_extraction/tests/test_text_strip_accents_extended.py
+new file mode 100644
+index 000000000..a408a7795
+--- /dev/null
++++ b/sklearn/feature_extraction/tests/test_text_strip_accents_extended.py
+@@ -0,0 +1,105 @@
++import unicodedata
++
++from sklearn.feature_extraction.text import strip_accents_unicode
++
++
++def test_precomposed_vs_decomposed_same_output():
++    # LATIN SMALL LETTER N WITH TILDE (precomposed)
++    s1 = chr(241)  # "ñ"
++    # N + COMBINING TILDE (decomposed)
++    s2 = chr(110) + chr(771)  # "ñ"
++    assert strip_accents_unicode(s1) == "n"
++    assert strip_accents_unicode(s2) == "n"
++    # Also check via normalization path explicitly
++    s3 = unicodedata.normalize("NFKD", "é")  # "e\u0301"
++    assert strip_accents_unicode(s3) == "e"
++
++
++def test_combining_marks_removed_even_when_alone():
++    # Multiple combining marks alone should be removed
++    combining_only = "\u0300\u0301\u0302\u0303"  # grave, acute, circumflex, tilde
++    assert strip_accents_unicode(combining_only) == ""
++
++    # When prefixed to a base character, all are removed
++    base = "o"
++    with_marks = base + "\u0308\u0304"  # diaeresis + macron
++    assert strip_accents_unicode(with_marks) == "o"
++
++
++def test_ascii_passthrough_unchanged():
++    s = "This is ASCII 123!?"
++    # The function should return an equal string for ASCII input
++    assert strip_accents_unicode(s) == s
++
++
++def test_emoji_and_non_accent_unicode_unchanged():
++    # Emoji should remain unchanged
++    apple = "🍎"
++    rocket = "🚀"
++    combo = f"{apple} test {rocket}"
++    assert strip_accents_unicode(apple) == apple
++    assert strip_accents_unicode(rocket) == rocket
++    assert strip_accents_unicode(combo) == combo
++
++    # Non-Latin base character with combining mark should lose only the combining mark
++    # Greek small alpha with oxia (tonos): α +  ́ -> α
++    alpha_with_tonos = "\u03B1\u0301"
++    assert strip_accents_unicode(alpha_with_tonos) == "\u03B1"
++
++
++def test_mixed_text_various_marks():
++    # Mix ASCII, precomposed accents, decomposed accents, emoji, and punctuation
++    text = "Café naïve señor ñ 🍰 — déjà vu coöperate"
++    # Decomposed char: Café has 'e' + combining acute
++    # naïve: ï should lose diaeresis -> i
++    # señor: ñ should lose tilde -> n
++    # ñ : decomposed form -> n
++    # déjà: é -> e, à -> a
++    # coöperate: ö -> o
++    expected = "Cafe naive senor n 🍰 — deja vu cooperate"
++    assert strip_accents_unicode(text) == expected
++
++
++def test_idempotency_after_stripping():
++    # After stripping accents, applying again should be idempotent
++    original = "Rôle in façade coöperate naïveté and piñata ñ"
++    stripped = strip_accents_unicode(original)
++    assert strip_accents_unicode(stripped) == stripped
++
++
++def test_long_sequence_of_combining_marks_on_one_char():
++    base = "a"
++    # Stack several combining marks in sequence
++    marks = "".join(chr(cp) for cp in (0x0300, 0x0301, 0x0302, 0x0303, 0x0304, 0x0306, 0x0307, 0x0308))
++    s = base + marks
++    assert strip_accents_unicode(s) == base
++
++
++def test_handles_empty_string_and_whitespace():
++    assert strip_accents_unicode("") == ""
++    assert strip_accents_unicode("   \t\n") == "   \t\n"
++
++
++def test_multiple_languages_with_accents():
++    samples = [
++        ("Crème brûlée", "Creme brulee"),
++        ("fiancée déjà-vu", "fiancee deja-vu"),
++        ("Smörgåsbord", "Smorgasbord"),
++        ("São Tomé and Príncipe", "Sao Tome and Principe"),
++        ("Łódź", "Łodz"),
++    ]
++    for src, expected in samples:
++        assert strip_accents_unicode(src) == expected
++def test_compatibility_characters_decompose_to_ascii_equivalents():
++    # These rely on NFKD compatibility decomposition. Under NFD, they would not be decomposed.
++    # Ligatures
++    assert strip_accents_unicode("ﬁ") == "fi"
++    assert strip_accents_unicode("ﬀ") == "ff"
++    assert strip_accents_unicode("ﬂ") == "fl"
++    # Angstrom sign (compatibility equivalent to Å)
++    assert strip_accents_unicode("\u212B") == "A"
++
++    # Also validate the ASCII variant which should keep ASCII equivalents after decomposition
++    from sklearn.feature_extraction.text import strip_accents_ascii
++    assert strip_accents_ascii("ﬁ") == "fi"
++    assert strip_accents_ascii("\u212B") == "A"

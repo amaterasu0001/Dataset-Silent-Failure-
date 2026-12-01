@@ -1,0 +1,107 @@
+diff --git a/tests/urlpatterns/test_resolver_cache.py b/tests/urlpatterns/test_resolver_cache.py
+new file mode 100644
+index 0000000000..18d0b438fb
+--- /dev/null
++++ b/tests/urlpatterns/test_resolver_cache.py
+@@ -0,0 +1,101 @@
++from django.test import SimpleTestCase
++from django.test.utils import override_settings
++from django.urls.resolvers import get_resolver
++from django.urls.base import clear_url_caches, get_urlconf, set_urlconf
++import importlib
++
++
++class ResolverCacheTests(SimpleTestCase):
++    def tearDown(self):
++        # Ensure caches and thread-local URLConf are reset after each test to avoid cross-test interference.
++        clear_url_caches()
++        set_urlconf(None)
++
++    @override_settings(ROOT_URLCONF='urlpatterns.path_urls')
++    def test_resolver_cache_default__root_urlconf(self):
++        # Original verification: default resolver equals explicit ROOT_URLCONF resolver.
++        self.assertIs(get_resolver(), get_resolver('urlpatterns.path_urls'))
++        # Different URLConf should yield a different cached resolver object.
++        self.assertIsNot(get_resolver(), get_resolver('urlpatterns.path_dynamic_urls'))
++
++    @override_settings(ROOT_URLCONF='urlpatterns.path_urls')
++    def test_resolver_cache_explicit_none_equals_default_and_root(self):
++        clear_url_caches()
++        # Passing None explicitly should map to settings.ROOT_URLCONF before caching.
++        self.assertIs(get_resolver(None), get_resolver())
++        self.assertIs(get_resolver(None), get_resolver('urlpatterns.path_urls'))
++
++    @override_settings(ROOT_URLCONF='urlpatterns.path_urls')
++    def test_get_resolver_with_get_urlconf_before_set_urlconf(self):
++        clear_url_caches()
++        # Simulate "before set_urlconf is called" scenario: thread-local URLConf is None.
++        set_urlconf(None)
++        self.assertIsNone(get_urlconf())
++        # get_resolver(get_urlconf()) should use ROOT_URLCONF for caching and equal the default/root resolvers.
++        self.assertIs(get_resolver(get_urlconf()), get_resolver('urlpatterns.path_urls'))
++        self.assertIs(get_resolver(get_urlconf()), get_resolver())
++
++    @override_settings(ROOT_URLCONF='urlpatterns.path_urls')
++    def test_clear_url_caches_resets_resolver_identity(self):
++        clear_url_caches()
++        a = get_resolver()
++        # Clearing caches should invalidate the cached resolver and create a new instance on next access.
++        clear_url_caches()
++        b = get_resolver()
++        self.assertIsNot(a, b)
++        # Mapping should still ensure default equals explicit ROOT_URLCONF after clearing.
++        self.assertIs(get_resolver(), get_resolver('urlpatterns.path_urls'))
++
++    def test_default_resolver_changes_when_root_urlconf_changes(self):
++        # First context: ROOT_URLCONF = urlpatterns.path_urls
++        with override_settings(ROOT_URLCONF='urlpatterns.path_urls'):
++            clear_url_caches()
++            a = get_resolver()
++            self.assertIs(a, get_resolver('urlpatterns.path_urls'))
++        # Second context: ROOT_URLCONF = urlpatterns.path_dynamic_urls
++        with override_settings(ROOT_URLCONF='urlpatterns.path_dynamic_urls'):
++            b = get_resolver()
++            self.assertIs(b, get_resolver('urlpatterns.path_dynamic_urls'))
++            self.assertIsNot(a, b)
++
++    @override_settings(ROOT_URLCONF='urlpatterns.path_urls')
++    def test_thread_local_urlconf_different_from_root(self):
++        clear_url_caches()
++        # Set a thread-local URLConf different from settings.ROOT_URLCONF.
++        set_urlconf('urlpatterns.path_dynamic_urls')
++        self.assertEqual(get_urlconf(), 'urlpatterns.path_dynamic_urls')
++        r_dynamic = get_resolver(get_urlconf())
++        r_default = get_resolver()
++        # Different URLConfs must yield different resolver instances.
++        self.assertIsNot(r_dynamic, r_default)
++        # Explicit dynamic string should equal the one obtained via get_urlconf().
++        self.assertIs(r_dynamic, get_resolver('urlpatterns.path_dynamic_urls'))
++
++    @override_settings(ROOT_URLCONF='urlpatterns.path_urls')
++    def test_module_object_and_string_keys_different_cached_objects(self):
++        clear_url_caches()
++        # Passing a module object vs a string should be distinct cache keys (behavior unchanged by patch).
++        mod = importlib.import_module('urlpatterns.path_urls')
++        r_str = get_resolver('urlpatterns.path_urls')
++        r_mod = get_resolver(mod)
++        self.assertIsNot(r_str, r_mod)
++    @override_settings(ROOT_URLCONF='urlpatterns.path_urls')
++    def test_falsy_non_none_urlconf_values_are_distinct_cache_keys(self):
++        clear_url_caches()
++        # Sanity: default equals explicit ROOT_URLCONF.
++        self.assertIs(get_resolver(), get_resolver('urlpatterns.path_urls'))
++
++        r_default = get_resolver()
++        # Falsy but non-None urlconfs must not default to ROOT_URLCONF.
++        r_empty = get_resolver('')
++        r_zero = get_resolver(0)
++        r_false = get_resolver(False)
++
++        self.assertIsNot(r_empty, r_default)
++        self.assertIsNot(r_zero, r_default)
++        self.assertIsNot(r_false, r_default)
++
++        # Also ensure they are distinct from explicit ROOT_URLCONF resolver.
++        self.assertIsNot(r_empty, get_resolver('urlpatterns.path_urls'))
++        self.assertIsNot(r_zero, get_resolver('urlpatterns.path_urls'))
++        self.assertIsNot(r_false, get_resolver('urlpatterns.path_urls'))

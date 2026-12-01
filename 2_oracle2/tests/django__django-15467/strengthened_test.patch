@@ -1,0 +1,112 @@
+diff --git a/tests/admin_widgets/test_empty_label_overrides.py b/tests/admin_widgets/test_empty_label_overrides.py
+new file mode 100644
+index 0000000000..8293513962
+--- /dev/null
++++ b/tests/admin_widgets/test_empty_label_overrides.py
+@@ -0,0 +1,106 @@
++from django import forms
++from django.contrib import admin
++from django.contrib.admin import widgets
++from django.test import SimpleTestCase
++from django.db.models import ForeignKey
++
++from .models import Inventory, Event
++
++
++class RadioFieldsEmptyLabelOverrideTests(SimpleTestCase):
++    def test_radio_fields_blank_true_default_empty_label_is_None_string(self):
++        class InvAdmin(admin.ModelAdmin):
++            radio_fields = {"parent": admin.VERTICAL}
++
++        ma = InvAdmin(Inventory, admin.site)
++        ff = ma.formfield_for_dbfield(Inventory._meta.get_field("parent"), request=None)
++        # With radio_fields and blank=True, default is "None".
++        self.assertEqual(ff.empty_label, "None")
++        # Ensure radio widget is used.
++        self.assertIsInstance(getattr(ff.widget, 'widget', ff.widget), widgets.AdminRadioSelect)
++
++    def test_radio_fields_foreignkey_formfield_overrides_custom_string_blank_true(self):
++        class InvAdmin(admin.ModelAdmin):
++            radio_fields = {"parent": admin.VERTICAL}
++            formfield_overrides = {ForeignKey: {"empty_label": "Custom empty label"}}
++
++        ma = InvAdmin(Inventory, admin.site)
++        ff = ma.formfield_for_dbfield(Inventory._meta.get_field("parent"), request=None)
++        self.assertEqual(ff.empty_label, "Custom empty label")
++        self.assertIsInstance(getattr(ff.widget, 'widget', ff.widget), widgets.AdminRadioSelect)
++
++    def test_radio_fields_foreignkey_formfield_overrides_empty_string_blank_true(self):
++        class InvAdmin(admin.ModelAdmin):
++            radio_fields = {"parent": admin.VERTICAL}
++            # Empty string should be preserved.
++            formfield_overrides = {ForeignKey: {"empty_label": ""}}
++
++        ma = InvAdmin(Inventory, admin.site)
++        ff = ma.formfield_for_dbfield(Inventory._meta.get_field("parent"), request=None)
++        self.assertEqual(ff.empty_label, "")
++        self.assertIsInstance(getattr(ff.widget, 'widget', ff.widget), widgets.AdminRadioSelect)
++
++    def test_radio_fields_foreignkey_formfield_overrides_none_blank_true(self):
++        class InvAdmin(admin.ModelAdmin):
++            radio_fields = {"parent": admin.VERTICAL}
++            # Explicit None should remove the empty choice.
++            formfield_overrides = {ForeignKey: {"empty_label": None}}
++
++        ma = InvAdmin(Inventory, admin.site)
++        ff = ma.formfield_for_dbfield(Inventory._meta.get_field("parent"), request=None)
++        self.assertIsNone(ff.empty_label)
++        self.assertIsInstance(getattr(ff.widget, 'widget', ff.widget), widgets.AdminRadioSelect)
++
++    def test_radio_fields_foreignkey_kwargs_override_custom_string_blank_true(self):
++        # Override via formfield_for_foreignkey kwargs should be honored with radio_fields.
++        class InvAdmin(admin.ModelAdmin):
++            radio_fields = {"parent": admin.VERTICAL}
++
++            def formfield_for_foreignkey(self, db_field, request, **kwargs):
++                if db_field.name == "parent":
++                    kwargs["empty_label"] = "KW Custom label"
++                return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++        ma = InvAdmin(Inventory, admin.site)
++        ff = ma.formfield_for_dbfield(Inventory._meta.get_field("parent"), request=None)
++        self.assertEqual(ff.empty_label, "KW Custom label")
++        self.assertIsInstance(getattr(ff.widget, 'widget', ff.widget), widgets.AdminRadioSelect)
++
++    def test_radio_fields_blank_false_ignores_empty_label_override(self):
++        # main_band has blank=False, so empty_label should always be None with radio_fields.
++        class EvAdmin(admin.ModelAdmin):
++            radio_fields = {"main_band": admin.VERTICAL}
++            formfield_overrides = {ForeignKey: {"empty_label": "Will be ignored"}}
++
++        ma = EvAdmin(Event, admin.site)
++        ff = ma.formfield_for_dbfield(Event._meta.get_field("main_band"), request=None)
++        self.assertIsNone(ff.empty_label)
++        self.assertIsInstance(getattr(ff.widget, 'widget', ff.widget), widgets.AdminRadioSelect)
++
++    def test_radio_fields_blank_false_ignores_kwargs_override(self):
++        # Even with kwargs override, blank=False should result in empty_label=None.
++        class EvAdmin(admin.ModelAdmin):
++            radio_fields = {"main_band": admin.VERTICAL}
++
++            def formfield_for_foreignkey(self, db_field, request, **kwargs):
++                if db_field.name == "main_band":
++                    kwargs["empty_label"] = "KW Ignored"
++                return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++        ma = EvAdmin(Event, admin.site)
++        ff = ma.formfield_for_dbfield(Event._meta.get_field("main_band"), request=None)
++        self.assertIsNone(ff.empty_label)
++        self.assertIsInstance(getattr(ff.widget, 'widget', ff.widget), widgets.AdminRadioSelect)
++
++    def test_foreignkey_without_radio_fields_uses_default_empty_label(self):
++        # Without radio_fields, blank=True FK should use the default empty label.
++        class InvAdmin(admin.ModelAdmin):
++            pass
++
++        ma = InvAdmin(Inventory, admin.site)
++        ff = ma.formfield_for_dbfield(Inventory._meta.get_field("parent"), request=None)
++        # Default ModelChoiceField empty_label is "---------".
++        self.assertEqual(ff.empty_label, "---------")
++        # Widget should be the standard Select (possibly wrapped).
++        widget = ff.widget.widget if hasattr(ff.widget, "widget") else ff.widget
++        self.assertIsInstance(widget, forms.Select)

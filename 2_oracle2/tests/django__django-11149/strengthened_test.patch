@@ -1,0 +1,238 @@
+diff --git a/tests/admin_inlines/test_m2m_view_permissions.py b/tests/admin_inlines/test_m2m_view_permissions.py
+new file mode 100644
+index 0000000000..cbcbf0ac2f
+--- /dev/null
++++ b/tests/admin_inlines/test_m2m_view_permissions.py
+@@ -0,0 +1,232 @@
++from django.contrib.auth.models import Permission, User
++from django.contrib.contenttypes.models import ContentType
++from django.test import TestCase, override_settings
++from django.urls import reverse
++from django.contrib.auth import get_permission_codename
++
++from .models import Author, Book
++
++
++@override_settings(ROOT_URLCONF='admin_inlines.urls')
++class TestInlineM2MViewPermissions(TestCase):
++    """
++    Verify permissions behavior for auto-created ManyToManyField through-model
++    inlines in the admin when the user has only view permission on the target
++    model, as well as change permission and combinations of permissions.
++    """
++
++    @classmethod
++    def setUpTestData(cls):
++        # Create a limited-permission user.
++        cls.user = User(username='admin', is_staff=True, is_active=True)
++        cls.user.set_password('secret')
++        cls.user.save()
++
++        # Content types for permissions.
++        cls.author_ct = ContentType.objects.get_for_model(Author)
++        cls.book_ct = ContentType.objects.get_for_model(Book)
++
++        # User always has permissions to add and change Authors, the parent model.
++        perm = Permission.objects.get(codename='add_author', content_type=cls.author_ct)
++        cls.user.user_permissions.add(perm)
++        perm = Permission.objects.get(codename='change_author', content_type=cls.author_ct)
++        cls.user.user_permissions.add(perm)
++
++        # Create initial data: one author with one related book via m2m.
++        author = Author.objects.create(pk=1, name='The Author')
++        cls.book = author.books.create(name='The inline Book')
++        cls.author_add_url = reverse('admin:admin_inlines_author_add')
++        cls.author_change_url = reverse('admin:admin_inlines_author_change', args=(author.id,))
++        # Lookup the auto-created intermediate instance ID for assertions.
++        author_book_auto_m2m_intermediate = Author.books.through.objects.get(author=author, book=cls.book)
++        cls.author_book_auto_m2m_intermediate_id = author_book_auto_m2m_intermediate.pk
++
++    def setUp(self):
++        self.client.force_login(self.user)
++
++    def _get_m2m_inline_formset(self, response):
++        """
++        Return the InlineAdminFormSet instance corresponding to Author.books.through
++        from response.context['inline_admin_formsets'], or None if not present.
++        """
++        inline_formsets = response.context.get('inline_admin_formsets', []) or []
++        for inline in inline_formsets:
++            # InlineAdminFormSet has attribute 'formset' with .model
++            try:
++                if inline.formset.model is Author.books.through:
++                    return inline
++            except Exception:
++                continue
++        return None
++
++    def test_inline_add_m2m_view_only_perm(self):
++        # Grant view permission on Book only.
++        permission = Permission.objects.get(codename='view_book', content_type=self.book_ct)
++        self.user.user_permissions.add(permission)
++
++        response = self.client.get(self.author_add_url)
++
++        # Inline should be present but read-only. It could be nicer to hide empty, non-editable
++        # inlines on the add page, but current behavior shows the inline with TOTAL_FORMS=0.
++        m2m_inline = self._get_m2m_inline_formset(response)
++        self.assertIsNotNone(m2m_inline, "M2M inline should be present with view-only permission on target model.")
++        self.assertIs(m2m_inline.has_view_permission, True)
++        self.assertIs(m2m_inline.has_add_permission, False)
++        self.assertIs(m2m_inline.has_change_permission, False)
++        self.assertIs(m2m_inline.has_delete_permission, False)
++
++        # Heading is shown for the M2M inline block.
++        self.assertContains(response, '<h2>Author-book relationships</h2>')
++        # No "Add another ..." control when read-only.
++        # Hidden TOTAL_FORMS is present and equals 0 on the add page.
++        self.assertContains(
++            response,
++            '<input type="hidden" name="Author_books-TOTAL_FORMS" value="0" id="id_Author_books-TOTAL_FORMS">',
++            html=True,
++        )
++
++    def test_inline_change_m2m_view_only_perm(self):
++        # Grant view permission on Book only.
++        permission = Permission.objects.get(codename='view_book', content_type=self.book_ct)
++        self.user.user_permissions.add(permission)
++
++        response = self.client.get(self.author_change_url)
++
++        # Inline should be present but read-only.
++        m2m_inline = self._get_m2m_inline_formset(response)
++        self.assertIsNotNone(m2m_inline, "M2M inline should be present with view-only permission on target model.")
++        self.assertIs(m2m_inline.has_view_permission, True)
++        self.assertIs(m2m_inline.has_add_permission, False)
++        self.assertIs(m2m_inline.has_change_permission, False)
++        self.assertIs(m2m_inline.has_delete_permission, False)
++
++        # Heading is shown for the M2M inline block.
++        self.assertContains(response, '<h2>Author-book relationships</h2>')
++        # Hidden TOTAL_FORMS equals the number of existing relations (1) with no extra forms.
++        self.assertContains(
++            response,
++            '<input type="hidden" name="Author_books-TOTAL_FORMS" value="1" id="id_Author_books-TOTAL_FORMS">',
++            html=True,
++        )
++        # Delete checkbox should NOT be present for read-only inline.
++        self.assertNotContains(
++            response,
++            '<input type="checkbox" name="Author_books-0-DELETE" id="id_Author_books-0-DELETE">',
++            html=True,
++        )
++
++    def test_inline_change_m2m_change_perm_flags(self):
++        # Grant change permission on Book, which implies view as well.
++        permission = Permission.objects.get(codename='change_book', content_type=self.book_ct)
++        self.user.user_permissions.add(permission)
++
++        response = self.client.get(self.author_change_url)
++
++        # Inline should be fully editable (add/change/delete).
++        m2m_inline = self._get_m2m_inline_formset(response)
++        self.assertIsNotNone(m2m_inline, "M2M inline should be present with change permission on target model.")
++        self.assertIs(m2m_inline.has_view_permission, True)
++        self.assertIs(m2m_inline.has_add_permission, True)
++        self.assertIs(m2m_inline.has_change_permission, True)
++        self.assertIs(m2m_inline.has_delete_permission, True)
++
++        # Heading and "Add another ..." should be present.
++        self.assertContains(response, '<h2>Author-book relationships</h2>')
++        self.assertContains(response, 'Add another Author-book relationship')
++        # Existing through instance's hidden id field present.
++        self.assertContains(
++            response,
++            '<input type="hidden" id="id_Author_books-0-id" value="%i" name="Author_books-0-id">' % self.author_book_auto_m2m_intermediate_id,
++            html=True,
++        )
++        # Delete checkbox should be present when change is allowed.
++        self.assertContains(response, 'id="id_Author_books-0-DELETE"')
++
++    def test_inline_change_m2m_view_and_add_perm_no_edit(self):
++        # Grant both view and add permissions on Book, but NOT change.
++        perm_view = Permission.objects.get(codename='view_book', content_type=self.book_ct)
++        perm_add = Permission.objects.get(codename='add_book', content_type=self.book_ct)
++        self.user.user_permissions.add(perm_view)
++        self.user.user_permissions.add(perm_add)
++
++        response = self.client.get(self.author_change_url)
++
++        # Inline should be present but still read-only since change is required for editing.
++        m2m_inline = self._get_m2m_inline_formset(response)
++        self.assertIsNotNone(m2m_inline, "M2M inline should be present with view+add permissions on target model.")
++        self.assertIs(m2m_inline.has_view_permission, True)
++        self.assertIs(m2m_inline.has_add_permission, False)
++        self.assertIs(m2m_inline.has_change_permission, False)
++        self.assertIs(m2m_inline.has_delete_permission, False)
++
++        # No "Add another ..." control.
++        # Delete checkbox should NOT be present.
++        self.assertNotContains(
++            response,
++            '<input type="checkbox" name="Author_books-0-DELETE" id="id_Author_books-0-DELETE">',
++            html=True,
++        )
++
++    def test_inline_add_m2m_change_perm_flags(self):
++        # Grant change permission on Book and verify add view flags.
++        permission = Permission.objects.get(codename='change_book', content_type=self.book_ct)
++        self.user.user_permissions.add(permission)
++
++        response = self.client.get(self.author_add_url)
++
++        m2m_inline = self._get_m2m_inline_formset(response)
++        self.assertIsNotNone(m2m_inline, "M2M inline should be present on add view with change permission.")
++        self.assertIs(m2m_inline.has_view_permission, True)
++        self.assertIs(m2m_inline.has_add_permission, True)
++        self.assertIs(m2m_inline.has_change_permission, True)
++        self.assertIs(m2m_inline.has_delete_permission, True)
++
++        # Heading and "Add another ..." should be present on add view when editable.
++        self.assertContains(response, '<h2>Author-book relationships</h2>')
++        self.assertContains(response, 'Add another Author-book relationship')
++
++    def test_inline_change_m2m_view_and_delete_perm_no_edit(self):
++        # Grant both view and delete permissions on Book, but NOT change.
++        perm_view = Permission.objects.get(codename='view_book', content_type=self.book_ct)
++        perm_delete = Permission.objects.get(codename='delete_book', content_type=self.book_ct)
++        self.user.user_permissions.add(perm_view)
++        self.user.user_permissions.add(perm_delete)
++
++        response = self.client.get(self.author_change_url)
++
++        # Inline should be present but still read-only since change is required for editing.
++        m2m_inline = self._get_m2m_inline_formset(response)
++        self.assertIsNotNone(m2m_inline, "M2M inline should be present with view+delete permissions on target model.")
++        self.assertIs(m2m_inline.has_view_permission, True)
++        self.assertIs(m2m_inline.has_add_permission, False)
++        self.assertIs(m2m_inline.has_change_permission, False)
++        self.assertIs(m2m_inline.has_delete_permission, False)
++
++        # No "Add another ..." control and no delete checkbox.
++        self.assertNotContains(
++            response,
++            '<input type="checkbox" name="Author_books-0-DELETE" id="id_Author_books-0-DELETE">',
++            html=True,
++        )
++
++    def test_inline_change_m2m_cross_app_label_permissions(self):
++        original_app_label = Book._meta.app_label
++        original_has_perm = User.has_perm
++        try:
++            Book._meta.app_label = 'another_app'
++            def fake_has_perm(self, perm, obj=None):
++                # Delegate to original for all permissions except Book view.
++                if perm.endswith('.view_book'):
++                    return perm.split('.')[0] == Book._meta.app_label
++                return original_has_perm(self, perm, obj)
++            User.has_perm = fake_has_perm
++            response = self.client.get(self.author_change_url)
++            m2m_inline = self._get_m2m_inline_formset(response)
++            self.assertIsNotNone(m2m_inline, "M2M inline should be present when view permission is granted on target app_label.")
++            self.assertIs(m2m_inline.has_view_permission, True)
++            self.assertIs(m2m_inline.has_add_permission, False)
++            self.assertIs(m2m_inline.has_change_permission, False)
++            self.assertIs(m2m_inline.has_delete_permission, False)
++        finally:
++            Book._meta.app_label = original_app_label
++            User.has_perm = original_has_perm

@@ -1,0 +1,104 @@
+diff --git a/sympy/printing/tests/test_pycode_min_max.py b/sympy/printing/tests/test_pycode_min_max.py
+new file mode 100644
+index 0000000000..6a0b9d9eed
+--- /dev/null
++++ b/sympy/printing/tests/test_pycode_min_max.py
+@@ -0,0 +1,98 @@
++
++from sympy import symbols
++from sympy.functions import Min, Max
++from sympy.printing.pycode import PythonCodePrinter, pycode
++
++x, y, z = symbols('x y z')
++
++
++def test_PythonCodePrinter_min_max_basic():
++    prntr = PythonCodePrinter()
++    assert prntr.doprint(Min(x, y)) == "min(x, y)"
++    assert prntr.doprint(Max(x, y)) == "max(x, y)"
++
++
++def test_pycode_min_max_basic():
++    assert pycode(Min(x, y)) == "min(x, y)"
++    assert pycode(Max(x, y)) == "max(x, y)"
++
++
++def test_min_max_single_arg_simplifies():
++    prntr = PythonCodePrinter()
++    # SymPy simplifies Min/Max with a single argument to that argument
++    assert prntr.doprint(Min(x)) == "x"
++    assert prntr.doprint(Max(y)) == "y"
++    assert pycode(Min(z)) == "z"
++    assert pycode(Max(z)) == "z"
++
++
++def test_min_max_multiple_args_order_respects_expr_args():
++    prntr = PythonCodePrinter()
++    expr_min = Min(x, y, z)
++    expr_max = Max(z, y, x)  # canonicalizes internally
++    expected_min = "min({})".format(", ".join(prntr.doprint(a) for a in expr_min.args))
++    expected_max = "max({})".format(", ".join(prntr.doprint(a) for a in expr_max.args))
++    assert prntr.doprint(expr_min) == expected_min
++    assert prntr.doprint(expr_max) == expected_max
++    assert pycode(expr_min) == expected_min
++    assert pycode(expr_max) == expected_max
++
++
++def test_min_max_nested():
++    prntr = PythonCodePrinter()
++    expr1 = Min(Max(x, y), z)
++    expr2 = Max(Min(x, y), z)
++
++    s1 = prntr.doprint(expr1)
++    s2 = pycode(expr1)
++    s3 = prntr.doprint(expr2)
++    s4 = pycode(expr2)
++
++    # Ensure outer is min and inner is max, and no SymPy Min/Max names leak
++    for s in (s1, s2):
++        assert s.startswith("min(")
++        assert "max(" in s
++        assert "Min(" not in s and "Max(" not in s
++    # Ensure outer is max and inner is min, and no SymPy Min/Max names leak
++    for s in (s3, s4):
++        assert s.startswith("max(")
++        assert "min(" in s
++        assert "Min(" not in s and "Max(" not in s
++
++
++def test_min_max_with_arithmetic_args_respects_expr_args():
++    prntr = PythonCodePrinter()
++    expr_min = Min(x + 1, y - 2)
++    expr_max = Max(2*x, y/3)
++    expected_min = "min({})".format(", ".join(prntr.doprint(a) for a in expr_min.args))
++    expected_max = "max({})".format(", ".join(prntr.doprint(a) for a in expr_max.args))
++    assert prntr.doprint(expr_min) == expected_min
++    assert prntr.doprint(expr_max) == expected_max
++    assert pycode(expr_min) == expected_min
++    assert pycode(expr_max) == expected_max
++
++
++def test_min_max_with_numbers_and_negatives():
++    prntr = PythonCodePrinter()
++    # Pure numeric Min/Max evaluate to the numeric result
++    assert prntr.doprint(Min(1, 2)) == "1"
++    assert prntr.doprint(Max(1, 2)) == "2"
++    assert pycode(Min(1, 2)) == "1"
++    assert pycode(Max(1, 2)) == "2"
++
++    # Negatives may or may not rewrite; accept either canonical form
++    s = prntr.doprint(Max(-x, -y))
++    s2 = pycode(Max(-x, -y))
++    acceptable = {"max(-x, -y)", "-min(x, y)"}
++    assert s in acceptable
++    assert s2 in acceptable
++
++
++def test_no_not_supported_comment_or_math_prefix():
++    s1 = pycode(Min(x, y))
++    s2 = pycode(Max(x, y))
++    assert "Not supported in Python" not in s1
++    assert "Not supported in Python" not in s2
++    # Ensure we use built-in min/max, not math.min/math.max (which do not exist)
++    assert "math." not in s1
++    assert "math." not in s2

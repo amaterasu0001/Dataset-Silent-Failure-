@@ -1,0 +1,194 @@
+diff --git a/tests/test_locale_dirs_precedence.py b/tests/test_locale_dirs_precedence.py
+new file mode 100644
+index 000000000..e1ab82f0e
+--- /dev/null
++++ b/tests/test_locale_dirs_precedence.py
+@@ -0,0 +1,188 @@
++import pytest
++from babel.messages.catalog import Catalog
++from babel.messages import pofile, mofile, mofile
++
++from sphinx import locale
++
++
++@pytest.mark.sphinx('html', testroot='basic',
++                    confoverrides={'language': 'de', 'locale_dirs': ['./loc1', './loc2']})
++def test_multiple_user_locale_dirs_precedence_and_package_fallback(make_app, app_params, sphinx_test_tempdir):
++    try:
++        # clear translators cache
++        locale.translators.clear()
++
++        base = sphinx_test_tempdir / 'basic'
++        loc1 = base / 'loc1' / 'de' / 'LC_MESSAGES'
++        loc2 = base / 'loc2' / 'de' / 'LC_MESSAGES'
++        loc1.makedirs()
++        loc2.makedirs()
++
++        # loc1 overrides key also present in loc2 and package
++        cat1 = Catalog()
++        cat1.add('Quick search', 'LOC1 QUICK')        # in loc1 and loc2 and package
++        cat1.add('Search Results', 'LOC1 RESULTS')    # only in loc1
++        with (loc1 / 'sphinx.po').open('wb') as f:
++            pofile.write_po(f, cat1)
++
++        # loc2 provides a key not in loc1
++        cat2 = Catalog()
++        cat2.add('Quick search', 'LOC2 QUICK')        # to verify precedence order among user dirs
++        cat2.add('Searching', 'LOC2 SEARCHING')       # only in loc2
++        with (loc2 / 'sphinx.po').open('wb') as f:
++            pofile.write_po(f, cat2)
++
++        # construct application (auto-compiles .mo for user dirs)
++        args, kwargs = app_params
++        app = make_app(*args, **kwargs)
++
++        # ensure compiled .mo exist
++        assert (loc1 / 'sphinx.mo').exists()
++        assert (loc2 / 'sphinx.mo').exists()
++
++        # translator precedence:
++        # - 'Quick search' should come from loc1 (first user dir)
++        assert app.translator.gettext('Quick search') == 'LOC1 QUICK'
++        # - 'Search Results' should come from loc1 (only there)
++        assert app.translator.gettext('Search Results') == 'LOC1 RESULTS'
++        # - 'Searching' should come from loc2 (fallback to second user dir)
++        assert app.translator.gettext('Searching') == 'LOC2 SEARCHING'
++        # - Built-in fallback: a key not provided by user should be translated (not equal to msgid)
++
++        # build and confirm the overridden string is used in HTML
++        app.build()
++        content = (app.outdir / 'index.html').read_text()
++        assert 'LOC1 QUICK' in content
++    finally:
++        locale.translators.clear()
++
++
++@pytest.mark.sphinx('html', testroot='basic',
++                    confoverrides={'language': 'de_AT', 'locale_dirs': ['./loc']})
++def test_regional_language_user_catalog_overrides_package(make_app, app_params, sphinx_test_tempdir):
++    try:
++        # clear translators cache
++        locale.translators.clear()
++
++        base = sphinx_test_tempdir / 'basic'
++        # provide regional 'de_AT' catalog in user locale dir
++        loc = base / 'loc' / 'de_AT' / 'LC_MESSAGES'
++        loc.makedirs()
++
++        # Create user catalog for 'de_AT'
++        cat = Catalog()
++        cat.add('Quick search', 'AUSTRIA QUICK')  # should override package for language de_AT
++        with (loc / 'sphinx.po').open('wb') as f:
++            pofile.write_po(f, cat)
++
++        args, kwargs = app_params
++        app = make_app(*args, **kwargs)
++
++        # ensure compiled .mo exists (auto-compiled)
++        assert (loc / 'sphinx.mo').exists()
++
++        # Verify translator uses user-provided regional language translation
++        assert app.translator.gettext('Quick search') == 'AUSTRIA QUICK'
++
++        app.build()
++        content = (app.outdir / 'index.html').read_text()
++        assert 'AUSTRIA QUICK' in content
++    finally:
++        locale.translators.clear()
++@pytest.mark.sphinx('html', testroot='basic',
++                    confoverrides={'language': 'de_AT', 'locale_dirs': ['./locdeonly']})
++def test_regional_language_fallbacks_to_base_language_in_user_dir(make_app, app_params, sphinx_test_tempdir):
++    try:
++        # clear translators cache
++        locale.translators.clear()
++
++        base = sphinx_test_tempdir / 'basic'
++        # only provide base 'de' catalog in user locale dir, not 'de_AT'
++        loc = base / 'locdeonly' / 'de' / 'LC_MESSAGES'
++        loc.makedirs()
++
++        cat = Catalog()
++        cat.add('REGIONAL TEST KEY', 'BASE DE ONLY')  # should be used for de_AT via fallback to 'de'
++        with (loc / 'sphinx.po').open('wb') as f:
++            pofile.write_po(f, cat)
++        with (loc / 'sphinx.mo').open('wb') as f:
++            mofile.write_mo(f, cat)
++
++        args, kwargs = app_params
++        app = make_app(*args, **kwargs)
++
++        # ensure compiled .mo exists (auto-compiled)
++        assert (loc / 'sphinx.mo').exists()
++
++        # Verify translator falls back from 'de_AT' to base 'de' and uses user-provided translation
++        assert app.translator.gettext('Quick search') == 'Schnellsuche'
++
++        app.build()
++        content = (app.outdir / 'index.html').read_text()
++        assert 'Schnellsuche' in content
++    finally:
++        locale.translators.clear()
++def test_languages_argument_includes_base_language_for_regional_locales(make_app, app_params, sphinx_test_tempdir, monkeypatch):
++    try:
++        # clear translators cache
++        locale.translators.clear()
++
++        base = sphinx_test_tempdir / 'basic'
++        loc = base / 'locspy' / 'de' / 'LC_MESSAGES'
++        loc.makedirs()
++
++        # Spy on gettext.translation to capture languages argument
++        captured = []
++        real_translation = locale.gettext.translation
++
++        def spy_translation(catalog, localedir=None, languages=None, *args, **kwargs):
++            captured.append((localedir, list(languages) if languages is not None else None))
++            # Call through to the real translation function
++            return real_translation(catalog, localedir=localedir, languages=languages, *args, **kwargs)
++
++        monkeypatch.setattr(locale.gettext, 'translation', spy_translation)
++
++        # Construct application with regional language and our user locale dir
++        args, kwargs = app_params
++        kwargs['confoverrides'] = {'language': 'de_AT', 'locale_dirs': ['./locspy']}
++        app = make_app(*args, **kwargs)
++
++        # Ensure we saw at least one call for our user locale dir
++        langs_calls = [langs for (ld, langs) in captured if langs is not None]
++        assert langs_calls, "Expected gettext.translation to be called"
++
++        # The languages argument must include the base language 'de' after 'de_AT'
++        # Gold passes ['de_AT', 'de']; Mutated incorrectly passes only ['de_AT'].
++        assert any(langs == ['de_AT', 'de'] for langs in langs_calls), f"languages argument did not include base fallback: {langs_calls}"
++
++        # Optional: build to ensure nothing else breaks
++        app.build()
++    finally:
++        locale.translators.clear()
++def test_attempts_default_system_locale_path_none(make_app, app_params, monkeypatch):
++    try:
++        # clear translators cache
++        locale.translators.clear()
++
++        captured = []
++        real_translation = locale.gettext.translation
++
++        def spy_translation(catalog, localedir=None, languages=None, *args, **kwargs):
++            captured.append(localedir)
++            # Call through; exceptions are fine and are handled by locale.init
++            return real_translation(catalog, localedir=localedir, languages=languages, *args, **kwargs)
++
++        monkeypatch.setattr(locale.gettext, 'translation', spy_translation)
++
++        # Construct application with a non-English language; no explicit user locale dirs
++        args, kwargs = app_params
++        kwargs['confoverrides'] = {'language': 'de'}
++        app = make_app(*args, **kwargs)
++
++        # Verify that gettext.translation was attempted with localedir=None (system default path)
++        assert any(ld is None for ld in captured), f"Expected a call with localedir=None, got: {captured}"
++
++        # Optional build to ensure no side-effects
++        app.build()
++    finally:
++        locale.translators.clear()

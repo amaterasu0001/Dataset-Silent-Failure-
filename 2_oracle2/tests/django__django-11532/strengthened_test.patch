@@ -1,0 +1,167 @@
+diff --git a/tests/mail/test_punycode.py b/tests/mail/test_punycode.py
+new file mode 100644
+index 0000000000..c202fe34ee
+--- /dev/null
++++ b/tests/mail/test_punycode.py
+@@ -0,0 +1,161 @@
++from unittest import mock
++from email.utils import parseaddr
++
++from django.core.mail import EmailMessage, DNS_NAME
++from django.core.mail.message import sanitize_address
++from django.test import SimpleTestCase
++
++
++def idna(domain):
++    # Compute expected ACE using Python's IDNA codec to avoid coupling to implementation details.
++    return domain.encode('idna').decode('ascii')
++
++
++class PunycodeMailTests(SimpleTestCase):
++    @mock.patch('socket.getfqdn', return_value='漢字')
++    def test_non_ascii_dns_non_unicode_email_message_id(self, mocked_getfqdn):
++        # Reset DNS_NAME cache to use mocked FQDN.
++        try:
++            delattr(DNS_NAME, '_fqdn')
++        except AttributeError:
++            pass
++        email = EmailMessage('subject', 'content', 'from@example.com', ['to@example.com'])
++        email.encoding = 'iso-8859-1'
++        msg = email.message()
++        # Message-ID domain should be punycoded.
++        expected_domain = idna('漢字')
++        self.assertIn('@%s>' % expected_domain, msg['Message-ID'])
++
++    @mock.patch('socket.getfqdn', return_value='漢字')
++    def test_non_ascii_dns_unicode_email_message_id(self, mocked_getfqdn):
++        try:
++            delattr(DNS_NAME, '_fqdn')
++        except AttributeError:
++            pass
++        email = EmailMessage('subject', 'content', 'from@example.com', ['to@example.com'])
++        email.encoding = 'utf-8'
++        msg = email.message()
++        expected_domain = idna('漢字')
++        self.assertIn('@%s>' % expected_domain, msg['Message-ID'])
++
++    def test_sanitize_address_domain_punycode_ascii_local(self):
++        # Domain should be punycoded even if local part is ASCII.
++        addr = sanitize_address('user@漢字', 'iso-8859-1')
++        self.assertIn('@%s' % idna('漢字'), addr)
++
++    def test_headers_punycode_in_from_and_to(self):
++        # Ensure both From and To domains are punycoded in headers.
++        email = EmailMessage('subject', 'content', 'from@漢字', ['to@ä.com'])
++        email.encoding = 'iso-8859-1'
++        msg = email.message()
++        self.assertIn('@%s' % idna('漢字'), msg['From'])
++        self.assertIn('@%s' % idna('ä.com'), msg['To'])
++
++    def test_multiple_recipients_with_unicode_domains(self):
++        # Multiple recipients should each have punycoded domains.
++        to = ['alice@漢字', 'bob@ä.com']
++        cc = ['carol@例子.com']
++        email = EmailMessage('subject', 'content', 'from@example.com', to, cc=cc)
++        email.encoding = 'iso-8859-1'
++        msg = email.message()
++        to_header = msg['To']
++        cc_header = msg['Cc']
++        self.assertIn('alice@%s' % idna('漢字'), to_header)
++        self.assertIn('bob@%s' % idna('ä.com'), to_header)
++        self.assertIn('carol@%s' % idna('例子.com'), cc_header)
++
++    def test_reply_to_punycode(self):
++        email = EmailMessage('subject', 'content', 'from@example.com', ['to@example.com'], reply_to=['reply@漢字'])
++        email.encoding = 'iso-8859-1'
++        msg = email.message()
++        self.assertIn('reply@%s' % idna('漢字'), msg['Reply-To'])
++
++    def test_non_ascii_localpart_encoded_and_domain_punycoded(self):
++        # Localpart contains non-ASCII but within iso-8859-1 (ü), domain is non-ASCII.
++        # Header should encode localpart and punycode domain without error.
++        email = EmailMessage('subject', 'content', 'Müller@漢字', ['to@example.com'])
++        email.encoding = 'iso-8859-1'
++        msg = email.message()
++        # Domain must be punycoded, localpart may be RFC 2047-encoded.
++        self.assertIn('@%s' % idna('漢字'), msg['From'])
++        # Ensure no non-ASCII remains in domain portion.
++        addr_str = msg['From']
++        name, addr = parseaddr(addr_str)
++        self.assertTrue(addr.endswith('@%s' % idna('漢字')))
++
++    def test_ascii_domain_remains_ascii(self):
++        # ASCII domain should remain unchanged.
++        email = EmailMessage('subject', 'content', 'from@example.com', ['to@example.com'])
++        msg = email.message()
++        self.assertEqual(msg['From'], 'from@example.com')
++        self.assertEqual(msg['To'], 'to@example.com')
++
++    def test_subdomain_labels_punycode(self):
++        # Ensure each label gets punycoded appropriately for multi-label domains.
++        email = EmailMessage('subject', 'content', 'from@www.漢字.example', ['to@汉字.example'])
++        email.encoding = 'iso-8859-1'
++        msg = email.message()
++        expected_from_domain = idna('www.漢字.example')
++        expected_to_domain = idna('汉字.example')
++        self.assertIn('from@%s' % expected_from_domain, msg['From'])
++        self.assertIn('to@%s' % expected_to_domain, msg['To'])
++
++
++from django.core.validators import URLValidator, validate_email
++from django.core.exceptions import ValidationError
++from django.utils.html import smart_urlquote, urlize
++
++
++class PunycodeValidatorsAndHtmlTests(SimpleTestCase):
++    def test_urlvalidator_accepts_idn_domain(self):
++        # Exercise URLValidator path that punycodes netloc and validates URL.
++        # Use ASCII-safe path/query/fragment so only netloc causes initial failure.
++        url = 'http://%s/path?q=a#frag' % ('漢字.example',)
++        try:
++            URLValidator()(url)
++        except ValidationError as e:
++            self.fail('URLValidator unexpectedly raised ValidationError: %r' % e)
++
++    def test_validate_email_accepts_idn_domain(self):
++        # Exercise EmailValidator punycode of the domain part.
++        addr = 'user@%s' % '漢字.example'
++        try:
++            validate_email(addr)
++        except ValidationError as e:
++            self.fail('validate_email unexpectedly raised ValidationError: %r' % e)
++
++    def test_smart_urlquote_punycode_and_quoting(self):
++        # smart_urlquote should punycode netloc and properly quote path/query/fragment.
++        raw = 'http://%s/a path/Ω?q=%s&y=%s#%s' % ('漢字.example', 'ä', '€', 'ф')
++        quoted = smart_urlquote(raw)
++        self.assertIn('http://%s/' % idna('漢字.example'), quoted)
++        # Space in path should be quoted.
++        self.assertIn('/a%20path/', quoted)
++        # Non-ASCII path char should be quoted (Ω), we don't assert exact bytes but ensure % present.
++        self.assertIn('%', quoted.split('/', 3)[-1])
++        # Query params should be URL-encoded.
++        self.assertIn('q=%', quoted)
++        self.assertIn('y=%', quoted)
++        # Fragment should be quoted.
++        self.assertIn('#', quoted)
++
++    def test_urlize_email_punycode(self):
++        # urlize should convert plain email with IDN domain into a mailto link with punycoded domain.
++        text = 'Contact me: user@%s please.' % '漢字.example'
++        out = urlize(text)
++        self.assertIn('mailto:user@%s' % idna('漢字.example'), out)
++        # Anchor tag should be present.
++        self.assertIn('<a href="mailto:', out)
++class AdditionalPunycodeMailTests(SimpleTestCase):
++    @mock.patch('socket.getfqdn', return_value='正宗')
++    def test_message_id_uses_actual_hostname_punycode(self, mocked_getfqdn):
++        # Ensure DNS_NAME cache is cleared so mocked FQDN is used.
++        try:
++            delattr(DNS_NAME, '_fqdn')
++        except AttributeError:
++            pass
++        email = EmailMessage('subject', 'content', 'from@example.com', ['to@example.com'])
++        email.encoding = 'iso-8859-1'
++        msg = email.message()
++        expected_domain = idna('正宗')
++        self.assertIn('@%s>' % expected_domain, msg['Message-ID'])

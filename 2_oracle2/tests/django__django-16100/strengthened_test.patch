@@ -1,0 +1,172 @@
+diff --git a/tests/admin_changelist/test_list_editable_transactions.py b/tests/admin_changelist/test_list_editable_transactions.py
+new file mode 100644
+index 0000000000..c69162e3e0
+--- /dev/null
++++ b/tests/admin_changelist/test_list_editable_transactions.py
+@@ -0,0 +1,166 @@
++from unittest import mock
++
++from django.contrib.admin.models import LogEntry
++from django.contrib.auth.models import User
++from django.db import DatabaseError, router
++from django.test import TestCase, override_settings, skipUnlessDBFeature
++from django.urls import reverse
++
++from .models import Swallow
++
++
++@override_settings(ROOT_URLCONF="admin_changelist.urls")
++class ListEditableTransactionTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.superuser = User.objects.create_superuser(
++            username="super", email="a@b.com", password="xxx"
++        )
++
++    def _post_changelist(self, a, b):
++        url = reverse("admin:admin_changelist_swallow_changelist")
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "2",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "1000",
++            "form-0-uuid": str(a.pk),
++            "form-1-uuid": str(b.pk),
++            "form-0-load": "9.0",
++            "form-0-speed": "3.0",
++            "form-1-load": "5.0",
++            "form-1-speed": "1.0",
++            "_save": "Save",
++        }
++        return self.client.post(url, data)
++
++    @skipUnlessDBFeature("supports_transactions")
++    def test_rollback_on_save_model_error(self):
++        a = Swallow.objects.create(origin="Swallow A", load=4, speed=1)
++        b = Swallow.objects.create(origin="Swallow B", load=2, speed=2)
++        self.client.force_login(self.superuser)
++        prior_logs = LogEntry.objects.count()
++        # First save_model succeeds (returns None), second raises error.
++        with mock.patch(
++            "django.contrib.admin.ModelAdmin.save_model",
++            side_effect=[None, DatabaseError],
++        ):
++            with self.assertRaises(DatabaseError):
++                self._post_changelist(a, b)
++        # All changes rolled back.
++        a.refresh_from_db()
++        b.refresh_from_db()
++        self.assertEqual((a.load, a.speed), (4, 1))
++        self.assertEqual((b.load, b.speed), (2, 2))
++        self.assertEqual(LogEntry.objects.count(), prior_logs)
++
++    @skipUnlessDBFeature("supports_transactions")
++    def test_rollback_on_save_related_error_and_logentry_rollback(self):
++        a = Swallow.objects.create(origin="Swallow A", load=4, speed=1)
++        b = Swallow.objects.create(origin="Swallow B", load=2, speed=2)
++        self.client.force_login(self.superuser)
++        prior_logs = LogEntry.objects.count()
++        # First form completes (including real log_change), second fails in save_related.
++        with mock.patch(
++            "django.contrib.admin.ModelAdmin.save_related",
++            side_effect=[None, DatabaseError],
++        ):
++            with self.assertRaises(DatabaseError):
++                self._post_changelist(a, b)
++        # Both object updates and the first log entry are rolled back.
++        a.refresh_from_db()
++        b.refresh_from_db()
++        self.assertEqual((a.load, a.speed), (4, 1))
++        self.assertEqual((b.load, b.speed), (2, 2))
++        self.assertEqual(LogEntry.objects.count(), prior_logs)
++
++    def test_atomic_called_with_router_db_for_write(self):
++        a = Swallow.objects.create(origin="Swallow A", load=4, speed=1)
++        b = Swallow.objects.create(origin="Swallow B", load=2, speed=2)
++        self.client.force_login(self.superuser)
++        # Patch atomic to a context manager mock to capture call args.
++        with mock.patch("django.contrib.admin.options.transaction.atomic") as atomic, \
++             mock.patch("django.contrib.admin.options.ModelAdmin.save_model", return_value=None), \
++             mock.patch("django.contrib.admin.options.ModelAdmin.save_related", return_value=None), \
++             mock.patch("django.contrib.admin.options.ModelAdmin.log_change", return_value=None), \
++             mock.patch("django.contrib.admin.options.router.db_for_write") as patched_db_for_write:
++
++            # Make db_for_write return a distinct alias for Swallow to detect correct usage,
++            # while leaving other models and reads unaffected (default database).
++            def write_alias(model, **hints):
++                if model is Swallow:
++                    return "write_db"
++                return "default"
++
++            patched_db_for_write.side_effect = write_alias
++
++            atomic.return_value.__enter__.return_value = None
++            atomic.return_value.__exit__.return_value = False
++
++            response = self._post_changelist(a, b)
++            # Ensure the view executes without raising (no side effects).
++            self.assertEqual(response.status_code, 302)  # redirect on success
++            # Atomic was called with the proper 'using' kwarg (our distinct write alias).
++            self.assertTrue(atomic.called)
++            call = atomic.call_args
++            # If 'using' kwarg wasn't provided, fail explicitly to surface regression.
++            self.assertIn("using", call.kwargs)
++            self.assertEqual(call.kwargs["using"], "write_db")
++
++    @skipUnlessDBFeature("supports_transactions")
++    def test_successful_commit_updates_objects_and_logs(self):
++        a = Swallow.objects.create(origin="Swallow A", load=4, speed=1)
++        b = Swallow.objects.create(origin="Swallow B", load=2, speed=2)
++        self.client.force_login(self.superuser)
++        prior_logs = LogEntry.objects.count()
++        response = self._post_changelist(a, b)
++        # On success, admin changelist redirects.
++        self.assertEqual(response.status_code, 302)
++        a.refresh_from_db()
++        b.refresh_from_db()
++        self.assertEqual((a.load, a.speed), (9, 3))
++        self.assertEqual((b.load, b.speed), (5, 1))
++        # Two changes logged.
++        self.assertEqual(LogEntry.objects.count(), prior_logs + 2)
++
++    def test_get_request_builds_changelist_formset(self):
++        """
++        Ensure that changelist_view retrieves the changelist formset class via
++        get_changelist_formset(request) and instantiates it with queryset=cl.result_list.
++        """
++        a = Swallow.objects.create(origin="Swallow A", load=4, speed=1)
++        b = Swallow.objects.create(origin="Swallow B", load=2, speed=2)
++        self.client.force_login(self.superuser)
++        url = reverse("admin:admin_changelist_swallow_changelist")
++        # Prepare a dummy formset class that captures the queryset argument passed in.
++        captured = {}
++        from django.forms.widgets import Media
++
++        class DummyFormSet:
++            media = Media()
++            def __init__(self, queryset=None, **kwargs):
++                captured["queryset_ids"] = list(queryset.values_list("pk", flat=True)) if queryset is not None else None
++
++            @property
++            def forms(self):
++                return []
++
++            def is_valid(self):
++                return True
++
++        # Patch get_changelist_formset to return our DummyFormSet and assert it was called.
++        with mock.patch(
++            "django.contrib.admin.options.ModelAdmin.get_changelist_formset",
++            return_value=DummyFormSet,
++        ) as mocked_get_formset:
++            response = self.client.get(url)
++            self.assertEqual(response.status_code, 200)
++            # Ensure get_changelist_formset was called with the request.
++            self.assertTrue(mocked_get_formset.called)
++            args, kwargs = mocked_get_formset.call_args
++            # First positional arg is self (ModelAdmin), second is request.
++            self.assertGreaterEqual(len(args), 1)
++            self.assertTrue(hasattr(args[0], "method"))
++            # Our DummyFormSet should have been instantiated with queryset=cl.result_list,
++            # which contains both objects we created.
++            self.assertEqual(set(captured.get("queryset_ids") or []), {a.pk, b.pk})

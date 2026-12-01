@@ -1,0 +1,248 @@
+diff --git a/sympy/physics/units/tests/test_units_dimensionless_functions.py b/sympy/physics/units/tests/test_units_dimensionless_functions.py
+new file mode 100644
+index 0000000000..0b2a199925
+--- /dev/null
++++ b/sympy/physics/units/tests/test_units_dimensionless_functions.py
+@@ -0,0 +1,242 @@
++from sympy import exp, sin, cos, log, sqrt, E, Derivative
++from sympy import symbols
++from sympy.core.function import Function
++from sympy.functions.elementary.miscellaneous import Max, Min
++from sympy.functions.elementary.exponential import exp_polar
++from sympy.functions.elementary.trigonometric import atan2
++from sympy.physics.units import (
++    Quantity,
++    impedance,
++    capacitance,
++    time,
++    ohm,
++    farad,
++    second,
++    meter,
++    joule,
++    length,
++    energy,
++)
++from sympy.physics.units.systems.si import SI
++from sympy.physics.units.dimensions import Dimension
++from sympy.core.numbers import One
++from sympy.testing.pytest import raises
++
++
++def _is_dimensionless(dim):
++    # Use the public dimension system API rather than assuming any
++    # particular representation for "dimensionless".
++    return SI.get_dimension_system().is_dimensionless(dim)
++
++
++def test_issue_24062_quantities_based_RC_time_constant():
++    # Reproduces the scenario from the PR description but with
++    # user-defined quantities, ensuring the bug is covered.
++    R = Quantity("R")
++    C = Quantity("C")
++    T = Quantity("T")
++
++    SI.set_quantity_dimension(R, impedance)
++    SI.set_quantity_dimension(C, capacitance)
++    SI.set_quantity_dimension(T, time)
++
++    R.set_global_relative_scale_factor(1, ohm)
++    C.set_global_relative_scale_factor(1, farad)
++    T.set_global_relative_scale_factor(1, second)
++
++    expr = T / (R * C)
++
++    factor, dim = SI._collect_factor_and_dimension(expr)
++    assert factor == 1
++    assert _is_dimensionless(dim)
++
++    exp_expr = 1 + exp(expr)
++    factor, dim = SI._collect_factor_and_dimension(exp_expr)
++    # Only numeric (dimensionless) part should remain and the whole
++    # expression must be dimensionless.
++    assert factor == 1 + E
++    assert dim == Dimension(1)
++
++
++def test_issue_24062_with_direct_units_RC_time_constant():
++    # Same physical setup as above but using bare units rather than
++    # custom quantities. This mirrors the minimal reproducer.
++    expr = second / (ohm * farad)
++    factor, dim = SI._collect_factor_and_dimension(expr)
++    assert factor == 1
++    assert _is_dimensionless(dim)
++
++    exp_expr = 100 + exp(expr)
++    factor, dim = SI._collect_factor_and_dimension(exp_expr)
++    assert factor == 100 + E
++    assert dim == Dimension(1)
++
++
++def test_dimensionless_args_for_various_unary_functions():
++    # Construct a dimensionless expression from quantities with units.
++    u = Quantity("u")
++    v = Quantity("v")
++    SI.set_quantity_dimension(u, energy)
++    SI.set_quantity_dimension(v, energy)
++    u.set_global_relative_scale_factor(1, joule)
++    v.set_global_relative_scale_factor(1, joule)
++
++    expr = u / v  # dimensionless
++
++    f, d = SI._collect_factor_and_dimension(expr)
++    assert _is_dimensionless(d)
++
++    # Test several different functions that should all accept dimensionless
++    # arguments and yield overall dimensionless result.
++    for func in (exp, sin, cos, log, sqrt, exp_polar):
++        combined = 2 + func(expr)
++        f, d = SI._collect_factor_and_dimension(combined)
++        # Dimension result must be dimensionless overall.
++        assert _is_dimensionless(d)
++        assert d == Dimension(1)
++
++
++def test_nested_functions_preserve_dimensionless_for_inner_args():
++    u = Quantity("u")
++    v = Quantity("v")
++    SI.set_quantity_dimension(u, energy)
++    SI.set_quantity_dimension(v, energy)
++    u.set_global_relative_scale_factor(1, joule)
++    v.set_global_relative_scale_factor(1, joule)
++
++    inner = exp(u / v)  # dimensionless
++    outer = sin(inner) + cos(inner)
++    f, d = SI._collect_factor_and_dimension(outer)
++
++    # Outer composition of dimensionless arguments must be dimensionless.
++    assert _is_dimensionless(d)
++    assert d == Dimension(1)
++
++
++def test_multi_argument_functions_dimensionless_and_dimensional_mix():
++    # Create two dimensionless expressions and one time-based expression
++    x = Quantity("x")
++    y = Quantity("y")
++    t = Quantity("t")
++
++    SI.set_quantity_dimension(x, length)
++    SI.set_quantity_dimension(y, length)
++    SI.set_quantity_dimension(t, time)
++
++    x.set_global_relative_scale_factor(1, meter)
++    y.set_global_relative_scale_factor(2, meter)
++    t.set_global_relative_scale_factor(3, second)
++
++    dimless1 = x / y
++    dimless2 = (x + y) / y
++
++    f1, d1 = SI._collect_factor_and_dimension(dimless1)
++    f2, d2 = SI._collect_factor_and_dimension(dimless2)
++    assert _is_dimensionless(d1)
++    assert _is_dimensionless(d2)
++
++    # A multi-argument function with only dimensionless arguments
++    m = Max(dimless1, dimless2, 1)
++    f, d = SI._collect_factor_and_dimension(m)
++    assert _is_dimensionless(d)
++    assert d == Dimension(1)
++
++    # A multi-argument function with something that at first glance might
++    # appear dimensional but is actually dimensionless: t/second.
++    mixed = Max(dimless1, t / second)
++    f_mixed, d_mixed = SI._collect_factor_and_dimension(mixed)
++    # t/second is dimensionless because both have time dimension.
++    assert _is_dimensionless(d_mixed)
++    assert d_mixed == Dimension(1)
++
++
++def test_atan2_dimensionless_from_consistent_units():
++    # atan2(y, x) where both arguments have the same dimension should be
++    # dimensionless overall.
++    y = Quantity("y")
++    x = Quantity("x")
++    SI.set_quantity_dimension(y, length)
++    SI.set_quantity_dimension(x, length)
++    y.set_global_relative_scale_factor(1, meter)
++    x.set_global_relative_scale_factor(2, meter)
++
++    expr = atan2(y, x)
++    f, d = SI._collect_factor_and_dimension(expr)
++
++    assert _is_dimensionless(d)
++    assert d == Dimension(1)
++
++
++
++
++def test_symbolic_function_with_dimensionless_and_dimensional_arguments():
++    # Generic symbolic Function to ensure that the dimensional logic is
++    # not tied to specific built-in functions and that multiple argument
++    # dimensions are tracked individually.
++    a, b = symbols("a b")
++    F = Function("F")
++    # a * (meter/meter) is dimensionless; b * meter is dimensional.
++    dimless_expr = a * (meter / meter)
++    dim_expr = b * meter
++    _, d_dimless = SI._collect_factor_and_dimension(dimless_expr)
++    assert _is_dimensionless(d_dimless)
++    # F applied to a single dimensionless argument -> single dimensionless entry
++    res1 = SI._collect_factor_and_dimension(F(dimless_expr))
++    assert isinstance(res1, tuple)
++    assert len(res1) == 2
++    _, d1 = res1
++    assert _is_dimensionless(d1)
++    assert d1 == Dimension(1)
++    # Mixed dimensionless and dimensional arguments -> per-argument dims
++    res2 = SI._collect_factor_and_dimension(F(dimless_expr, dim_expr))
++    assert isinstance(res2, tuple)
++    assert len(res2) == 3
++    _, d_arg1, d_arg2 = res2
++    assert _is_dimensionless(d_arg1)
++    assert not _is_dimensionless(d_arg2)
++
++
++
++def test_derivative_same_quantity_dimensionless():
++    # dT/dT should be dimensionless overall
++    T = Quantity("T_deriv_same")
++    SI.set_quantity_dimension(T, time)
++    T.set_global_relative_scale_factor(1, second)
++    expr = Derivative(T, T)
++    factor, dim = SI._collect_factor_and_dimension(expr)
++    assert factor == 1
++    assert SI.get_dimension_system().is_dimensionless(dim)
++    assert dim == Dimension(1)
++
++
++def test_derivative_length_wrt_time_dimension():
++    # dX/dT should have dimension length/time
++    X = Quantity("X_deriv_len")
++    T = Quantity("T_deriv_time")
++    SI.set_quantity_dimension(X, length)
++    SI.set_quantity_dimension(T, time)
++    X.set_global_relative_scale_factor(1, meter)
++    T.set_global_relative_scale_factor(1, second)
++    expr = Derivative(X, T)
++    factor, dim = SI._collect_factor_and_dimension(expr)
++    # Expect dimension length / time
++    # Build expected by dividing dimensions explicitly:
++    _, len_dim = SI._collect_factor_and_dimension(X)
++    _, time_dim = SI._collect_factor_and_dimension(T)
++    expected_dim = len_dim / time_dim
++    assert factor == 1
++    assert dim == expected_dim
++def test_sin_with_direct_units_RC_time_constant_dimensionless_result():
++    # Use direct units to create a dimensionless RC time constant, then
++    # apply a function (sin) that should accept dimensionless input.
++    expr = second / (ohm * farad)
++    factor, dim = SI._collect_factor_and_dimension(expr)
++    # The base RC expression must be dimensionless.
++    assert _is_dimensionless(dim)
++
++    # Applying sin to a dimensionless argument and adding a pure number
++    # should remain dimensionless overall and reduce to sin(1) in the factor.
++    combined = 100 + sin(expr)
++    factor2, dim2 = SI._collect_factor_and_dimension(combined)
++    assert factor2 == 100 + sin(One())
++    assert dim2 == Dimension(1)

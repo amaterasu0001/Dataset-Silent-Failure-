@@ -1,0 +1,129 @@
+diff --git a/lib/matplotlib/tests/test_pickle_align_labels.py b/lib/matplotlib/tests/test_pickle_align_labels.py
+new file mode 100644
+index 0000000000..5694ae37e3
+--- /dev/null
++++ b/lib/matplotlib/tests/test_pickle_align_labels.py
+@@ -0,0 +1,123 @@
++import pickle
++import numpy as np
++import matplotlib.pyplot as plt
++
++
++def _make_data(n=5):
++    x = np.arange(n)
++    y = np.linspace(1, 2, n)
++    return x, y
++
++
++def test_pickle_after_align_labels_simple():
++    # Reproduce user scenario: two subplots, align_labels, then pickle.
++    fig = plt.figure()
++    ax1 = fig.add_subplot(211)
++    ax2 = fig.add_subplot(212)
++
++    time = [0, 1, 2, 3, 4]
++    speed = [40000, 4300, 4500, 4700, 4800]
++    acc = [10, 11, 12, 13, 14]
++
++    ax1.plot(time, speed)
++    ax1.set_ylabel("speed")
++    ax2.plot(time, acc)
++    ax2.set_ylabel("acc")
++
++    fig.align_labels()  # historically caused a weakref pickling error
++
++    data = pickle.dumps(fig)
++    fig2 = pickle.loads(data)
++
++    # Exercise figure after unpickling as well.
++    fig2.align_labels()
++
++    plt.close(fig)
++    plt.close(fig2)
++
++
++def test_pickle_align_x_and_ylabels_with_shared_axes_and_multiline():
++    # Test shared axes, multiline labels, and both x/y alignment.
++    fig, axs = plt.subplots(2, 2, sharex="col", sharey="row")
++
++    # Set labels including multiline to ensure alignment logic runs.
++    axs[0, 0].set_ylabel("left\nlabel")
++    axs[1, 0].set_ylabel("left\nlonger label")
++    axs[0, 1].set_ylabel("right\nlabel")
++    axs[1, 1].set_ylabel("right\nlonger label")
++
++    axs[1, 0].set_xlabel("bottom label")
++    axs[1, 1].set_xlabel("bottom\nmultiline label")
++
++    x, y = _make_data(10)
++    for ax in axs.flat:
++        ax.plot(x, y)
++
++    # Align y and x labels; previously these populate Groupers internally.
++    fig.align_ylabels()
++    fig.align_xlabels()
++
++    # Pickle and unpickle the figure.
++    data = pickle.dumps(fig)
++    fig2 = pickle.loads(data)
++
++    # Exercise again after unpickling.
++    fig2.align_ylabels()
++    fig2.align_xlabels()
++    # Draw to ensure everything remains consistent post-unpickle.
++    fig2.canvas.draw()
++
++    plt.close(fig)
++    plt.close(fig2)
++
++
++def test_pickle_align_called_before_setting_labels():
++    # Calling align before labels exist should not crash or poison pickling.
++    fig, axs = plt.subplots(2, 1, sharex=True)
++
++    # Align first (no labels yet).
++    fig.align_ylabels()
++    fig.align_xlabels()
++
++    # Now set labels and align again.
++    axs[0].set_ylabel("A")
++    axs[1].set_ylabel("B")
++    axs[1].set_xlabel("X axis")
++    fig.align_labels()
++
++    data = pickle.dumps(fig)
++    fig2 = pickle.loads(data)
++
++    # Align again after unpickling.
++    fig2.align_labels()
++
++    plt.close(fig)
++    plt.close(fig2)
++
++
++def test_pickle_with_twinx_axes_alignment():
++    # Ensure pickling works when alignment involves twinx axes.
++    fig, ax = plt.subplots()
++    ax2 = ax.twinx()
++
++    x, y = _make_data(20)
++    ax.plot(x, y, color="C0")
++    ax2.plot(x, y**2, color="C1")
++
++    ax.set_ylabel("primary axis")
++    ax2.set_ylabel("secondary axis")
++
++    # Align only the provided axes; this should engage the Grouper.
++    fig.align_ylabels([ax, ax2])
++
++    # Pickle/unpickle and exercise again.
++    data = pickle.dumps(fig)
++    fig2 = pickle.loads(data)
++    # After unpickling, the axes list must be obtained from the loaded fig.
++    # Retrieve axes by their order: original figure had 2 axes (ax, ax2).
++    axes_loaded = fig2.axes
++    assert len(axes_loaded) == 2
++    fig2.align_ylabels(axes_loaded)
++
++    plt.close(fig)
++    plt.close(fig2)

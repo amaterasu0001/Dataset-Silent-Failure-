@@ -1,0 +1,74 @@
+diff --git a/sympy/utilities/tests/test_imp_evalf.py b/sympy/utilities/tests/test_imp_evalf.py
+new file mode 100644
+index 000000000..5f76b04c9
+--- /dev/null
++++ b/sympy/utilities/tests/test_imp_evalf.py
+@@ -0,0 +1,68 @@
++from sympy import Float, symbols, Rational
++from sympy.utilities.lambdify import implemented_function
++
++def test_issue_12092():
++    # Original test validating recursive evalf on implemented_function
++    f = implemented_function('f', lambda x: x**2)
++    assert f(f(2)).evalf() == Float(16)
++
++def test_composition_two_functions():
++    f = implemented_function('f', lambda x: x**2)
++    g = implemented_function('g', lambda x: 2*x)
++    # f(g(2)) = (2*2)^2 = 16
++    assert f(g(2)).evalf() == Float(16)
++    # g(f(2)) = 2*(2^2) = 8
++    assert g(f(2)).evalf() == Float(8)
++
++def test_deep_composition():
++    f = implemented_function('f', lambda x: x**2)
++    # f(f(f(2))) = f(f(4)) = f(16) = 256
++    assert f(f(f(2))).evalf() == Float(256)
++
++def test_multi_arg_function_evalf():
++    f = implemented_function('f', lambda x: x**2)
++    g = implemented_function('g', lambda x: 2*x)
++    h = implemented_function('h', lambda x, y: x + y)
++    # h(f(2), g(2)) = 4 + 4 = 8
++    assert h(f(2), g(2)).evalf() == Float(8)
++
++def test_nested_multi_arg_composition():
++    f = implemented_function('f', lambda x: x**2)
++    g = implemented_function('g', lambda x: 2*x)
++    h = implemented_function('h', lambda x, y: x + y)
++    # h(f(g(2)), f(3)) = h(f(4), 9) = 16 + 9 = 25
++    assert h(f(g(2)), f(3)).evalf() == Float(25)
++
++def test_symbolic_arg_does_not_evaluate():
++    x = symbols('x')
++    f = implemented_function('f', lambda x: x**2)
++    # With symbolic argument, evalf should not call _imp_ successfully and remain symbolic
++    assert f(x).evalf() == f(x)
++
++def test_mixed_args_symbolic_multi_arg():
++    x = symbols('x')
++    h = implemented_function('h', lambda a, b: a + b)
++    # One symbolic, one numeric: evalf should evaluate numeric args to Float but keep function unevaluated
++    assert h(x, 2).evalf() == h(x, Float(2))
++
++def test_imp_returns_non_numeric_graceful_fallback():
++    # If _imp_ returns non-numeric, Float(...) will raise ValueError and evalf should fallback without crashing
++    f = implemented_function('f', lambda x: "foo")
++    # Expect the function to remain unevaluated with numeric args evaluated to Float
++    assert f(2).evalf() == f(Float(2))
++
++def test_negative_and_rational_inputs():
++    f = implemented_function('f', lambda x: x**2)
++    g = implemented_function('g', lambda x: 2*x)
++    # Negative input composition: f(g(-3)) = f(-6) = 36
++    assert f(g(-3)).evalf() == Float(36)
++    # Rational input handled via evalf on args: f(1/2) = 1/4
++    assert f(Rational(1, 2)).evalf() == Float(0.25)
++
++from sympy import pi, E
++
++def test_precision_propagation_in_imp_args():
++    # Implemented identity function should respect the requested precision on arguments
++    idf = implemented_function('idf', lambda x: x)
++    assert idf(pi).evalf(50) == pi.evalf(50)
++    assert idf(E).evalf(70) == E.evalf(70)

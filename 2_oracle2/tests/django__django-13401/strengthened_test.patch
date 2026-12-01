@@ -1,0 +1,294 @@
+diff --git a/tests/model_fields/test_field_ordering_equality.py b/tests/model_fields/test_field_ordering_equality.py
+new file mode 100644
+index 0000000000..b07c540d10
+--- /dev/null
++++ b/tests/model_fields/test_field_ordering_equality.py
+@@ -0,0 +1,288 @@
++from django.db import models
++from django.test import SimpleTestCase
++
++
++class FieldEqualityOrderingTests(SimpleTestCase):
++    def test_abstract_inherited_fields(self):
++        """
++        Field instances from abstract models are not equal across different
++        concrete models and they are ordered by (app_label, model_name) when
++        creation_counters are equal.
++        """
++        class AbstractModel(models.Model):
++            field = models.IntegerField()
++
++            class Meta:
++                abstract = True
++
++        class InheritAbstractModel1(AbstractModel):
++            pass
++
++        class InheritAbstractModel2(AbstractModel):
++            pass
++
++        abstract_model_field = AbstractModel._meta.get_field('field')
++        inherit1_model_field = InheritAbstractModel1._meta.get_field('field')
++        inherit2_model_field = InheritAbstractModel2._meta.get_field('field')
++
++        # Not equal across different models even if creation_counter matches.
++        self.assertNotEqual(abstract_model_field, inherit1_model_field)
++        self.assertNotEqual(abstract_model_field, inherit2_model_field)
++        self.assertNotEqual(inherit1_model_field, inherit2_model_field)
++
++        # Order: first by creation_counter; if equal, by (app_label, model_name).
++        # Since they come from the same declaration, creation_counter should be equal.
++        # Model names: abstractmodel < inheritabstractmodel1 < inheritabstractmodel2
++        self.assertLess(abstract_model_field, inherit1_model_field)
++        self.assertLess(abstract_model_field, inherit2_model_field)
++        self.assertLess(inherit1_model_field, inherit2_model_field)
++
++        # Hashes should differ across different models.
++        self.assertNotEqual(hash(abstract_model_field), hash(inherit1_model_field))
++        self.assertNotEqual(hash(abstract_model_field), hash(inherit2_model_field))
++        self.assertNotEqual(hash(inherit1_model_field), hash(inherit2_model_field))
++
++        # Sets/dicts should treat them as distinct keys.
++        s = {abstract_model_field, inherit1_model_field, inherit2_model_field}
++        self.assertEqual(len(s), 3)
++        d = {
++            abstract_model_field: "abstract",
++            inherit1_model_field: "i1",
++            inherit2_model_field: "i2",
++        }
++        self.assertEqual(d[abstract_model_field], "abstract")
++        self.assertEqual(d[inherit1_model_field], "i1")
++        self.assertEqual(d[inherit2_model_field], "i2")
++
++        # Sorting should be consistent with __lt__.
++        self.assertEqual(
++            sorted([inherit2_model_field, inherit1_model_field, abstract_model_field]),
++            [abstract_model_field, inherit1_model_field, inherit2_model_field],
++        )
++
++    def test_ordering_prefers_app_label_when_models_differ(self):
++        """
++        When creation_counters are equal and both fields have a model, __lt__
++        should order by (app_label, model_name). Validate app_label precedence.
++        """
++        class AbstractBase(models.Model):
++            shared = models.IntegerField()
++
++            class Meta:
++                abstract = True
++
++        class ChildInAAA(AbstractBase):
++            class Meta:
++                app_label = 'aaa'
++
++        class ChildInZZZ(AbstractBase):
++            class Meta:
++                app_label = 'zzz'
++
++        f_aaa = ChildInAAA._meta.get_field('shared')
++        f_zzz = ChildInZZZ._meta.get_field('shared')
++        # Force equal creation_counters to reach model tuple comparison.
++        f_zzz.creation_counter = f_aaa.creation_counter
++
++
++        # Not equal across different models.
++        self.assertNotEqual(f_aaa, f_zzz)
++        # Since they derive from the same field declaration, creation_counters match,
++        # so ordering falls back to (app_label, model_name).
++        self.assertLess(f_aaa, f_zzz)
++        # Hashes differ due to different model identities (app_label part).
++        self.assertNotEqual(hash(f_aaa), hash(f_zzz))
++
++        # Sorting should place 'aaa' before 'zzz'.
++        self.assertEqual(sorted([f_zzz, f_aaa]), [f_aaa, f_zzz])
++
++    def test_no_model_field_vs_model_field_with_equal_creation_counter(self):
++        """
++        If creation_counters are equal but only one field has a model attribute,
++        __lt__ should order the no-model field first.
++        """
++        # A standalone field (no model set).
++        f_free = models.IntegerField()
++
++        class SomeModel(models.Model):
++            bound = models.IntegerField()
++
++        f_bound = SomeModel._meta.get_field('bound')
++
++        # Force equal creation_counter to reach the specific __lt__ branch.
++        f_free.creation_counter = f_bound.creation_counter
++
++        # They should not be equal because models differ (None vs SomeModel).
++        self.assertNotEqual(f_free, f_bound)
++
++        # No-model field should come first when counters are equal.
++        self.assertLess(f_free, f_bound)
++        self.assertFalse(f_bound < f_free)
++
++        # Hashes differ because model identity differs (None vs model tuple).
++        self.assertNotEqual(hash(f_free), hash(f_bound))
++
++        # Sets/dicts should treat them as distinct.
++        self.assertEqual(len({f_free, f_bound}), 2)
++        d = {f_free: 'free', f_bound: 'bound'}
++        self.assertEqual(d[f_free], 'free')
++        self.assertEqual(d[f_bound], 'bound')
++
++    def test_total_ordering_respects_creation_counter_first(self):
++        """
++        For fields with different creation_counters, ordering should be driven
++        by creation_counter for backward compatibility.
++        """
++        class ModelOne(models.Model):
++            a = models.IntegerField()
++            b = models.IntegerField()
++
++        # Define a second model afterwards so its field is created later.
++        class ModelTwo(models.Model):
++            c = models.IntegerField()
++
++        f_a = ModelOne._meta.get_field('a')
++        f_b = ModelOne._meta.get_field('b')
++        f_c = ModelTwo._meta.get_field('c')
++
++        # Sanity: different creation_counters.
++        self.assertNotEqual(f_a.creation_counter, f_b.creation_counter)
++        self.assertNotEqual(f_a.creation_counter, f_c.creation_counter)
++        self.assertNotEqual(f_b.creation_counter, f_c.creation_counter)
++
++        # Order strictly by creation_counter when they differ.
++        fields = [f_b, f_c, f_a]
++        self.assertEqual(sorted(fields), sorted(fields, key=lambda f: f.creation_counter))
++
++    def test_eq_with_non_field_returns_not_equal(self):
++        """
++        __eq__ should return NotImplemented for non-Field types, which Python
++        treats as False in == comparisons.
++        """
++        f = models.IntegerField()
++        self.assertFalse(f == 1)
++        # Directly calling __eq__ should produce NotImplemented.
++        self.assertIs(type(f).__mro__[0].__eq__(f, 1), NotImplemented)
++
++    def test_model_name_ordering_when_app_label_equal_and_counters_equal(self):
++        """
++        With equal creation_counters and identical app_label, fields are ordered
++        by model_name.
++        """
++        class ModelAlpha(models.Model):
++            v = models.IntegerField()
++        class ModelBeta(models.Model):
++            v = models.IntegerField()
++        f_alpha = ModelAlpha._meta.get_field('v')
++        f_beta = ModelBeta._meta.get_field('v')
++        # Force equal counters to reach the model-name comparison branch.
++        f_beta.creation_counter = f_alpha.creation_counter
++        # 'modelalpha' < 'modelbeta'
++        self.assertLess(f_alpha, f_beta)
++
++    def test_unbound_fields_both_no_model_equal_counters(self):
++        """
++        When both fields have no model and equal creation_counters, __lt__
++        should compare counters (equal) and return False both ways.
++        """
++        f1 = models.IntegerField()
++        f2 = models.IntegerField()
++        # Force equal creation_counters for both unbound fields.
++        f2.creation_counter = f1.creation_counter
++        self.assertFalse(f1 < f2)
++        self.assertFalse(f2 < f1)
++
++    def test_eq_true_for_same_field_instance(self):
++        """
++        __eq__ should return True when comparing two references to the same
++        field instance (covers equality True branch).
++        """
++        class ModelSame(models.Model):
++            x = models.IntegerField()
++        f1 = ModelSame._meta.get_field('x')
++        f2 = ModelSame._meta.get_field('x')
++        self.assertEqual(f1, f2)
++
++    def test_same_class_name_across_different_apps_orders_by_app_label_and_hashes_differ(self):
++        """
++        When two models across different apps share the same class name and
++        creation_counters are equal, __lt__ must order by (app_label, model_name)
++        and __hash__ must include app_label/model_name to avoid collisions.
++        This kills mutants that only consider model.__name__.
++        """
++        class AbstractShared(models.Model):
++            shared = models.IntegerField()
++            class Meta:
++                abstract = True
++
++        # Create two distinct models with the SAME class name 'SameModel' but
++        # different app_label values. Using type() avoids name shadowing while
++        # keeping class __name__ identical for both.
++        SameModelAAA = type(
++            'SameModel',
++            (AbstractShared,),
++            {'__module__': __name__,
++             'Meta': type('Meta', (), {'app_label': 'aaa'})}
++        )
++        SameModelZZZ = type(
++            'SameModel',
++            (AbstractShared,),
++            {'__module__': __name__,
++             'Meta': type('Meta', (), {'app_label': 'zzz'})}
++        )
++
++        f_aaa = SameModelAAA._meta.get_field('shared')
++        f_zzz = SameModelZZZ._meta.get_field('shared')
++
++        # Ensure creation_counters are equal to exercise the model-comparison branch.
++        f_zzz.creation_counter = f_aaa.creation_counter
++
++        # Fields are not equal across different models.
++        self.assertNotEqual(f_aaa, f_zzz)
++
++        # With equal counters and identical class names, ordering must consider app_label.
++        # 'aaa' should come before 'zzz'.
++        self.assertLess(f_aaa, f_zzz)
++
++        # Hashes must differ due to different (app_label, model_name) identities.
++        self.assertNotEqual(hash(f_aaa), hash(f_zzz))
++
++        # Sorting should reflect the ordering by app_label.
++        self.assertEqual(sorted([f_zzz, f_aaa]), [f_aaa, f_zzz])
++
++        # Sets/dicts should treat them as distinct keys.
++        self.assertEqual(len({f_aaa, f_zzz}), 2)
++        d = {f_aaa: 'aaa', f_zzz: 'zzz'}
++        self.assertEqual(d[f_aaa], 'aaa')
++        self.assertEqual(d[f_zzz], 'zzz')
++    def test_ordering_prefers_app_label_even_when_model_name_order_is_opposite(self):
++        """
++        With equal creation_counters, ordering must be by (app_label, model_name).
++        This test constructs two models such that model_name lexical order is opposite
++        to app_label order to ensure app_label precedence is respected.
++        """
++        class AbstractFlip(models.Model):
++            fld = models.IntegerField()
++            class Meta:
++                abstract = True
++
++        # Model name starts with 'Zzz...' but app_label is 'aaa'
++        class ZzzModelInAAA(AbstractFlip):
++            class Meta:
++                app_label = 'aaa'
++
++        # Model name starts with 'Aaa...' but app_label is 'zzz'
++        class AaaModelInZZZ(AbstractFlip):
++            class Meta:
++                app_label = 'zzz'
++
++        f_aaa = ZzzModelInAAA._meta.get_field('fld')
++        f_zzz = AaaModelInZZZ._meta.get_field('fld')
++
++        # Force equal creation_counters to exercise the model tuple comparison.
++        f_zzz.creation_counter = f_aaa.creation_counter
++
++        # Despite model_name ordering suggesting f_zzz < f_aaa ('aaamodel...' < 'zzzmodel...'),
++        # __lt__ must prioritize app_label and order 'aaa' before 'zzz'.
++        self.assertLess(f_aaa, f_zzz)
++        self.assertEqual(sorted([f_zzz, f_aaa]), [f_aaa, f_zzz])

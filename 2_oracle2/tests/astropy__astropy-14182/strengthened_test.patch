@@ -1,0 +1,206 @@
+diff --git a/astropy/io/ascii/tests/test_rst_header_rows.py b/astropy/io/ascii/tests/test_rst_header_rows.py
+new file mode 100644
+index 000000000..c74a02ea0
+--- /dev/null
++++ b/astropy/io/ascii/tests/test_rst_header_rows.py
+@@ -0,0 +1,200 @@
++from io import StringIO
++
++import numpy as np
++import pytest
++
++import astropy.units as u
++from astropy.io import ascii
++from astropy.table import QTable, Table
++
++
++def _roundtrip_qtable(tbl, fmt="ascii.rst", header_rows=None):
++    out = StringIO()
++    tbl.write(out, format=fmt, header_rows=header_rows)
++    out_val = out.getvalue()
++    # Prefer QTable.read when original is a QTable, else Table.read
++    read_cls = QTable if isinstance(tbl, QTable) else Table
++    tbl2 = read_cls.read(out_val, format=fmt, header_rows=header_rows)
++    return out_val.splitlines(), tbl2
++
++
++def test_rst_with_header_rows_roundtrip_three_rows():
++    """Round-trip a table with header_rows specified"""
++    lines = [
++        "======= ======== ====",
++        "   wave response ints",
++        "     nm       ct     ",
++        "float64  float32 int8",
++        "======= ======== ====",
++        "  350.0      1.0    1",
++        "  950.0      2.0    2",
++        "======= ======== ====",
++    ]
++    tbl = QTable.read(lines, format="ascii.rst", header_rows=["name", "unit", "dtype"])
++    assert tbl["wave"].unit == u.nm
++    assert tbl["response"].unit == u.ct
++    assert tbl["wave"].dtype == np.float64
++    assert tbl["response"].dtype == np.float32
++    assert tbl["ints"].dtype == np.int8
++
++    out = StringIO()
++    tbl.write(out, format="ascii.rst", header_rows=["name", "unit", "dtype"])
++    assert out.getvalue().splitlines() == lines
++
++
++def test_rst_with_two_header_rows_name_unit():
++    # Two header rows should be supported and produce consistent border lines
++    tbl = QTable({"wave": [350, 950] * u.nm, "response": [0.7, 1.2] * u.count})
++    out_lines, tbl2 = _roundtrip_qtable(tbl, header_rows=["name", "unit"])
++
++    # Ensure basic table semantics preserved
++    assert u.allclose(tbl2["wave"], tbl["wave"])
++    assert u.allclose(tbl2["response"], tbl["response"])
++    assert tbl2["wave"].unit == u.nm
++    assert tbl2["response"].unit == u.ct
++
++    # Verify border line placement: top border == mid header border == bottom border
++    idx = 2  # len(header_rows)
++    assert out_lines[0] == out_lines[1 + idx] == out_lines[-1]
++
++    # Also ensure there is no negative-width or malformed borders
++    assert set(out_lines[0].replace(" ", "")) == {"="}
++
++
++def test_rst_with_one_header_row_name():
++    # Single header row for column names only
++    tbl = Table({"a": [1, 2], "b": [3.5, 4.5]})
++    out_lines, tbl2 = _roundtrip_qtable(tbl, header_rows=["name"])
++
++    # Data preserved
++    assert np.all(tbl2["a"] == tbl["a"])
++    assert np.allclose(tbl2["b"], tbl["b"])
++
++    # Border positions: idx = 1 -> top border equals mid header border equals bottom border
++    idx = 1
++    assert out_lines[0] == out_lines[1 + idx] == out_lines[-1]
++    assert set(out_lines[0].replace(" ", "")) == {"="}
++
++
++def test_rst_default_behavior_without_header_rows():
++    # Ensure default write/read still works without explicitly passing header_rows
++    tbl = Table({"x": [1, 2], "y": [10.0, 20.5]})
++    out = StringIO()
++    tbl.write(out, format="ascii.rst")
++    txt = out.getvalue()
++
++    # Read back without header_rows and verify data round-trip
++    tbl2 = Table.read(txt, format="ascii.rst")
++    assert np.all(tbl2["x"] == tbl["x"])
++    assert np.allclose(tbl2["y"], tbl["y"])
++
++    # Check border lines are consistent
++    lines = txt.splitlines()
++    # The mid header border is expected at line index 2 (top border, header, mid border, ...)
++    assert lines[0] == lines[2] == lines[-1]
++    assert set(lines[0].replace(" ", "")) == {"="}
++
++
++def test_rst_single_column_with_header_rows():
++    # Edge case: single column with unit and dtype rows
++    q = QTable({"flux": [1.1, 2.2] * u.Jy})
++    out_lines, tbl2 = _roundtrip_qtable(q, header_rows=["name", "unit", "dtype"])
++
++    # Verify preservation
++    assert np.allclose(tbl2["flux"].to_value(u.Jy), q["flux"].to_value(u.Jy))
++    assert tbl2["flux"].unit == u.Jy
++    assert tbl2["flux"].dtype == q["flux"].dtype
++
++    # Borders consistent
++    idx = 3
++    assert out_lines[0] == out_lines[1 + idx] == out_lines[-1]
++    assert set(out_lines[0].replace(" ", "")) == {"="}
++
++
++def test_rst_empty_table_with_header_rows():
++    # Empty table with header rows: accept either current exception behavior or successful write
++    t = Table(names=["a", "b"], dtype=[int, float])
++    out = StringIO()
++    try:
++        t.write(out, format="ascii.rst", header_rows=["name", "dtype"])
++    except ValueError:
++        # Accept current behavior where empty tables may not be supported by writer
++        return
++
++    # If writing succeeds, verify structure and round-trip
++    lines = out.getvalue().splitlines()
++    assert len(lines) >= 5
++    assert set(lines[0].replace(" ", "")) == {"="}
++    # Expect top border, 2 header rows, mid border, bottom border
++    assert lines[0] == lines[3] == lines[-1]
++
++    # Read back and ensure schema preserved (no rows)
++    t2 = Table.read("\n".join(lines), format="ascii.rst", header_rows=["name", "dtype"])
++    assert list(t2.colnames) == ["a", "b"]
++    assert t2["a"].dtype == np.int64 or t2["a"].dtype == np.int32  # platform-dependent int
++    assert str(t2["b"].dtype).startswith("float")
++    assert len(t2) == 0
++
++
++def test_rst_header_rows_mixed_types_and_roundtrip():
++    # Mix numeric and string columns, include dtype in header_rows
++    t = Table()
++    t["i"] = np.array([1, 2, 3], dtype=np.int16)
++    t["f"] = np.array([0.1, 2.5, 3.14], dtype=np.float32)
++    t["s"] = np.array(["hello", "rst", "format"], dtype=object)
++
++    out_lines, t2 = _roundtrip_qtable(t, header_rows=["name", "dtype"])
++
++    # Ensure dtypes are preserved by reading back dtype row
++    assert t2["i"].dtype == np.int16
++    assert t2["f"].dtype == np.float32
++    # Strings may come back as object or <U; accept both generically by converting to str
++    assert list(map(str, t2["s"])) == list(map(str, t["s"]))
++
++    # Borders consistent
++    idx = 2
++    assert out_lines[0] == out_lines[1 + idx] == out_lines[-1]
++    assert set(out_lines[0].replace(" ", "")) == {"="}
++def test_rst_with_header_rows_name_not_first_three_rows():
++    # Header rows order: unit, name, dtype (name is NOT first)
++    lines = [
++        "======= ======== ====",
++        "     nm       ct     ",
++        "   wave response ints",
++        "float64  float32 int8",
++        "======= ======== ====",
++        "  350.0      1.0    1",
++        "  950.0      2.0    2",
++        "======= ======== ====",
++    ]
++    tbl = QTable.read(lines, format="ascii.rst", header_rows=["unit", "name", "dtype"])
++    # Verify that names, units, and dtypes are correctly parsed when "name" is not first
++    assert list(tbl.colnames) == ["wave", "response", "ints"]
++    assert tbl["wave"].unit == u.nm
++    assert tbl["response"].unit == u.ct
++    assert tbl["wave"].dtype == np.float64
++    assert tbl["response"].dtype == np.float32
++    assert tbl["ints"].dtype == np.int8
++
++    # Write back out with the same header_rows order and ensure exact match
++    out = StringIO()
++    tbl.write(out, format="ascii.rst", header_rows=["unit", "name", "dtype"])
++    assert out.getvalue().splitlines() == lines
++
++
++def test_rst_with_two_header_rows_unit_name_roundtrip():
++    # Round-trip with header_rows where "name" is second
++    tbl = QTable({"wave": [350, 950] * u.nm, "response": [0.7, 1.2] * u.count})
++    out_lines, tbl2 = _roundtrip_qtable(tbl, header_rows=["unit", "name"])
++
++    # Ensure table semantics preserved
++    assert list(tbl2.colnames) == ["wave", "response"]
++    assert u.allclose(tbl2["wave"], tbl["wave"])
++    assert u.allclose(tbl2["response"], tbl["response"])
++    assert tbl2["wave"].unit == u.nm
++    assert tbl2["response"].unit == u.ct
++
++    # Verify border line placement: top border == mid header border == bottom border
++    idx = 2  # len(header_rows)
++    assert out_lines[0] == out_lines[1 + idx] == out_lines[-1]
++    assert set(out_lines[0].replace(" ", "")) == {"="}

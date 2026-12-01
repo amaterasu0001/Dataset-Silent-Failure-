@@ -1,0 +1,223 @@
+diff --git a/inherited_pk_app/__init__.py b/inherited_pk_app/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/inherited_pk_app/models.py b/inherited_pk_app/models.py
+new file mode 100644
+index 0000000000..fb4bc6b54a
+--- /dev/null
++++ b/inherited_pk_app/models.py
+@@ -0,0 +1,2 @@
++from django.db import models
++# empty models module
+diff --git a/inherited_pk_app_big/__init__.py b/inherited_pk_app_big/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/inherited_pk_app_big/models.py b/inherited_pk_app_big/models.py
+new file mode 100644
+index 0000000000..fb4bc6b54a
+--- /dev/null
++++ b/inherited_pk_app_big/models.py
+@@ -0,0 +1,2 @@
++from django.db import models
++# empty models module
+diff --git a/tests/check_framework/test_model_checks_inherited_pk.py b/tests/check_framework/test_model_checks_inherited_pk.py
+new file mode 100644
+index 0000000000..71f5c03bc2
+--- /dev/null
++++ b/tests/check_framework/test_model_checks_inherited_pk.py
+@@ -0,0 +1,195 @@
++from unittest import mock
++
++from django.apps import AppConfig
++from django.core import checks
++from django.db import models
++from django.test import SimpleTestCase, override_settings
++from django.test.utils import isolate_apps, override_system_checks
++
++
++class InheritedPkAppConfig(AppConfig):
++    name = 'inherited_pk_app'
++
++
++class InheritedPkAppConfigBig(AppConfig):
++    name = 'inherited_pk_app_big'
++    default_auto_field = 'django.db.models.BigAutoField'
++
++
++def mocked_is_overridden(self, setting):
++    # Force treating DEFAULT_AUTO_FIELD = 'django.db.models.AutoField' as not overridden.
++    return (
++        setting != 'DEFAULT_AUTO_FIELD' or
++        self.DEFAULT_AUTO_FIELD != 'django.db.models.AutoField'
++    )
++
++
++@mock.patch('django.conf.UserSettingsHolder.is_overridden', mocked_is_overridden)
++@override_settings(DEFAULT_AUTO_FIELD='django.db.models.AutoField')
++@isolate_apps('tests.check_framework.test_model_checks_inherited_pk.InheritedPkAppConfig', attr_name='apps')
++@override_system_checks([checks.model_checks.check_all_models])
++class InheritedPkModelChecksTests(SimpleTestCase):
++    def _get_w042(self, app_configs):
++        return [m for m in checks.run_checks(app_configs=app_configs) if m.id == 'models.W042']
++
++    def test_multi_level_explicit_inherited_pk(self):
++        class Base(models.Model):
++            id = models.AutoField(primary_key=True)
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class Child(Base):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class GrandChild(Child):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        self.assertEqual(warnings, [])
++
++    def test_multi_level_auto_created_inherited_pk_warn_only_parent(self):
++        class Base(models.Model):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class Child(Base):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class GrandChild(Child):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        objs = {w.obj for w in warnings}
++        self.assertIn(Base, objs)
++        self.assertNotIn(Child, objs)
++        self.assertNotIn(GrandChild, objs)
++
++    def test_abstract_base_explicit_pk_inherited(self):
++        class AbstractBase(models.Model):
++            uid = models.UUIDField(primary_key=True)
++            class Meta:
++                abstract = True
++                app_label = 'inherited_pk_app'
++
++        class Concrete(AbstractBase):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        self.assertEqual(warnings, [])
++
++    def test_child_parent_link_custom_name_no_warning(self):
++        class Parent(models.Model):
++            id = models.AutoField(primary_key=True)
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class Child(Parent):
++            base_link = models.OneToOneField(Parent, on_delete=models.CASCADE, parent_link=True)
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        self.assertEqual(warnings, [])
++
++    def test_child_non_parent_link_one_to_one_warn_for_child(self):
++        class Parent(models.Model):
++            id = models.AutoField(primary_key=True)
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class Child(models.Model):
++            parent = models.OneToOneField(Parent, on_delete=models.CASCADE)
++            class Meta:
++                app_label = 'inherited_pk_app'
++            # Child doesn't define pk -> auto-created pk should raise W042.
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        objs = {w.obj for w in warnings}
++        self.assertIn(Child, objs)
++        self.assertNotIn(Parent, objs)
++
++    def test_two_children_of_auto_parent_warn_once_for_parent(self):
++        class Parent(models.Model):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class ChildA(Parent):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class ChildB(Parent):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        objs = {w.obj for w in warnings}
++        self.assertIn(Parent, objs)
++        self.assertNotIn(ChildA, objs)
++        self.assertNotIn(ChildB, objs)
++
++    @override_settings(DEFAULT_AUTO_FIELD='django.db.models.BigAutoField')
++    def test_default_auto_field_override_suppresses_w042_inheritance(self):
++        class Parent(models.Model):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class Child(Parent):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        self.assertEqual(warnings, [])
++
++    def test_proxy_model_only_parent_warns(self):
++        class Base(models.Model):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class ProxyBase(Base):
++            class Meta:
++                proxy = True
++                app_label = 'inherited_pk_app'
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        objs = {w.obj for w in warnings}
++        self.assertIn(Base, objs)
++        self.assertTrue(objs.issubset({Base, ProxyBase}))
++
++    def test_inherited_explicit_parent_link_multi_level(self):
++        class Parent(models.Model):
++            id = models.BigAutoField(primary_key=True)
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class Child(Parent):
++            parent_ptr = models.OneToOneField(Parent, on_delete=models.CASCADE, parent_link=True)
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        class GrandChild(Child):
++            class Meta:
++                app_label = 'inherited_pk_app'
++
++        warnings = self._get_w042(self.apps.get_app_configs())
++        self.assertEqual(warnings, [])
++
++
++@override_system_checks([checks.model_checks.check_all_models])
++@isolate_apps('tests.check_framework.test_model_checks_inherited_pk.InheritedPkAppConfigBig', kwarg_name='apps')
++def test_app_config_default_auto_field_override_inheritance(apps):
++    class Parent(models.Model):
++        class Meta:
++            app_label = 'inherited_pk_app_big'
++
++    class Child(Parent):
++        class Meta:
++            app_label = 'inherited_pk_app_big'
++
++    # AppConfig.default_auto_field is BigAutoField for InheritedPkAppConfigBig, so there should be no W042.
++    warnings = [m for m in checks.run_checks(app_configs=apps.get_app_configs()) if m.id == 'models.W042']
++    assert warnings == []

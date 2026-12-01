@@ -1,0 +1,145 @@
+diff --git a/lib/matplotlib/tests/test_rc_context_backend_behavior.py b/lib/matplotlib/tests/test_rc_context_backend_behavior.py
+new file mode 100644
+index 0000000000..d0165bf201
+--- /dev/null
++++ b/lib/matplotlib/tests/test_rc_context_backend_behavior.py
+@@ -0,0 +1,139 @@
++import pytest
++import matplotlib as mpl
++import matplotlib.pyplot as plt
++from matplotlib import get_backend
++
++def _snapshot_gcf():
++    gcf = plt._pylab_helpers.Gcf
++    # Return a tuple of (id, keys list, length) to avoid comparing reprs with memory addresses
++    return (id(gcf), frozenset(gcf.figs.keys()), len(gcf.figs))
++
++def _cleanup_figs():
++    try:
++        plt.close('all')
++    except Exception:
++        pass
++
++@pytest.fixture(autouse=True)
++def clean_state():
++    # Ensure a clean pyplot/Gcf state before and after each test
++    _cleanup_figs()
++    yield
++    _cleanup_figs()
++
++def test_no_backend_reset_rccontext_assignment():
++    # Original test case: backend changed inside rc_context by assignment should persist
++    original_backend = mpl.rcParams['backend']
++    assert original_backend != 'module://aardvark'
++    try:
++        with mpl.rc_context():
++            mpl.rcParams['backend'] = 'module://aardvark'
++        assert mpl.rcParams['backend'] == 'module://aardvark'
++    finally:
++        mpl.rcParams['backend'] = original_backend
++
++def test_no_backend_reset_rccontext_rcdict():
++    # Setting backend via rc dict argument should also persist after context exit
++    original_backend = mpl.rcParams['backend']
++    assert original_backend != 'module://aardvark'
++    try:
++        with mpl.rc_context(rc={'backend': 'module://aardvark'}):
++            # Inside context, backend applied
++            assert mpl.rcParams['backend'] == 'module://aardvark'
++        # After exit, backend is not reset by rc_context
++        assert mpl.rcParams['backend'] == 'module://aardvark'
++    finally:
++        mpl.rcParams['backend'] = original_backend
++
++def test_rccontext_restores_non_backend_params_but_not_backend():
++    # Other params should be restored, but backend should remain changed
++    original_backend = mpl.rcParams['backend']
++    original_lw = mpl.rcParams['lines.linewidth']
++    try:
++        with mpl.rc_context(rc={'lines.linewidth': original_lw + 1}):
++            # Change backend inside context
++            mpl.rcParams['backend'] = 'module://aardvark'
++            assert mpl.rcParams['lines.linewidth'] == original_lw + 1
++            assert mpl.rcParams['backend'] == 'module://aardvark'
++        # After exit: linewidth restored, backend persists
++        assert mpl.rcParams['lines.linewidth'] == original_lw
++        assert mpl.rcParams['backend'] == 'module://aardvark'
++    finally:
++        mpl.rcParams['backend'] = original_backend
++        mpl.rcParams['lines.linewidth'] = original_lw
++
++def test_backend_from_rcfile_persists(tmp_path):
++    # rc_context with fname that sets backend should not reset backend after exit.
++    # This test is robust to environments that prevent backend changes via rcfile.
++    original_backend = mpl.rcParams['backend']
++    rcfile = tmp_path / "test_backend.rc"
++    # Provide both backend and another rcParam; backend application may be environment-dependent.
++    rcfile.write_text("backend : pdf\nlines.linewidth : 4\n")
++    try:
++        with mpl.rc_context(fname=str(rcfile)):
++            backend_in_context = mpl.rcParams['backend']
++            assert mpl.rcParams['lines.linewidth'] == 4
++        # Backend value from inside the context should persist after exit,
++        # while other params are restored.
++        assert mpl.rcParams['backend'] == backend_in_context
++        assert mpl.rcParams['lines.linewidth'] != 4
++    finally:
++        mpl.rcParams['backend'] = original_backend
++
++def test_get_backend_does_not_clear_gcf_after_rc_context_figure():
++    # Reproduce the bug scenario: first figure created under rc_context,
++    # get_backend should not clear Gcf.figs
++    original_backend = mpl.rcParams['backend']
++    try:
++        with mpl.rc_context():
++            fig = plt.figure()
++            # Ensure this is the first/only figure
++            snap_inside = _snapshot_gcf()
++            assert snap_inside[2] == 1
++        # After context exit, snapshot before calling get_backend
++        before = _snapshot_gcf()
++        assert before[2] == 1
++        # Calling get_backend should not clear figures
++        get_backend()
++        after = _snapshot_gcf()
++        # Do not enforce object identity or ordering; just ensure same figures remain
++        assert after[2] == before[2]
++        assert set(after[1]) == set(before[1])
++        # And we can still close the figure by reference
++        plt.close(fig)
++        final = _snapshot_gcf()
++        assert final[2] == 0
++    finally:
++        mpl.rcParams['backend'] = original_backend
++
++def test_nested_rc_context_backend_persists_and_other_restore():
++    original_backend = mpl.rcParams['backend']
++    original_color = mpl.rcParams['lines.color']
++    try:
++        with mpl.rc_context(rc={'lines.color': 'red'}):
++            assert mpl.rcParams['lines.color'] == 'red'
++            with mpl.rc_context(rc={'backend': 'module://aardvark'}):
++                assert mpl.rcParams['backend'] == 'module://aardvark'
++                assert mpl.rcParams['lines.color'] == 'red'
++            # After inner exit: backend persists; outer still active for color
++            assert mpl.rcParams['backend'] == 'module://aardvark'
++            assert mpl.rcParams['lines.color'] == 'red'
++        # After outer exit: color restored; backend still persists
++        assert mpl.rcParams['lines.color'] == original_color
++        assert mpl.rcParams['backend'] == 'module://aardvark'
++    finally:
++        mpl.rcParams['backend'] = original_backend
++        mpl.rcParams['lines.color'] = original_color
++
++
++def test_rccontext_restores_interactive_param():
++    # 'interactive' should be restored after exiting rc_context,
++    # unlike 'backend' which should persist.
++    original_interactive = mpl.rcParams['interactive']
++    try:
++        with mpl.rc_context(rc={'interactive': not original_interactive}):
++            assert mpl.rcParams['interactive'] == (not original_interactive)
++        # After exit, interactive must be restored to original
++        assert mpl.rcParams['interactive'] == original_interactive
++    finally:
++        mpl.rcParams['interactive'] = original_interactive

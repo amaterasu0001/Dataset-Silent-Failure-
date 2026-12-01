@@ -1,0 +1,186 @@
+diff --git a/xarray/tests/test_coarsen_construct_extra.py b/xarray/tests/test_coarsen_construct_extra.py
+new file mode 100644
+index 00000000..4e0524de
+--- /dev/null
++++ b/xarray/tests/test_coarsen_construct_extra.py
+@@ -0,0 +1,180 @@
++import numpy as np
++import pytest
++import xarray as xr
++
++from . import assert_identical, has_dask, raise_if_dask_computes
++
++
++class TestCoarsenConstructExtra:
++    def test_coarsen_construct_keeps_all_coords_dataarray_unindexed_dim(self):
++        # time is an unindexed dimension (no "time" coord), with multiple non-dim coords
++        da = xr.DataArray(np.arange(24), dims=["time"], name="T")
++        # non-dimensional 1D coords along time
++        da = da.assign_coords(day=365 * da, aux=2 * da)
++        # scalar coord
++        da = da.assign_coords(const=42)
++
++        result = da.coarsen(time=12).construct(time=("year", "month"))
++
++        # All original coords should be preserved as coords after construct
++        assert set(da.coords) == set(result.coords)
++
++        # Coordinates that depended on the coarsened dim should reshape to (year, month)
++        for name in ["day", "aux"]:
++            assert result.coords[name].dims == ("year", "month")
++        # Scalar coords remain scalar
++        assert result.coords["const"].dims == ()
++
++        # Variable is still the same apart from reshaping dims
++        assert result.name == da.name
++        assert result.dims == ("year", "month")
++
++    def test_coarsen_construct_keeps_all_coords_dataset_unindexed_dim(self):
++        da = xr.DataArray(np.arange(24), dims=["time"])
++        da = da.assign_coords(day=365 * da, aux=2 * da, const=42)
++        ds = da.to_dataset(name="T")
++
++        result = ds.coarsen(time=12).construct(time=("year", "month"))
++
++        # All original coords should be preserved as coords after construct
++        assert set(ds.coords) == set(result.coords)
++
++        # Check reshaped dims for the coords along time
++        assert result.coords["day"].dims == ("year", "month")
++        assert result.coords["aux"].dims == ("year", "month")
++        assert result.coords["const"].dims == ()
++
++        # Data variable reshaped as expected
++        assert result["T"].dims == ("year", "month")
++
++    def test_coarsen_construct_keeps_coords_multiple_dims_and_nondim_coords(self):
++        # Build a Dataset with two coarsening dimensions and nondimensional coords on both
++        x = np.arange(10)
++        t = np.arange(24)
++        data = np.arange(10 * 24).reshape(10, 24)
++
++        ds = xr.Dataset(
++            data_vars={"Z": (("x", "time"), data)},
++            coords={
++                # Keep "time" as unindexed dim (no explicit "time" coord)
++                # Provide non-dim coords
++                "day": ("time", 365 * t),
++                "x2": ("x", 2 * x),
++                "const": 1,
++            },
++        )
++
++        expected_coord_names = set(ds.coords)
++
++        result = ds.coarsen(time=12, x=5).construct(
++            time=("year", "month"), x=("x", "x_reshaped")
++        )
++
++        # Ensure all coords are preserved
++        assert set(result.coords) == expected_coord_names
++
++        # Check dims of reshaped coords
++        assert result.coords["day"].dims == ("year", "month")
++        assert result.coords["x2"].dims == ("x", "x_reshaped")
++        assert result.coords["const"].dims == ()
++
++        # Check data var dims as well
++        assert result["Z"].dims == ("x", "x_reshaped", "year", "month")
++
++    def test_coarsen_construct_keep_attrs_false_still_keeps_coords(self):
++        da = xr.DataArray(np.arange(24), dims=["time"], name="T")
++        da = da.assign_coords(day=365 * da, aux=2 * da, scalar=0)
++
++        res = da.coarsen(time=12).construct(time=("year", "month"), keep_attrs=False)
++
++        # keep_attrs should not affect which variables are coords
++        assert set(res.coords) == set(da.coords)
++
++        # Ensure reshaping of coordinate dims is correct
++        assert res.coords["day"].dims == ("year", "month")
++        assert res.coords["aux"].dims == ("year", "month")
++        assert res.coords["scalar"].dims == ()
++
++    def test_construct_kwargs_form_dataset_multi_vars(self):
++        # Cover path using kwargs form (not dict) and kwargs form
++        # Also exercises iteration over multiple data_vars with differing dims
++        x = np.arange(10)
++        t = np.arange(24)
++        y = np.arange(6)
++        ds = xr.Dataset(
++            data_vars={
++                "A": (("x", "time"), np.arange(10 * 24).reshape(10, 24)),
++                "B": (("x",), x),               # only along x
++                "C": (("time",), t),            # only along time
++                "D": (("y",), y),               # unrelated dim
++            },
++            coords={
++                # Do not set 'x' as a coordinate to avoid index-coordinate conflicts after construct
++                "time": t,
++                "y": y,
++                "aux_t": ("time", 2 * t),      # nondim coord along time
++                "aux_x": ("x", 3 * x),         # nondim coord along x
++            },
++        )
++        # Use stride to ensure strides mapping code path is exercised; dims divisible
++        # Coarsen windows: time=12, x=5; strides: time=6, x=5 (single window step)
++        result = ds.coarsen(time=12, x=5).construct(
++            time=("year", "month"), x=("x", "x_reshaped")
++        )
++        # Check that dimensions were reshaped as requested
++        assert result["A"].dims == ("x", "x_reshaped", "year", "month")
++        # Variables not involving one of the coarsened dims should be expanded only along that dim
++        assert result["B"].dims == ("x", "x_reshaped")
++        assert result["C"].dims == ("year", "month")
++        assert result["D"].dims == ("y",)
++        # Coordinates preserved and reshaped appropriately
++        assert "aux_t" in result.coords and result.coords["aux_t"].dims == ("year", "month")
++        assert "aux_x" in result.coords and result.coords["aux_x"].dims == ("x", "x_reshaped")
++
++    @pytest.mark.skipif(not has_dask, reason="dask not available")
++    def test_coarsen_construct_with_dask_no_compute_and_keeps_coords(self):
++        da = xr.DataArray(np.arange(24), dims=["time"], name="T")
++        da = da.assign_coords(day=365 * da, aux=2 * da, scalar=0)
++        da = da.chunk({"time": 10})
++
++        with raise_if_dask_computes():
++            res = da.coarsen(time=12).construct(time=("year", "month"))
++
++        assert set(res.coords) == set(da.coords)
++        assert res.coords["day"].dims == ("year", "month")
++        assert res.coords["aux"].dims == ("year", "month")
++        assert res.coords["scalar"].dims == ()
++
++    def test_coarsen_construct_keeps_coords_when_window_dim_is_indexed(self):
++        # Same as first test but with "time" explicitly present as an indexed coord
++        t = np.arange(24)
++        da = xr.DataArray(t, dims=["time"], coords={"time": t}, name="T")
++        # nondimensional coord with same dims and a scalar one
++        da = da.assign_coords(day=365 * da, const=7)
++
++        res = da.coarsen(time=12).construct(time=("year", "month"))
++
++        # All nondimensional coords must be kept
++        assert set(res.coords) == set(da.coords)
++
++        # "day" is reshaped; "const" remains scalar; "time" is reshaped as well
++        assert res.coords["day"].dims == ("year", "month")
++        assert res.coords["time"].dims == ("year", "month")
++        assert res.coords["const"].dims == ()
++    def test_coarsen_construct_keep_attrs_false_still_keeps_coords_dataset(self):
++        da = xr.DataArray(np.arange(24), dims=["time"])
++        da = da.assign_coords(day=365 * da, aux=2 * da, scalar=0)
++        ds = da.to_dataset(name="T")
++
++        res = ds.coarsen(time=12).construct(time=("year", "month"), keep_attrs=False)
++
++        # keep_attrs should not control coordinate preservation; all original coords should remain
++        assert set(res.coords) == set(ds.coords)
++
++        # Ensure reshaping of coordinate dims is correct
++        assert res.coords["day"].dims == ("year", "month")
++        assert res.coords["aux"].dims == ("year", "month")
++        assert res.coords["scalar"].dims == ()
++
++        # Data variable reshaped as expected
++        assert res["T"].dims == ("year", "month")

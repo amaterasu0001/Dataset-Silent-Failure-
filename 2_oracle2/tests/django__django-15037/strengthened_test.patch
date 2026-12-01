@@ -1,0 +1,108 @@
+diff --git a/tests/inspectdb/test_to_field_foreign_keys.py b/tests/inspectdb/test_to_field_foreign_keys.py
+new file mode 100644
+index 0000000000..7c9dc9471c
+--- /dev/null
++++ b/tests/inspectdb/test_to_field_foreign_keys.py
+@@ -0,0 +1,102 @@
++from io import StringIO
++
++from django.core.management import call_command
++from django.db import connection
++from django.test import TestCase, skipUnlessDBFeature
++
++
++class InspectDBToFieldForeignKeyTests(TestCase):
++    @skipUnlessDBFeature('can_introspect_foreign_keys')
++    def test_fk_to_non_pk_field_generates_to_field(self):
++        with connection.cursor() as cursor:
++            cursor.execute('CREATE TABLE inspectdb_fktofield_foo (id integer PRIMARY KEY, other_id integer UNIQUE)')
++            cursor.execute(
++                'CREATE TABLE inspectdb_fktofield_bar ('
++                'id integer PRIMARY KEY, '
++                'other_id integer, '
++                'FOREIGN KEY(other_id) REFERENCES inspectdb_fktofield_foo(other_id)'
++                ')'
++            )
++        try:
++            out = StringIO()
++            call_command('inspectdb', 'inspectdb_fktofield_bar', stdout=out)
++            output = out.getvalue()
++            # Ensure model for bar is generated and FK uses to_field.
++            self.assertIn('class InspectdbFktofieldBar(models.Model):', output)
++            self.assertIn("models.ForeignKey(", output)
++            self.assertIn("to_field='other_id'", output)
++            # Should not be OneToOneField (no unique on referencing column).
++            self.assertNotIn('OneToOneField(', output)
++        finally:
++            with connection.cursor() as cursor:
++                cursor.execute('DROP TABLE IF EXISTS inspectdb_fktofield_bar')
++                cursor.execute('DROP TABLE IF EXISTS inspectdb_fktofield_foo')
++
++    @skipUnlessDBFeature('can_introspect_foreign_keys')
++    def test_fk_to_pk_field_does_not_generate_to_field(self):
++        with connection.cursor() as cursor:
++            cursor.execute('CREATE TABLE inspectdb_fktofield2_foo (id integer PRIMARY KEY, other integer)')
++            cursor.execute(
++                'CREATE TABLE inspectdb_fktofield2_bar ('
++                'id integer PRIMARY KEY, '
++                'foo_id integer, '
++                'FOREIGN KEY(foo_id) REFERENCES inspectdb_fktofield2_foo(id)'
++                ')'
++            )
++        try:
++            out = StringIO()
++            call_command('inspectdb', 'inspectdb_fktofield2_bar', stdout=out)
++            output = out.getvalue()
++            # Should be a normal ForeignKey without to_field since it targets PK.
++            self.assertIn('class InspectdbFktofield2Bar(models.Model):', output)
++            self.assertIn('models.ForeignKey(', output)
++            self.assertNotIn('to_field=', output)
++        finally:
++            with connection.cursor() as cursor:
++                cursor.execute('DROP TABLE IF EXISTS inspectdb_fktofield2_bar')
++                cursor.execute('DROP TABLE IF EXISTS inspectdb_fktofield2_foo')
++
++    @skipUnlessDBFeature('can_introspect_foreign_keys')
++    def test_self_fk_to_non_pk_field_generates_to_field_and_self_rel(self):
++        with connection.cursor() as cursor:
++            cursor.execute(
++                'CREATE TABLE inspectdb_self_fktofield ('
++                'id integer PRIMARY KEY, '
++                'code integer UNIQUE, '
++                'parent_code integer, '
++                'FOREIGN KEY(parent_code) REFERENCES inspectdb_self_fktofield(code)'
++                ')'
++            )
++        try:
++            out = StringIO()
++            call_command('inspectdb', 'inspectdb_self_fktofield', stdout=out)
++            output = out.getvalue()
++            # Should reference self and include to_field to non-PK unique column.
++            self.assertIn('class InspectdbSelfFktofield(models.Model):', output)
++            self.assertIn("models.ForeignKey('self', models.DO_NOTHING", output)
++            self.assertIn("to_field='code'", output)
++        finally:
++            with connection.cursor() as cursor:
++                cursor.execute('DROP TABLE IF EXISTS inspectdb_self_fktofield')
++    def test_get_relations_not_implemented(self):
++        # Exercise the code path where get_relations() isn't implemented and
++        # inspectdb falls back to an empty relations mapping.
++        from unittest import mock
++        with mock.patch.object(connection.introspection, 'get_relations', side_effect=NotImplementedError):
++            out = StringIO()
++            call_command('inspectdb', 'inspectdb_people', stdout=out)
++            output = out.getvalue()
++            # Model is still generated; relations are treated as empty.
++            self.assertIn('class InspectdbPeople(models.Model):', output)
++
++class InspectDBToFieldFallbackTests(TestCase):
++    def test_get_relations_not_implemented(self):
++        # Exercise the code path where get_relations() isn't implemented and
++        # inspectdb falls back to an empty relations mapping.
++        from unittest import mock
++        with mock.patch.object(connection.introspection, 'get_relations', side_effect=NotImplementedError):
++            out = StringIO()
++            call_command('inspectdb', 'inspectdb_people', stdout=out)
++            output = out.getvalue()
++            # Model is still generated; relations are treated as empty.
++            self.assertIn('class InspectdbPeople(models.Model):', output)

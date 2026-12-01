@@ -1,0 +1,184 @@
+diff --git a/tests/model_inheritance_regress/tests.py b/tests/model_inheritance_regress/tests.py
+index 6c593d4521..f0a5e44fe6 100644
+--- a/tests/model_inheritance_regress/tests.py
++++ b/tests/model_inheritance_regress/tests.py
+@@ -667,3 +667,179 @@ class ModelInheritanceTest(TestCase):
+             Politician.objects.get(pk=c1.politician_ptr_id).title,
+             "senator 1",
+         )
++
++    def test_mti_update_parent_through_child(self):
++        # Original regression: updating a parent field via child queryset.update()
++        # should only affect the parent's rows related to the child instances.
++        Politician.objects.create(title="p-only-1")
++        Politician.objects.create(title="p-only-2")
++        Congressman.objects.create(state="PA", name="John", title="rep 1")
++        Congressman.objects.create(state="NY", name="Jane", title="rep 2")
++
++        updated = Congressman.objects.update(title="senator 1")
++        self.assertEqual(updated, 2)
++        # Only congressmen-related politicians are updated.
++        self.assertEqual(
++            sorted(Politician.objects.values_list("title", flat=True)),
++            ["p-only-1", "p-only-2", "senator 1", "senator 1"],
++        )
++        # Child queryset exposes updated field.
++        self.assertEqual(
++            sorted(Congressman.objects.values_list("title", flat=True)),
++            ["senator 1", "senator 1"],
++        )
++
++    def test_mti_update_parent_through_child_filtered(self):
++        # Filtered update should only touch matching children and their parents.
++        c1 = Congressman.objects.create(state="PA", name="John", title="rep 1")
++        c2 = Congressman.objects.create(state="NY", name="Jane", title="rep 2")
++        # Extra unrelated politicians.
++        p_extra = Politician.objects.create(title="p-only-1")
++
++        updated = Congressman.objects.filter(state="PA").update(title="updated")
++        self.assertEqual(updated, 1)
++
++        # Only c1's Politician row has changed.
++        self.assertEqual(
++            Politician.objects.get(pk=c1.politician_id).title,
++            "updated",
++        )
++        self.assertEqual(
++            Politician.objects.get(pk=c2.politician_id).title,
++            "rep 2",
++        )
++        self.assertEqual(Politician.objects.get(pk=p_extra.pk).title, "p-only-1")
++
++    def test_mti_update_grand_parent_through_child(self):
++        # Original regression: updating a grandparent (Politician) field through
++        # a grandchild (Senator) queryset should work and not affect unrelated rows.
++        Politician.objects.create(title="p-only-1")
++        Senator.objects.create(state="PA", name="John", title="old 1")
++        Senator.objects.create(state="NY", name="Jane", title="old 2")
++
++        updated = Senator.objects.update(title="senator 1")
++        self.assertEqual(updated, 2)
++
++        # All senators' politician rows updated, extra politician untouched.
++        self.assertEqual(Politician.objects.count(), 3)
++        self.assertEqual(Politician.objects.filter(title="p-only-1").count(), 1)
++        self.assertEqual(Politician.objects.filter(title="senator 1").count(), 2)
++        self.assertEqual(
++            sorted(Senator.objects.values_list("title", flat=True)),
++            ["senator 1", "senator 1"],
++        )
++
++    def test_mti_update_grand_parent_through_child_filtered(self):
++        # Filtered grandchild update only changes the matching ancestor rows.
++        s1 = Senator.objects.create(state="PA", name="John", title="old 1")
++        s2 = Senator.objects.create(state="NY", name="Jane", title="old 2")
++
++        updated = Senator.objects.filter(state="PA").update(title="updated")
++        self.assertEqual(updated, 1)
++
++        self.assertEqual(Politician.objects.get(pk=s1.politician_id).title, "updated")
++        self.assertEqual(Politician.objects.get(pk=s2.politician_id).title, "old 2")
++
++    def test_mti_update_multiple_levels_and_unrelated_rows(self):
++        # Ensure updates through mixed MTI trees don't leak to unrelated rows.
++        # Plain politicians.
++        p1 = Politician.objects.create(title="plain 1")
++        p2 = Politician.objects.create(title="plain 2")
++        # One congressman and one senator.
++        c = Congressman.objects.create(state="PA", name="John", title="rep 1")
++        s = Senator.objects.create(state="NY", name="Jane", title="sen 1")
++
++        # Update only senators.
++        updated = Senator.objects.update(title="updated sen")
++        self.assertEqual(updated, 1)
++
++        # Senator's ancestor updated.
++        self.assertEqual(
++            Politician.objects.get(pk=s.politician_id).title,
++            "updated sen",
++        )
++        # Congressman and plain politicians unaffected.
++        self.assertEqual(
++            Politician.objects.get(pk=c.politician_id).title,
++            "rep 1",
++        )
++        self.assertEqual(Politician.objects.get(pk=p1.pk).title, "plain 1")
++        self.assertEqual(Politician.objects.get(pk=p2.pk).title, "plain 2")
++
++    def test_mti_update_parent_and_child_fields_together(self):
++        # Updating both a parent (Politician) field and a child (Congressman)
++        # field in a single queryset.update() should apply each change to the
++        # correct table and instances.
++        c1 = Congressman.objects.create(state="PA", name="John", title="rep 1")
++        c2 = Congressman.objects.create(state="NY", name="Jane", title="rep 2")
++
++        updated = Congressman.objects.update(title="new title", state="ZZ")
++        self.assertEqual(updated, 2)
++
++        self.assertEqual(
++            sorted(Congressman.objects.values_list("state", flat=True)),
++            ["ZZ", "ZZ"],
++        )
++        # Politician title is updated via related update mechanism.
++        self.assertEqual(
++            sorted(
++                Politician.objects.filter(
++                    pk__in=[c1.politician_id, c2.politician_id]
++                ).values_list("title", flat=True)
++            ),
++            ["new title", "new title"],
++        )
++
++    def test_mti_update_does_not_touch_other_mti_tree(self):
++        # Ensure that related_ids mapping is per-model and doesn't cause updates
++        # across different MTI trees.
++        # First MTI tree: Person/Politician/Congressman.
++        c = Congressman.objects.create(state="PA", name="John", title="rep 1")
++        # Second MTI tree: Place/Restaurant.
++        r = Restaurant.objects.create(
++            name="Guido's House of Pasta",
++            address="944 W. Fullerton",
++            serves_hot_dogs=True,
++            serves_pizza=False,
++        )
++
++        # Updating congressmen must not affect restaurants or places.
++        Congressman.objects.update(title="updated")
++
++        self.assertEqual(
++            Politician.objects.get(pk=c.politician_id).title,
++            "updated",
++        )
++        self.assertEqual(
++            Restaurant.objects.get(pk=r.pk).serves_hot_dogs,
++            True,
++        )
++        self.assertEqual(
++            Place.objects.get(pk=r.pk).name,
++            "Guido's House of Pasta",
++        )
++    def test_mti_update_two_parents_fields_together(self):
++        # Updating two parent fields (Person.name and Politician.title) through
++        # a child queryset.update() should update both ancestors for matching children.
++        c1 = Congressman.objects.create(state="PA", name="John", title="rep 1")
++        c2 = Congressman.objects.create(state="NY", name="Jane", title="rep 2")
++        # Extra unrelated ancestors to ensure no leakage.
++        p_extra = Politician.objects.create(title="p-only")
++        person_extra = Person.objects.create(name="person-only")
++
++        updated = Congressman.objects.update(name="NewName", title="NewTitle")
++        self.assertEqual(updated, 2)
++
++        # Both ancestors updated for the congressmen.
++        self.assertEqual(
++            sorted(Person.objects.filter(pk__in=[c1.pk, c2.pk]).values_list("name", flat=True)),
++            ["NewName", "NewName"],
++        )
++        self.assertEqual(
++            sorted(Politician.objects.filter(pk__in=[c1.politician_id, c2.politician_id]).values_list("title", flat=True)),
++            ["NewTitle", "NewTitle"],
++        )
++
++        # Unrelated ancestors unchanged.
++        self.assertEqual(Politician.objects.get(pk=p_extra.pk).title, "p-only")
++        self.assertEqual(Person.objects.get(pk=person_extra.pk).name, "person-only")

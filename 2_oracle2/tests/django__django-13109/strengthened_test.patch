@@ -1,0 +1,255 @@
+diff --git a/tests/fk_base_manager/__init__.py b/tests/fk_base_manager/__init__.py
+new file mode 100644
+index 0000000000..696eca3f71
+--- /dev/null
++++ b/tests/fk_base_manager/__init__.py
+@@ -0,0 +1 @@
++# Test app for ForeignKey validation using base manager.
+diff --git a/tests/fk_base_manager/models.py b/tests/fk_base_manager/models.py
+new file mode 100644
+index 0000000000..593ab18ca8
+--- /dev/null
++++ b/tests/fk_base_manager/models.py
+@@ -0,0 +1,47 @@
++
++from django.db import models
++
++class ArchivedFilterManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        return qs.filter(archived=False)
++
++class Writer(models.Model):
++    name = models.CharField(max_length=50)
++    archived = models.BooleanField(default=False)
++    objects = ArchivedFilterManager()
++
++    class Meta:
++        ordering = ('name',)
++
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    archived = models.BooleanField(default=False)
++    objects = ArchivedFilterManager()
++
++class Article(models.Model):
++    headline = models.CharField(max_length=100)
++    slug = models.SlugField()
++    pub_date = models.DateField()
++    writer = models.ForeignKey(Writer, on_delete=models.CASCADE)
++    article = models.TextField()
++
++class LimitedArticle(models.Model):
++    title = models.CharField(max_length=100)
++    writer = models.ForeignKey(Writer, on_delete=models.CASCADE, limit_choices_to={'archived': False})
++
++class Tag(models.Model):
++    code = models.CharField(max_length=20, unique=True)
++    archived = models.BooleanField(default=False)
++    objects = ArchivedFilterManager()
++
++class Item(models.Model):
++    name = models.CharField(max_length=100)
++    tag = models.ForeignKey(Tag, to_field='code', on_delete=models.CASCADE, related_name='items')
++
++class Profile(models.Model):
++    author = models.OneToOneField(Author, on_delete=models.CASCADE)
++
++class NullableFKModel(models.Model):
++    name = models.CharField(max_length=50)
++    writer = models.ForeignKey(Writer, null=True, blank=True, on_delete=models.SET_NULL)
+diff --git a/tests/fk_base_manager/tests.py b/tests/fk_base_manager/tests.py
+new file mode 100644
+index 0000000000..0d830d6497
+--- /dev/null
++++ b/tests/fk_base_manager/tests.py
+@@ -0,0 +1,189 @@
++
++import datetime
++from django import forms
++from django.core.exceptions import ValidationError
++from django.test import TestCase
++
++from .models import (
++    Article, Writer, Author, LimitedArticle, Tag, Item, Profile, NullableFKModel
++)
++
++class ForeignKeyBaseManagerValidationTests(TestCase):
++    def test_modelform_default_manager_excludes_archived(self):
++        class ArticleForm(forms.ModelForm):
++            class Meta:
++                model = Article
++                fields = '__all__'
++
++        w = Writer._base_manager.create(name='Archived Writer', archived=True)
++        data = {
++            'headline': 'My Article',
++            'slug': 'my-article',
++            'pub_date': datetime.date.today(),
++            'writer': w.pk,
++            'article': 'lorem ipsum',
++        }
++        form = ArticleForm(data)
++        self.assertIs(form.is_valid(), False)
++        # Don't rely on exact error message text; just ensure an error exists for the field.
++        self.assertIn('writer', form.errors)
++        self.assertTrue(form.errors['writer'])
++
++    def test_modelform_overridden_queryset_allows_archived(self):
++        class ArticleForm(forms.ModelForm):
++            class Meta:
++                model = Article
++                fields = '__all__'
++            def __init__(self, *args, **kwargs):
++                super().__init__(*args, **kwargs)
++                # Allow archived writers via base manager.
++                self.fields['writer'].queryset = Writer._base_manager.all()
++
++        w = Writer._base_manager.create(name='Archived Writer', archived=True)
++        data = {
++            'headline': 'My Article',
++            'slug': 'my-article',
++            'pub_date': datetime.date.today(),
++            'writer': w.pk,
++            'article': 'lorem ipsum',
++        }
++        form = ArticleForm(data)
++        self.assertIs(form.is_valid(), True)
++        obj = form.save()
++        self.assertEqual(obj.writer, w)
++
++    def test_model_full_clean_validates_fk_via_base_manager(self):
++        # Archived author should be valid when set on a model's FK.
++        a = Author._base_manager.create(name='Archived Author', archived=True)
++        article = Article(
++            headline='Head',
++            slug='head',
++            pub_date=datetime.date.today(),
++            writer=Writer._base_manager.create(name='Active Writer', archived=False),
++            article='content',
++        )
++        # Change writer to archived writer to ensure base manager checks identity, not default filters.
++        aw = Writer._base_manager.create(name='Archived Writer', archived=True)
++        article.writer = aw
++        self.assertIsNone(article.full_clean())
++
++    def test_limit_choices_to_still_applies_with_base_manager(self):
++        # Even with base manager, limit_choices_to should exclude archived writer.
++        aw = Writer._base_manager.create(name='Archived Writer', archived=True)
++        la = LimitedArticle(title='Limited', writer=aw)
++        with self.assertRaises(ValidationError) as ctx:
++            la.full_clean()
++        self.assertIn('writer', ctx.exception.message_dict)
++
++    def test_fk_to_non_pk_field_to_field_uses_base_manager(self):
++        # Tag with unique code and archived True.
++        t = Tag._base_manager.create(code='ARCH', archived=True)
++        item = Item(name='Item1', tag=t)  # assign instance
++        # Should validate since base manager is used to check existence by to_field.
++        self.assertIsNone(item.full_clean())
++
++        # Also validate via assigning the code directly (value rather than instance).
++        item2 = Item(name='Item2')
++        item2.tag_id = 'ARCH'  # to_field is 'code', so ForeignKey stores code value
++        self.assertIsNone(item2.full_clean())
++
++    def test_onetoone_validates_using_base_manager(self):
++        a = Author._base_manager.create(name='Archived Author', archived=True)
++        profile = Profile(author=a)
++        self.assertIsNone(profile.full_clean())
++
++    def test_missing_related_object_still_errors(self):
++        # Non-existent writer id should fail validation.
++        article = Article(
++            headline='Missing',
++            slug='missing',
++            pub_date=datetime.date.today(),
++            writer_id=999999,  # Not existing
++            article='content',
++        )
++        with self.assertRaises(ValidationError) as ctx:
++            article.full_clean()
++        self.assertIn('writer', ctx.exception.message_dict)
++
++    def test_nullable_fk_allows_none(self):
++        obj = NullableFKModel(name='Test', writer=None)
++        self.assertIsNone(obj.full_clean())
++
++    def test_modelform_to_field_default_manager_excludes_archived(self):
++        class ItemForm(forms.ModelForm):
++            class Meta:
++                model = Item
++                fields = '__all__'
++
++        t = Tag._base_manager.create(code='ARCHX', archived=True)
++        # Default manager excludes archived, so form should not accept this choice.
++        form = ItemForm({'name': 'ItemX', 'tag': 'ARCHX'})
++        self.assertIs(form.is_valid(), False)
++        # Avoid checking exact error message text to reduce brittleness.
++        self.assertIn('tag', form.errors)
++        self.assertTrue(form.errors['tag'])
++
++    def test_modelform_to_field_overridden_queryset_allows_archived(self):
++        class ItemForm(forms.ModelForm):
++            class Meta:
++                model = Item
++                fields = '__all__'
++            def __init__(self, *args, **kwargs):
++                super().__init__(*args, **kwargs)
++                self.fields['tag'].queryset = Tag._base_manager.all()
++
++        t = Tag._base_manager.create(code='ARCHY', archived=True)
++        form = ItemForm({'name': 'ItemY', 'tag': 'ARCHY'})
++        self.assertIs(form.is_valid(), True)
++        obj = form.save()
++        self.assertEqual(obj.tag, t)
++
++
++from unittest import mock
++from django.db import router
++from django.db.models.query import QuerySet
++
++
++class ForeignKeyRouterUsageTests(TestCase):
++    # Allow access to both 'default' and 'other' databases.
++    databases = {'default', 'other'}
++
++    def test_fk_validation_respects_router_using(self):
++        # Create related object only in the 'other' database.
++        w = Writer._base_manager.using('other').create(name='Router Writer', archived=True)
++        article = Article(
++            headline='Router Headline',
++            slug='router-headline',
++            pub_date=datetime.date.today(),
++            writer=w,
++            article='content',
++        )
++        # Patch router.db_for_read to return 'other' for this FK validation.
++        def fake_db_for_read(model, instance=None, **hints):
++            if model is Writer and instance is article:
++                return 'other'
++            return router.db_for_read(model, instance=instance, **hints)
++        with mock.patch('django.db.router.db_for_read', side_effect=fake_db_for_read):
++            # Correct implementation uses .using(using) with the router-selected alias ('other'),
++            # so validation should pass.
++            self.assertIsNone(article.full_clean())
++
++class ForeignKeyUpdateValidationTests(TestCase):
++    def test_full_clean_on_saved_instance_allows_archived_fk(self):
++        # Create both active and archived writers using base manager.
++        w_active = Writer._base_manager.create(name='Active Writer', archived=False)
++        w_archived = Writer._base_manager.create(name='Archived Writer', archived=True)
++        # Create and save an Article pointing to the active writer.
++        article = Article.objects.create(
++            headline='Saved Article',
++            slug='saved-article',
++            pub_date=datetime.date.today(),
++            writer=w_active,
++            article='content',
++        )
++        # Ensure the instance is saved so _state.adding is False (exercise update path).
++        assert article._state.adding is False
++        # Now change the FK to point to the archived writer and validate.
++        article.writer = w_archived
++        # Correct behavior: validation should succeed using the base manager even on saved instances.
++        self.assertIsNone(article.full_clean())

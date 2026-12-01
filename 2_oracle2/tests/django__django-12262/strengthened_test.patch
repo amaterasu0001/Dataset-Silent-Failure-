@@ -1,0 +1,215 @@
+diff --git a/tests/template_tests/templatetags/kwonly.py b/tests/template_tests/templatetags/kwonly.py
+new file mode 100644
+index 0000000000..ad5aba350a
+--- /dev/null
++++ b/tests/template_tests/templatetags/kwonly.py
+@@ -0,0 +1,35 @@
++from django import template
++
++register = template.Library()
++
++@register.simple_tag
++def t_simple_kwonly_default(*, greeting='hello'):
++    return "t_simple_kwonly_default - Expected result: %s" % greeting
++
++@register.simple_tag
++def t_simple_kwonly_required(*, greeting):
++    return "t_simple_kwonly_required - Expected result: %s" % greeting
++
++@register.simple_tag
++def t_simple_kwonly_default_varkw(*, greeting='hello', **kwargs):
++    # Sort kwargs for deterministic output
++    items = ", ".join("%s=%s" % (k, v) for k, v in sorted(kwargs.items()))
++    return "t_simple_kwonly_default_varkw - Expected result: %s / %s" % (greeting, items)
++
++@register.inclusion_tag('inclusion.html')
++def t_inclusion_kwonly_default(*, kwarg=42):
++    return {"result": "t_inclusion_kwonly_default - Expected result: %s" % kwarg}
++
++@register.inclusion_tag('inclusion.html')
++def t_inclusion_kwonly_required(*, kwarg):
++    return {"result": "t_inclusion_kwonly_required - Expected result: %s" % kwarg}
++
++@register.inclusion_tag('inclusion.html')
++def t_inclusion_kwonly_default_varkw(*, kwarg=99, **kwargs):
++    items = ", ".join("%s=%s" % (k, v) for k, v in sorted(kwargs.items()))
++    return {"result": "t_inclusion_kwonly_default_varkw - Expected result: %s / %s" % (kwarg, items)}
++
++
++@register.simple_tag(takes_context=True)
++def t_simple_kwonly_default_with_context(context, *, kwarg='hello'):
++    return "t_simple_kwonly_default_with_context - Expected result: %s, context=%s" % (kwarg, context.get('value'))
+diff --git a/tests/template_tests/test_kwonly_args.py b/tests/template_tests/test_kwonly_args.py
+new file mode 100644
+index 0000000000..ea806cd69b
+--- /dev/null
++++ b/tests/template_tests/test_kwonly_args.py
+@@ -0,0 +1,168 @@
++from django.template import Context, Engine, TemplateSyntaxError
++from django.test import SimpleTestCase
++
++LIBRARIES = {
++    'kwonly': 'template_tests.templatetags.kwonly',
++}
++
++class KwonlyTagTests(SimpleTestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.engine = Engine(app_dirs=True, libraries=LIBRARIES)
++        super().setUpClass()
++
++    # Simple tag: keyword-only default can be overridden explicitly (original bug case)
++    def test_simple_kwonly_default_explicit(self):
++        t = self.engine.from_string('{% load kwonly %}{% t_simple_kwonly_default greeting="hi" %}')
++        self.assertEqual(t.render(Context({})), 't_simple_kwonly_default - Expected result: hi')
++
++    # Simple tag: missing required keyword-only argument
++    def test_simple_kwonly_required_missing(self):
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"did not receive value\(s\) for the argument\(s\): 'greeting'",
++        ):
++            self.engine.from_string('{% load kwonly %}{% t_simple_kwonly_required %}')
++
++    # Simple tag: duplicate keyword on required kw-only
++    def test_simple_kwonly_duplicate_keyword_required(self):
++        s = '{% load kwonly %}{% t_simple_kwonly_required greeting="hi" greeting="bye" %}'
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received multiple values for keyword argument 'greeting'",
++        ):
++            self.engine.from_string(s)
++        # With "as var" variant
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received multiple values for keyword argument 'greeting'",
++        ):
++            self.engine.from_string(s[:-2] + ' as var %}')
++
++    # Simple tag: duplicate keyword on defaulted kw-only
++    def test_simple_kwonly_duplicate_keyword_default(self):
++        s = '{% load kwonly %}{% t_simple_kwonly_default greeting="hi" greeting="bye" %}'
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received multiple values for keyword argument 'greeting'",
++        ):
++            self.engine.from_string(s)
++        # With "as var" variant
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received multiple values for keyword argument 'greeting'",
++        ):
++            self.engine.from_string(s[:-2] + ' as var %}')
++
++    # Simple tag: unexpected keyword when no **kwargs
++    def test_simple_kwonly_unexpected_keyword_without_varkw(self):
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received unexpected keyword argument 'other'",
++        ):
++            self.engine.from_string('{% load kwonly %}{% t_simple_kwonly_default other="x" %}')
++
++    # Simple tag: positional arg not allowed for kw-only function
++    def test_simple_kwonly_default_positional_error(self):
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received too many positional arguments",
++        ):
++            self.engine.from_string('{% load kwonly %}{% t_simple_kwonly_default 5 %}')
++
++    # Simple tag: positional after keyword should raise specific ordering error
++    def test_simple_kwonly_positional_after_keyword_error(self):
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received some positional argument\(s\) after some keyword argument\(s\)",
++        ):
++            self.engine.from_string('{% load kwonly %}{% t_simple_kwonly_default greeting="yo" 5 %}')
++
++    # Simple tag: **kwargs allows extra keywords and they are captured
++    def test_simple_kwonly_with_varkw_allows_extra(self):
++        t = self.engine.from_string('{% load kwonly %}{% t_simple_kwonly_default_varkw greeting="yo" extra=5 foo="bar" %}')
++        self.assertEqual(
++            t.render(Context({})),
++            't_simple_kwonly_default_varkw - Expected result: yo / extra=5, foo=bar',
++        )
++
++    # Simple tag: duplicate keyword on **kwargs should still error
++    def test_simple_kwonly_with_varkw_duplicate_extra(self):
++        s = '{% load kwonly %}{% t_simple_kwonly_default_varkw greeting="yo" extra=5 extra=6 %}'
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received multiple values for keyword argument 'extra'",
++        ):
++            self.engine.from_string(s)
++
++    # Simple tag: duplicate kw-only arg on **kwargs variant should error for kw-only arg
++    def test_simple_kwonly_with_varkw_duplicate_kwonly(self):
++        s = '{% load kwonly %}{% t_simple_kwonly_default_varkw greeting="yo" greeting="bar" %}'
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received multiple values for keyword argument 'greeting'",
++        ):
++            self.engine.from_string(s)
++
++    # Inclusion tag: keyword-only default can be overridden explicitly
++    def test_inclusion_kwonly_default_explicit(self):
++        t = self.engine.from_string('{% load kwonly %}{% t_inclusion_kwonly_default kwarg=37 %}')
++        self.assertEqual(
++            t.render(Context({})),
++            't_inclusion_kwonly_default - Expected result: 37\n',
++        )
++
++    # Inclusion tag: missing required kw-only
++    def test_inclusion_kwonly_required_missing(self):
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"did not receive value\(s\) for the argument\(s\): 'kwarg'",
++        ):
++            self.engine.from_string('{% load kwonly %}{% t_inclusion_kwonly_required %}')
++
++    # Inclusion tag: duplicate keyword on defaulted kw-only
++    def test_inclusion_kwonly_duplicate_keyword(self):
++        s = '{% load kwonly %}{% t_inclusion_kwonly_default kwarg=42 kwarg=37 %}'
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received multiple values for keyword argument 'kwarg'",
++        ):
++            self.engine.from_string(s)
++
++    # Inclusion tag: unexpected keyword when no **kwargs
++    def test_inclusion_kwonly_unexpected_keyword_without_varkw(self):
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received unexpected keyword argument 'other'",
++        ):
++            self.engine.from_string('{% load kwonly %}{% t_inclusion_kwonly_default other=1 %}')
++
++    # Inclusion tag: positional arg not allowed for kw-only function
++    def test_inclusion_kwonly_default_positional_error(self):
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received too many positional arguments",
++        ):
++            self.engine.from_string('{% load kwonly %}{% t_inclusion_kwonly_default 5 %}')
++
++    # Inclusion tag: positional after keyword should raise specific ordering error
++    def test_inclusion_kwonly_positional_after_keyword_error(self):
++        with self.assertRaisesRegex(
++            TemplateSyntaxError,
++            r"received some positional argument\(s\) after some keyword argument\(s\)",
++        ):
++            self.engine.from_string('{% load kwonly %}{% t_inclusion_kwonly_default kwarg=7 5 %}')
++
++    # Inclusion tag: **kwargs allows extra keywords and they are captured
++    def test_inclusion_kwonly_with_varkw_allows_extra(self):
++        t = self.engine.from_string('{% load kwonly %}{% t_inclusion_kwonly_default_varkw kwarg=7 extra=1 foo="x" %}')
++        self.assertEqual(
++            t.render(Context({})),
++            't_inclusion_kwonly_default_varkw - Expected result: 7 / extra=1, foo=x\n',
++        )
++
++
++    def test_simple_kwonly_default_with_context_explicit(self):
++        c = Context({'value': 123})
++        t = self.engine.from_string('{% load kwonly %}{% t_simple_kwonly_default_with_context kwarg="hi" %}')
++        self.assertEqual(t.render(c), 't_simple_kwonly_default_with_context - Expected result: hi, context=123')

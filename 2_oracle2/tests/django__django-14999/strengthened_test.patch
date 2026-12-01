@@ -1,0 +1,257 @@
+diff --git a/tests/migrations/test_rename_model_noop_extra.py b/tests/migrations/test_rename_model_noop_extra.py
+new file mode 100644
+index 0000000000..e576e01517
+--- /dev/null
++++ b/tests/migrations/test_rename_model_noop_extra.py
+@@ -0,0 +1,251 @@
++from django.db import connection, migrations, models
++from django.db.migrations.state import ProjectState
++from django.test.utils import CaptureQueriesContext
++from unittest.mock import patch
++from .test_base import OperationTestBase
++
++
++class RenameModelNoopExtraTests(OperationTestBase):
++    def test_noop_with_fk_and_m2m(self):
++        """
++        If a model has an explicit db_table and is renamed (class name only),
++        and there are FK and M2M relations to it, the operation should be a no-op.
++        """
++        app_label = 'test_rmwdbtn_rel'
++        project_state = self.apply_operations(app_label, ProjectState(), operations=[
++            migrations.CreateModel('Target', fields=[
++                ('id', models.AutoField(primary_key=True)),
++                ('name', models.CharField(max_length=20)),
++            ], options={'db_table': 'target_tbl'}),
++            migrations.CreateModel('Referrer', fields=[
++                ('id', models.AutoField(primary_key=True)),
++                ('tgt', models.ForeignKey('%s.Target' % app_label, models.CASCADE)),
++            ]),
++            migrations.CreateModel('Other', fields=[
++                ('id', models.AutoField(primary_key=True)),
++                ('targets', models.ManyToManyField('%s.Target' % app_label)),
++            ]),
++        ])
++        new_state = project_state.clone()
++        operation = migrations.RenameModel('Target', 'TargetRenamed')
++        operation.state_forwards(app_label, new_state)
++
++        with connection.schema_editor() as editor:
++            # No schema queries should be executed when db_table is unchanged.
++            with self.assertNumQueries(0):
++                operation.database_forwards(app_label, editor, project_state, new_state)
++        with connection.schema_editor() as editor:
++            with self.assertNumQueries(0):
++                operation.database_backwards(app_label, editor, new_state, project_state)
++
++    def test_noop_with_self_referential_fk(self):
++        """
++        A model with an explicit db_table and a self-referential FK should be a no-op on rename.
++        """
++        app_label = 'test_rmwdbtn_self2'
++        project_state = self.apply_operations(app_label, ProjectState(), operations=[
++            migrations.CreateModel('Node', fields=[
++                ('id', models.AutoField(primary_key=True)),
++                ('parent', models.ForeignKey('self', models.SET_NULL, null=True, blank=True)),
++                ('label', models.CharField(max_length=10)),
++            ], options={'db_table': 'node_tbl2'}),
++        ])
++        new_state = project_state.clone()
++        operation = migrations.RenameModel('Node', 'Vertex')
++        operation.state_forwards(app_label, new_state)
++
++        with connection.schema_editor() as editor:
++            with self.assertNumQueries(0):
++                operation.database_forwards(app_label, editor, project_state, new_state)
++        with connection.schema_editor() as editor:
++            with self.assertNumQueries(0):
++                operation.database_backwards(app_label, editor, new_state, project_state)
++
++    def test_rename_when_db_table_changes_triggers_schema_change(self):
++        """
++        Control test: If the db_table differs between old and new states, the rename
++        should trigger a schema operation. Assert at least one query is executed.
++        """
++        app_label = 'test_rmwdbtn_change2'
++        # Initial model without explicit db_table -> default table name.
++        project_state = self.apply_operations(app_label, ProjectState(), operations=[
++            migrations.CreateModel('Item', fields=[
++                ('id', models.AutoField(primary_key=True)),
++                ('name', models.CharField(max_length=10)),
++            ]),
++        ])
++
++        # Prepare a new state where the model is renamed AND has an explicit different db_table.
++        new_state = project_state.clone()
++        operation = migrations.RenameModel('Item', 'Product')
++        operation.state_forwards(app_label, new_state)
++
++        # Modify the new state's model options to specify a custom db_table that differs.
++        model_state = new_state.models[app_label, 'product']
++        options = dict(model_state.options)
++        options['db_table'] = 'custom_products_table_2'
++        # Update the model state with the new options.
++        new_state.models[app_label, 'product'] = model_state.clone()
++        new_state.models[app_label, 'product'].options = options
++
++        with connection.schema_editor() as editor:
++            with CaptureQueriesContext(connection) as ctx:
++                operation.database_forwards(app_label, editor, project_state, new_state)
++            self.assertGreater(len(ctx.captured_queries), 0, "Expected at least one schema query when db_table changes.")
++
++        with connection.schema_editor() as editor:
++            with CaptureQueriesContext(connection) as ctx:
++                operation.database_backwards(app_label, editor, new_state, project_state)
++            self.assertGreater(len(ctx.captured_queries), 0, "Expected at least one schema query on backwards when db_table changes.")
++
++    def test_alter_model_table_executes_and_renames(self):
++        """
++        Exercise AlterModelTable.database_forwards/backwards by renaming a table.
++        This covers get_model() lookups for old/new models within the operation.
++        """
++        app_label = 'test_altmtbl'
++        project_state = self.apply_operations(app_label, ProjectState(), operations=[
++            migrations.CreateModel('Foo', fields=[
++                ('id', models.AutoField(primary_key=True)),
++            ]),
++        ])
++        orig_table = 'test_altmtbl_foo'
++        new_state = project_state.clone()
++        operation = migrations.AlterModelTable('Foo', 'alt_tbl')
++        operation.state_forwards(app_label, new_state)
++        # Forwards: rename table.
++        self.assertTableExists(orig_table)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertTableNotExists(orig_table)
++        self.assertTableExists('alt_tbl')
++        # Backwards: rename back to original.
++        with connection.schema_editor() as editor:
++            operation.database_backwards(app_label, editor, new_state, project_state)
++        self.assertTableExists(orig_table)
++        self.assertTableNotExists('alt_tbl')
++
++    def test_alter_unique_together_executes(self):
++        """
++        Exercise AlterUniqueTogether.database_forwards/backwards by toggling a
++        unique_together constraint. Covers get_model() lookups for old/new models.
++        """
++        app_label = 'test_autg'
++        project_state = self.apply_operations(app_label, ProjectState(), operations=[
++            migrations.CreateModel('Item', fields=[
++                ('id', models.AutoField(primary_key=True)),
++                ('code', models.CharField(max_length=10)),
++                ('name', models.CharField(max_length=20)),
++            ]),
++        ])
++        table = 'test_autg_item'
++        new_state = project_state.clone()
++        operation = migrations.AlterUniqueTogether('Item', {('code', 'name')})
++        operation.state_forwards(app_label, new_state)
++        # Forwards: add the unique_together constraint.
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertUniqueConstraintExists(table, ['code', 'name'])
++        # Backwards: remove the unique_together constraint.
++        with connection.schema_editor() as editor:
++            operation.database_backwards(app_label, editor, new_state, project_state)
++        self.assertUniqueConstraintExists(table, ['code', 'name'], value=False)
++
++    def test_alter_model_table_executes_and_renames(self):
++        """
++        Exercise AlterModelTable.database_forwards/backwards by renaming a table.
++        This covers get_model() lookups for old/new models within the operation.
++        """
++        app_label = 'test_altmtbl'
++        project_state = self.apply_operations(app_label, ProjectState(), operations=[
++            migrations.CreateModel('Foo', fields=[
++                ('id', models.AutoField(primary_key=True)),
++            ]),
++        ])
++        orig_table = 'test_altmtbl_foo'
++        new_state = project_state.clone()
++        operation = migrations.AlterModelTable('Foo', 'alt_tbl')
++        operation.state_forwards(app_label, new_state)
++        # Forwards: rename table.
++        self.assertTableExists(orig_table)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertTableNotExists(orig_table)
++        self.assertTableExists('alt_tbl')
++        # Backwards: rename back to original.
++        with connection.schema_editor() as editor:
++            operation.database_backwards(app_label, editor, new_state, project_state)
++        self.assertTableExists(orig_table)
++        self.assertTableNotExists('alt_tbl')
++
++    def test_alter_unique_together_executes(self):
++        """
++        Exercise AlterUniqueTogether.database_forwards/backwards by toggling a
++        unique_together constraint. Covers get_model() lookups for old/new models.
++        """
++        app_label = 'test_autg'
++        project_state = self.apply_operations(app_label, ProjectState(), operations=[
++            migrations.CreateModel('Item', fields=[
++                ('id', models.AutoField(primary_key=True)),
++                ('code', models.CharField(max_length=10)),
++                ('name', models.CharField(max_length=20)),
++            ]),
++        ])
++        table = 'test_autg_item'
++        new_state = project_state.clone()
++        operation = migrations.AlterUniqueTogether('Item', {('code', 'name')})
++        operation.state_forwards(app_label, new_state)
++        # Forwards: add the unique_together constraint.
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertUniqueConstraintExists(table, ['code', 'name'])
++        # Backwards: remove the unique_together constraint.
++        with connection.schema_editor() as editor:
++            operation.database_backwards(app_label, editor, new_state, project_state)
++        self.assertUniqueConstraintExists(table, ['code', 'name'], value=False)
++    def test_case_only_db_table_change_executes(self):
++        """
++        If db_table differs only by case between old and new states, the rename
++        should trigger schema operations. This ensures case-sensitive changes are
++        not treated as a no-op.
++        """
++        app_label = 'test_rmwdbtn_case'
++        project_state = self.apply_operations(app_label, ProjectState(), operations=[
++            migrations.CreateModel('Thing', fields=[
++                ('id', models.AutoField(primary_key=True)),
++            ], options={'db_table': 'case_tbl'}),
++        ])
++
++        new_state = project_state.clone()
++        operation = migrations.RenameModel('Thing', 'ThingRenamed')
++        operation.state_forwards(app_label, new_state)
++
++        # Modify the new state's model options to specify a db_table that differs
++        # only by case from the original.
++        model_state = new_state.models[app_label, 'thingrenamed']
++        options = dict(model_state.options)
++        options['db_table'] = 'CASE_TBL'
++        new_state.models[app_label, 'thingrenamed'] = model_state.clone()
++        new_state.models[app_label, 'thingrenamed'].options = options
++
++        # Rebuild apps registry to reflect updated options\n        if 'apps' in new_state.__dict__:\n            del new_state.__dict__['apps']
++
++        new_state.reload_model(app_label, 'thingrenamed', delay=True)
++
++        # Forwards: expect alter_db_table to be called (even if SQLite executes no queries).
++        with connection.schema_editor() as editor:
++            with patch.object(editor, 'alter_db_table', wraps=editor.alter_db_table) as mocked_alter:
++                operation.database_forwards(app_label, editor, project_state, new_state)
++                self.assertTrue(
++                    mocked_alter.called,
++                    "Expected alter_db_table to be called when db_table differs only by case."
++                )
++
++        # Backwards: expect alter_db_table to be called (even if SQLite executes no queries).
++        with connection.schema_editor() as editor:
++            with patch.object(editor, 'alter_db_table', wraps=editor.alter_db_table) as mocked_alter:
++                operation.database_backwards(app_label, editor, new_state, project_state)
++                self.assertTrue(
++                    mocked_alter.called,
++                    "Expected alter_db_table to be called on backwards when db_table differs only by case."
++                )

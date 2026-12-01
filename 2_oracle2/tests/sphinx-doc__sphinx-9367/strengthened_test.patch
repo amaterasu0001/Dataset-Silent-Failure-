@@ -1,0 +1,119 @@
+diff --git a/tests/test_pycode_ast_tuples.py b/tests/test_pycode_ast_tuples.py
+new file mode 100644
+index 000000000..c068f1f7f
+--- /dev/null
++++ b/tests/test_pycode_ast_tuples.py
+@@ -0,0 +1,113 @@
++"""
++    Additional tests for pycode.ast tuple unparsing
++
++    Focus on correct rendering of empty, single-element, and nested tuples
++    to ensure trailing commas are preserved only where syntactically required.
++"""
++
++import ast as py_ast
++import pytest
++
++from sphinx.pycode import ast
++
++
++@pytest.mark.parametrize("source,expected", [
++    # Empty tuple – should always be rendered as ()
++    ("()", "()"),                                         # bare empty
++    ("[()]", "[()]"),                                     # in list
++    ("{()}", "{()}"),                                     # in set
++    ("{(): 1}", "{(): 1}"),                               # as dict key
++
++    # Single-element tuple – MUST keep trailing comma
++    ("(1,)", "(1,)"),                                     # bare literal
++    ("(  1 ,   )", "(1,)"),                               # normalized whitespace
++    ("[ (1,) ]", "[(1,)]"),                               # in list
++    ("{ (1,) }", "{(1,)}"),                               # in set
++    ("{ (1,): 'v' }", "{(1,): 'v'}"),                     # as dict key
++    ("((1,),)", "((1,),)"),                               # nested tuple-of-tuple
++    ("( (1,), 2)", "((1,), 2)"),                          # nested as first element
++    ("(0, (1,), 2)", "(0, (1,), 2)"),                     # nested in middle
++    ("((1, 2),)", "((1, 2),)"),                           # 1-element whose inner is 2-tuple
++
++    # Function calls and arguments involving 1-element tuples
++    ("f((1,))", "f((1,))"),                               # tuple as argument
++    ("f( (1,) )", "f((1,))"),
++    ("f(a, (1,))", "f(a, (1,))"),
++
++    # Binary operations with tuples
++    ("(1,) + (2,)", "(1,) + (2,)"),                       # tuple concatenation
++
++    # Ensure (1) (no comma) is NOT treated as a tuple but as a parenthesized expr
++    # The unparser intentionally drops superfluous parentheses.
++    ("(1)", "1"),
++    ("(a)", "a"),
++    ("((1))", "1"),
++
++    # Multi-element tuples should remain correct aside from whitespace normalization
++    ("(1, 2)", "(1, 2)"),
++    ("(1, 2, 3)", "(1, 2, 3)"),
++    ("( 1 ,2 , 3 , )", "(1, 2, 3)"),                      # trailing comma allowed and normalized
++    ("(1, (2, 3))", "(1, (2, 3))"),                       # nested multi-element
++])
++def test_unparse_tuples_expressions(source, expected):
++    """Verify that tuple expressions (including single-element tuples) unparse correctly."""
++    module = ast.parse(source)
++    # For expression statements, the tuple (or expression containing it) is module.body[0].value.
++    node = module.body[0]
++    value = getattr(node, "value", node)
++    assert ast.unparse(value, source) == expected
++
++
++def test_unparse_unary_singleton_tuple():
++    """Unary ops on single-element tuple should preserve the tuple form and comma."""
++    for op in ['+', '-']:
++        source = f"{op}(1,)"
++        module = ast.parse(source)
++        node = getattr(module.body[0], "value", module.body[0])
++        text = ast.unparse(node, source)
++        assert text.startswith(op)
++        assert "(1,)" in text  # ensure it remains a tuple with trailing comma
++
++
++@pytest.mark.parametrize("source,extract", [
++    # Tuple on left-hand side of assignment (targets)
++    ("(a,) = (1,)", lambda m: m.body[0].targets[0]),
++    ("(a, b) = (1, 2)", lambda m: m.body[0].targets[0]),
++    ("(a, (b,)) = (1, (2,))", lambda m: m.body[0].targets[0]),
++
++    # Tuple on right-hand side of assignment (value)
++    ("(a,) = (1,)", lambda m: m.body[0].value),
++    ("(a, b) = (1, 2)", lambda m: m.body[0].value),
++    ("(a, (b,)) = (1, (2,))", lambda m: m.body[0].value),
++
++    # Return value from a function: focus specifically on the returned tuple
++    ("def f():\n    return (1,)", lambda m: m.body[0].body[0].value),
++    ("def g():\n    return (1, 2)", lambda m: m.body[0].body[0].value),
++
++    # Comprehensions that produce tuples: test the element expression
++    ("[(x,) for x in range(3)]", lambda m: m.body[0].value.elt),   # element (x,)
++    ("[(x, y) for x in a for y in b]", lambda m: m.body[0].value.elt),  # element (x, y)
++])
++def test_unparse_tuples_subnodes(source, extract):
++    """
++    Verify that tuples appearing as subnodes in statements (targets, values, returns,
++    comprehension elements) unparse correctly.
++
++    These tests assert tuple-specific properties (presence of trailing comma for
++    single-element tuples) without over-constraining other formatting details.
++    """
++    module = ast.parse(source)
++    node = extract(module)
++    text = ast.unparse(node, source)
++
++    # Expectations depend on arity of the tuple:
++    if isinstance(node, py_ast.Tuple) and len(node.elts) == 0:
++        assert text == "()"
++    elif isinstance(node, py_ast.Tuple) and len(node.elts) == 1:
++        # Single element tuples must keep the trailing comma.
++        assert text.endswith(",)") and text.startswith("(")
++    elif isinstance(node, py_ast.Tuple):
++        # Multi-element tuples should have comma-separated elements without a trailing comma.
++        assert text.startswith("(") and text.endswith(")")
++        # There should be at least one comma between elements.
++        assert "," in text

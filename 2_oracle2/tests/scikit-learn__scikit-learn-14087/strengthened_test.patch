@@ -1,0 +1,222 @@
+diff --git a/sklearn/linear_model/tests/test_logistic_refit_no_refit_extended.py b/sklearn/linear_model/tests/test_logistic_refit_no_refit_extended.py
+new file mode 100644
+index 000000000..338b73aef
+--- /dev/null
++++ b/sklearn/linear_model/tests/test_logistic_refit_no_refit_extended.py
+@@ -0,0 +1,216 @@
++import numpy as np
++import pytest
++
++from sklearn.datasets import make_classification
++from sklearn.linear_model import LogisticRegressionCV
++
++
++@pytest.mark.parametrize("penalty, solver", [
++    ("l2", "liblinear"),
++    ("l2", "saga"),
++    ("elasticnet", "saga"),
++])
++@pytest.mark.parametrize("multi_class", ("ovr", "multinomial", "auto"))
++@pytest.mark.parametrize("n_classes", [2, 3])
++def test_logistic_regression_cv_no_refit_attribute_shapes(
++    penalty, solver, multi_class, n_classes
++):
++    """Extended regression test for LogisticRegressionCV with refit=False.
++
++    This covers:
++    - penalties: l2 (no l1_ratios) and elasticnet (with l1_ratios)
++    - solvers: liblinear / saga (as allowed by penalty)
++    - multi_class: 'ovr', 'multinomial', 'auto'
++    - binary and multiclass settings
++
++    The intent is to ensure that no IndexError or shape mismatch occurs and
++    that attributes have consistent and sensible shapes when refit=False.
++    """
++    # Skip invalid combinations according to scikit-learn constraints.
++    if penalty == "elasticnet" and solver != "saga":
++        pytest.skip("elasticnet is only supported with saga")
++    if multi_class == "multinomial" and solver == "liblinear":
++        pytest.skip("liblinear does not support multinomial")
++
++    rng = 0
++    n_features = 5
++    X, y = make_classification(
++        n_samples=200,
++        n_classes=n_classes,
++        n_informative=min(n_classes, n_features),
++        n_features=n_features,
++        random_state=rng,
++    )
++
++    Cs = np.logspace(-4, 4, 3)
++    if penalty == "elasticnet":
++        l1_ratios = np.linspace(0, 1, 2)
++    else:
++        l1_ratios = None
++
++    lrcv = LogisticRegressionCV(
++        penalty=penalty,
++        Cs=Cs,
++        solver=solver,
++        l1_ratios=l1_ratios,
++        random_state=rng,
++        multi_class=multi_class,
++        refit=False,
++    )
++    lrcv.fit(X, y)
++
++    # Infer effective number of classes in the fitted model
++    effective_n_classes = len(np.unique(y))
++
++    # C_ should hold at least one C; for ovr/auto we expect one per class,
++    # whereas for multinomial we typically have a single C. We do not assert
++    # the exact length, only basic consistency.
++    assert len(lrcv.C_) >= 1
++
++    # coef_ shape: binary has 1 row; otherwise n_classes_
++    assert lrcv.coef_.shape[1] == n_features
++    expected_rows = 1 if effective_n_classes == 2 else effective_n_classes
++    assert lrcv.coef_.shape[0] == expected_rows
++
++    # For elasticnet, l1_ratio_ should provide values in [0, 1].
++    # For other penalties, l1_ratio_ should contain sentinel None values.
++    if penalty == "elasticnet":
++        assert len(lrcv.l1_ratio_) >= 1
++        for lr in lrcv.l1_ratio_:
++            assert 0.0 <= lr <= 1.0
++    else:
++        # Do not enforce exact length to avoid coupling; only check content.
++        assert all(lr is None for lr in lrcv.l1_ratio_)
++
++
++@pytest.mark.parametrize("solver", ["liblinear", "saga"])
++def test_logistic_regression_cv_no_refit_binary_regression_bug_scenario(solver):
++    """Direct regression test for the bug scenario from the PR.
++
++    - Binary classification
++    - LogisticRegressionCV with refit=False
++    - Different solvers (liblinear, saga)
++    Ensure that no IndexError is raised and that attributes are consistent.
++    """
++    # liblinear supports only 'l1' or 'l2'; saga supports many penalties.
++    penalty = "l2"
++    if solver == "liblinear":
++        penalty = "l2"
++
++    rng = np.random.RandomState(29)
++    X = rng.normal(size=(1000, 3))
++    beta = rng.normal(size=3)
++    intercept = rng.normal()
++    y_continuous = intercept + X @ beta
++    y = np.sign(y_continuous)
++    # Map labels from {-1, 1} to {0, 1} for a proper binary classification
++    y = (y > 0).astype(int)
++
++    lrcv = LogisticRegressionCV(
++        cv=5,
++        solver=solver,
++        tol=1e-2,
++        refit=False,
++        penalty=penalty,
++    )
++    # This used to raise an IndexError in some configurations. We check that it
++    # fits and produces attributes with coherent shapes.
++    lrcv.fit(X, y)
++
++    n_features = X.shape[1]
++    n_classes = len(np.unique(y))
++    expected_rows = 1 if n_classes == 2 else n_classes
++    assert lrcv.coef_.shape == (expected_rows, n_features)
++    assert len(lrcv.C_) >= 1
++from sklearn.linear_model import LogisticRegression
++
++@pytest.mark.parametrize("solver", ["lbfgs", "saga"])
++@pytest.mark.parametrize("multi_class", ["ovr", "auto"])
++@pytest.mark.parametrize("binary", [True, False])
++def test_logistic_regression_fit_dtype_and_parallel(solver, multi_class, binary):
++    # Cover solver checking, dtype selection, check_X_y, multi_class check,
++    # n_classes adjustment for binary (n_classes = 1), and Parallel path.
++    rng = np.random.RandomState(42)
++    n_samples = 120
++    n_features = 6
++    n_classes = 2 if binary else 3
++    X, y = make_classification(
++        n_samples=n_samples,
++        n_features=n_features,
++        n_informative=min(n_features, n_classes),
++        n_classes=n_classes,
++        
++        random_state=0,
++    )
++    # Use float32 for saga to hit dtype list branch; float64 otherwise
++    if solver == "saga":
++        X = X.astype(np.float32, copy=False)
++    else:
++        X = X.astype(np.float64, copy=False)
++
++    # lbfgs doesn't support liblinear-only options; saga supports elasticnet, but we keep penalty l2 here.
++    clf = LogisticRegression(
++        solver=solver,
++        penalty="l2",
++        multi_class=multi_class,
++        max_iter=50,
++        
++        random_state=0,
++    )
++    clf.fit(X, y)
++
++    # coef_ shapes: binary problems have 1 row, multiclass has n_classes rows
++    expected_rows = 1 if n_classes == 2 else n_classes
++    assert clf.coef_.shape == (expected_rows, n_features)
++    # n_iter_ should exist
++    assert hasattr(clf, "n_iter_")
++
++
++def test_logistic_regression_cv_class_weight_mapping_dict():
++    # Cover mapping of class_weight dict with string labels (label encoding)
++    rng = np.random.RandomState(0)
++    X, y_num = make_classification(n_samples=100, n_features=5, n_classes=2, random_state=0)
++    # Convert to string labels
++    y = np.where(y_num == 0, "class_A", "class_B")
++    class_weight = {"class_A": 2.0, "class_B": 1.0}
++
++    lrcv = LogisticRegressionCV(
++        cv=3,
++        solver="saga",
++        penalty="l2",
++        class_weight=class_weight,
++        refit=False,
++        
++        random_state=0,
++    )
++    lrcv.fit(X, y)
++    # Basic sanity: coef_ shape and presence of C_
++    expected_rows = 1  # binary problem in LR CV stores coef_ with 1 row
++    assert lrcv.coef_.shape[0] == expected_rows
++    assert lrcv.coef_.shape[1] == X.shape[1]
++    assert len(lrcv.C_) >= 1
++
++
++def test_logistic_regression_cv_class_weight_balanced():
++    # Cover compute_class_weight('balanced') and conversion to dict
++    rng = np.random.RandomState(1)
++    # Create imbalanced binary dataset
++    X, y = make_classification(
++        n_samples=120, n_features=6, n_classes=2, weights=[0.9, 0.1], random_state=1
++    )
++
++    lrcv = LogisticRegressionCV(
++        cv=3,
++        solver="saga",
++        penalty="l2",
++        class_weight="balanced",
++        refit=False,
++        
++        random_state=0,
++    )
++    lrcv.fit(X, y)
++    # Sanity checks
++    expected_rows = 1
++    assert lrcv.coef_.shape[0] == expected_rows
++    assert lrcv.coef_.shape[1] == X.shape[1]
++    assert len(lrcv.C_) >= 1

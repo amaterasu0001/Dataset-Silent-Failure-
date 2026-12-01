@@ -1,0 +1,162 @@
+diff --git a/astropy/io/fits/tests/test_fromstring_bytes.py b/astropy/io/fits/tests/test_fromstring_bytes.py
+new file mode 100644
+index 000000000..7a0639a64
+--- /dev/null
++++ b/astropy/io/fits/tests/test_fromstring_bytes.py
+@@ -0,0 +1,156 @@
++# -*- coding: utf-8 -*-
++# Licensed under a 3-clause BSD style license - see PYFITS.rst
++
++import os
++import pytest
++
++from astropy.io import fits
++from astropy.io.fits.card import _pad
++
++
++def data_path(filename):
++    return os.path.join(os.path.dirname(__file__), 'data', filename)
++
++
++def test_card_from_bytes_simple_ascii():
++    # Simple ASCII bytes should parse correctly
++    c = fits.Card.fromstring(b"ABC     = 'abc'")
++    assert c.keyword == 'ABC'
++    assert c.value == 'abc'
++
++
++def test_card_from_bytes_latin1_mojibake():
++    # Bytes with latin-1 characters that are outside ASCII; should be decoded as latin-1
++    # FITS headers only allow ASCII; ensure Card accepts bytes input and retains bytes in image,
++    # but attempts to parse the value should raise a VerifyError.
++    c = fits.Card.fromstring(b"COMM    = 'latin1-\xA1\xFF'")
++    assert c.keyword == 'COMM'
++    # The internal image should include the latin-1 decoded characters
++    # Accessing value should raise due to invalid non-ASCII bytes in the value
++    with pytest.raises(Exception):
++        _ = c.value
++
++
++def test_header_fromstring_bytes_roundtrip():
++    # Create a header, convert to bytes via tostring() and ensure round-trip equality
++    hdr = fits.Header()
++    hdr['SIMPLE'] = True
++    hdr['BITPIX'] = 8
++    hdr['NAXIS'] = 0
++    s = hdr.tostring()
++    
++    # Encode to latin-1 to simulate raw bytes from a FITS file
++    b = s.encode('latin1')
++    hdr2 = fits.Header.fromstring(b)
++    assert hdr2 == hdr
++    assert hdr2.tostring() == hdr.tostring()
++
++
++def test_header_fromstring_bytes_with_continue():
++    # Header with a long string that triggers CONTINUE cards
++    h = fits.Header()
++    long_val = 'long string value ' * 10
++    long_com = 'long comment ' * 10
++    h['TEST'] = (long_val, long_com)
++    b = h.tostring().encode('latin1')
++    h2 = fits.Header.fromstring(b)
++    # Ensure parsing integrity
++    assert h2['TEST'] == long_val.rstrip()
++    assert h2.comments['TEST'].startswith('long comment')
++    # Full equality check
++    assert h2 == h
++    assert h2.tostring() == h.tostring()
++
++
++def test_header_fromstring_bytes_end_detection():
++    # Ensure END detection works for bytes input even when no padding beyond END card follows
++    h = fits.Header()
++    h['SIMPLE'] = True
++    h['BITPIX'] = 8
++    h['NAXIS'] = 0
++    # Construct a minimal header string and truncate after END card block
++    raw = h.tostring().encode('latin1')
++    # Find the END card position in bytes
++    end_block = _pad('END').encode('ascii')
++    pos = raw.find(end_block)
++    assert pos >= 0
++    truncated = raw[:pos + len(end_block)]
++    h2 = fits.Header.fromstring(truncated)
++    # The END card should be respected and header parsed
++    assert h2['SIMPLE'] is True
++    assert h2['BITPIX'] == 8
++    assert h2['NAXIS'] == 0
++
++
++def test_header_fromstring_with_sep_str_and_bytes():
++    # Build a printed-like header with newlines and without full 80-char padding
++    text = (
++        "SIMPLE  =                    T / conforms to FITS standard\n"
++        "BITPIX  =                    8 / array data type\n"
++        "NAXIS   =                    0 / number of array dimensions\n"
++        "EXTEND  =                    T\n"
++        "END\n"
++    )
++    h_str = fits.Header.fromstring(text, sep='\n')
++    assert h_str['SIMPLE'] is True
++    assert h_str['BITPIX'] == 8
++    assert len(h_str) == 4
++    # Now as bytes (latin1-encoded)
++    h_bytes = fits.Header.fromstring(text.encode('latin1'), sep='\n')
++    assert h_bytes['SIMPLE'] is True
++    assert h_bytes['BITPIX'] == 8
++    assert len(h_bytes) == 4
++    # Ensure consistency between str and bytes inputs
++    assert h_bytes == h_str
++
++    # Also test when the last line does not end with a separator to exercise end_idx = len(data)
++    text_no_trailing_nl = (
++        "SIMPLE  =                    T / conforms to FITS standard\n"
++        "BITPIX  =                    8 / array data type\n"
++        "NAXIS   =                    0 / number of array dimensions\n"
++        "EXTEND  =                    T\n"
++        "END"
++    )
++    h_str2 = fits.Header.fromstring(text_no_trailing_nl, sep='\n')
++    assert h_str2['SIMPLE'] is True
++    assert h_str2['BITPIX'] == 8
++    assert len(h_str2) == 4
++    h_bytes2 = fits.Header.fromstring(text_no_trailing_nl.encode('latin1'), sep='\n')
++    assert h_bytes2['SIMPLE'] is True
++    assert h_bytes2['BITPIX'] == 8
++    assert len(h_bytes2) == 4
++
++
++def test_header_fromstring_bytes_invalid_utf8_preserved():
++    # Create a header with a comment containing bytes not valid UTF-8 sequence if decoded as UTF-8
++    # But Header.fromstring should decode using latin-1 and accept them
++    cimg = _pad("COMM    = 'value' / comment\xA1\xFF")
++    h_bytes = fits.Header.fromstring(cimg.encode('latin1'))
++    # The keyword COMM should be present and comment preserved (decoded via latin-1)
++    assert 'COMM' in h_bytes
++    assert h_bytes.comments['COMM'].endswith('\xa1\xff')
++
++
++def test_header_fromstring_bytes_join_logic():
++    # Ensure that when bytes are used, joining multiple physical cards uses bytes not str
++    # Construct multiple cards that should join into one logical card via CONTINUE
++    card = fits.Card.fromstring(
++        _pad("TEST    = 'abc &'") +
++        _pad("CONTINUE  'def &'") +
++        _pad("CONTINUE  'ghi'")
++    )
++    h = fits.Header([card])
++    b = h.tostring().encode('latin1')
++    # Parse back ensuring no type errors in join and correct value reconstruction
++    h2 = fits.Header.fromstring(b)
++    # Spaces before ampersands are preserved per long-string convention
++    assert h2['TEST'] == 'abc def ghi'
++
++
++def test_header_fromstring_bytes_matches_getheader():
++    # Compare Header.fromstring(bytes) with fits.getheader from file
++    with open(data_path('test0.fits'), 'rb') as fobj:
++        hdr_from_bytes = fits.Header.fromstring(fobj.read())
++    hdr = fits.getheader(data_path('test0.fits'))
++    assert hdr == hdr_from_bytes
++    assert hdr.tostring() == hdr_from_bytes.tostring()

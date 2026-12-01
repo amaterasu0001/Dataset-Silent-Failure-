@@ -1,0 +1,72 @@
+diff --git a/tests/test_invalid_label_urls.py b/tests/test_invalid_label_urls.py
+new file mode 100644
+index 00000000..8f40eceb
+--- /dev/null
++++ b/tests/test_invalid_label_urls.py
+@@ -0,0 +1,66 @@
++import pytest
++import requests
++from requests.exceptions import InvalidURL
++
++# Consolidated and expanded tests for invalid URL labels.
++@pytest.mark.parametrize('url', [
++    # Original intent: leading dot or asterisk should be invalid
++    'http://.example.com',
++    'http://*example.com',
++    # Additional edge cases
++    'HTTP://.example.com',           # mixed-case scheme
++    'http://.example.com:80',        # with port
++    'http://..example.com',          # multiple leading dots
++    'http://.',                      # single dot host
++    'http://*',                      # only asterisk
++    'http://*.example.com',          # wildcard label
++    ' http://.example.com',          # leading whitespace stripped -> still invalid
++    b'http://.example.com',          # bytes URL handling
++    'http://user@.example.com',      # auth with invalid host
++    'http://.\u4f8b\u5b50.\u6d4b\u8bd5',  # unicode domain with leading dot (例子.测试)
++])
++def test_invalid_url_labels_raise_invalidurl(url):
++    with pytest.raises(InvalidURL):
++        requests.get(url)
++
++def test_idna_unicode_host_prepared_ascii_and_default_path():
++    # Valid unicode hostname should be IDNA-encoded (covers _get_idna_encoded_host) and default path should be '/'
++    url = 'http://\u4f8b\u5b50.\u6d4b\u8bd5'  # 例子.测试
++    pr = requests.Request('GET', url).prepare()
++    # Prepared URL should be ASCII and have a trailing slash for empty path
++    assert pr.url.startswith('http://')
++    assert pr.url.endswith('/')
++    assert pr.url.isascii()
++
++def test_netloc_reconstruction_with_auth_and_port():
++    # Covers netloc building with auth and port (auth, '@', host, ':port')
++    url = 'http://user:pass@example.com:8080/path'
++    pr = requests.Request('GET', url).prepare()
++    assert pr.url == 'http://user:pass@example.com:8080/path'
++
++def test_query_merge_with_existing_query_and_params():
++    # Covers params encoding and merging when a query already exists
++    url = 'http://example.com/path?key=value#frag'
++    pr = requests.Request('GET', url, params={'a': 'b'}).prepare()
++    assert pr.url == 'http://example.com/path?key=value&a=b#frag'
++
++def test_query_set_when_no_existing_query_with_str_params():
++    # Covers to_native_string for str params and assignment when no query exists
++    url = 'http://example.com/path#frag'
++    pr = requests.Request('GET', url, params='c=d').prepare()
++    assert pr.url == 'http://example.com/path?c=d#frag'
++
++def test_params_bytes_are_encoded_and_added_when_no_query():
++    # Covers to_native_string for bytes params and enc_params addition without existing query
++    url = 'http://example.com'
++    pr = requests.Request('GET', url, params=b'a=b').prepare()
++    assert pr.url == 'http://example.com/?a=b'
++def test_unicode_host_idna_failure_is_surfaced_as_invalidurl(monkeypatch):
++    # Force the IDNA encoding path to fail by pretending the host is non-ASCII and making IDNA encoding raise.
++    url = 'http://example.com'
++    def boom(_host):
++        raise UnicodeError("forced idna failure")
++    monkeypatch.setattr(requests.models, "unicode_is_ascii", lambda h: False)
++    monkeypatch.setattr(requests.models.PreparedRequest, "_get_idna_encoded_host", staticmethod(boom))
++    with pytest.raises(InvalidURL):
++        requests.Request("GET", url).prepare()

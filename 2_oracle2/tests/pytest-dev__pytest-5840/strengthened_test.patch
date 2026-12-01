@@ -1,0 +1,270 @@
+diff --git a/testing/test_conftest_case_sensitivity_extended.py b/testing/test_conftest_case_sensitivity_extended.py
+new file mode 100644
+index 000000000..4db7ecda6
+--- /dev/null
++++ b/testing/test_conftest_case_sensitivity_extended.py
+@@ -0,0 +1,264 @@
++import os
++import textwrap
++from pathlib import Path
++
++import py
++import pytest
++from _pytest.config import PytestPluginManager
++from _pytest.main import ExitCode
++
++
++def conftest_setinitial(conftest, args, confcutdir=None):
++    class Namespace:
++        def __init__(self):
++            self.file_or_dir = args
++            self.confcutdir = str(confcutdir) if confcutdir is not None else None
++            self.noconftest = False
++            self.pyargs = False
++
++    conftest._set_initial_conftests(Namespace())
++
++
++def ConftestWithSetinitial(path):
++    conftest = PytestPluginManager()
++    conftest_setinitial(conftest, [path])
++    return conftest
++
++
++def test_conftestcutdir_updated_asserts(testdir):
++    conf = testdir.makeconftest("")
++    p = testdir.mkdir("x")
++    conftest = PytestPluginManager()
++    conftest_setinitial(conftest, [testdir.tmpdir], confcutdir=p)
++    values = conftest._getconftestmodules(p)
++    assert len(values) == 0
++    values = conftest._getconftestmodules(conf.dirpath())
++    assert len(values) == 0
++    # but we can still import a conftest directly
++    conftest._importconftest(conf)
++    values = conftest._getconftestmodules(conf.dirpath())
++    assert values[0].__file__.startswith(str(conf))
++    # and all sub paths get updated properly
++    values = conftest._getconftestmodules(p)
++    assert len(values) == 1
++    assert values[0].__file__.startswith(str(conf))
++
++
++def test_conftestcutdir_inplace_considered_updated(testdir):
++    conf = testdir.makeconftest("")
++    conftest = PytestPluginManager()
++    conftest_setinitial(conftest, [conf.dirpath()], confcutdir=conf.dirpath())
++    values = conftest._getconftestmodules(conf.dirpath())
++    assert len(values) == 1
++    assert values[0].__file__.startswith(str(conf))
++
++
++@pytest.mark.parametrize("name", "test tests whatever .dotdir".split())
++def test_setinitial_conftest_subdirs_key_is_resolved_path(testdir, name):
++    sub = testdir.mkdir(name)
++    subconftest = sub.ensure("conftest.py")
++    conftest = PytestPluginManager()
++    conftest_setinitial(conftest, [sub.dirpath()], confcutdir=testdir.tmpdir)
++    key = Path(str(subconftest)).resolve()
++    if name not in ("whatever", ".dotdir"):
++        assert key in conftest._conftestpath2mod
++        assert len(conftest._conftestpath2mod) == 1
++    else:
++        assert key not in conftest._conftestpath2mod
++        assert len(conftest._conftestpath2mod) == 0
++
++@pytest.mark.skipif(
++    os.name != "nt", reason="only relevant for case insensitive file systems"
++)
++def test_conftest_badcase_windows_like(testdir):
++    """Check conftest.py loading when directory casing is wrong (#5792)."""
++    testdir.tmpdir.mkdir("JenkinsRoot").mkdir("test")
++    source = {"setup.py": "", "test/__init__.py": "", "test/conftest.py": ""}
++    testdir.makepyfile(**{"JenkinsRoot/%s" % k: v for k, v in source.items()})
++    # Use wrong casing when invoking pytest
++    result = testdir.runpytest("--collect-only", "jenkinsroot/test")
++    assert result.ret == ExitCode.NO_TESTS_COLLECTED
++
++
++def test_conftest_uppercase_pkg_name(testdir):
++    """Check conftest.py whose qualified name contains uppercase characters (#5819)."""
++    source = {"__init__.py": "", "Foo/conftest.py": "", "Foo/__init__.py": ""}
++    testdir.makepyfile(**source)
++    testdir.tmpdir.chdir()
++    result = testdir.runpytest()
++    assert result.ret == ExitCode.NO_TESTS_COLLECTED
++
++
++@pytest.mark.skipif(
++    not hasattr(py.path.local, "mksymlinkto"),
++    reason="symlink not available on this platform",
++)
++def test_symlink_resolution_key_dedup_and_collection(testdir):
++    """Ensure that conftest.py is keyed by resolved Path to avoid duplicate loads."""
++    real = testdir.tmpdir.mkdir("real")
++    realtests = real.mkdir("pkg").mkdir("tests")
++    testdir.tmpdir.join("linktests").mksymlinkto(realtests)
++    testdir.tmpdir.join("linkroot").mksymlinkto(real)
++
++    testdir.makepyfile(
++        **{
++            "real/pkg/tests/test_sample.py": "def test_x(fix): pass",
++            "real/conftest.py": textwrap.dedent(
++                """
++                import pytest
++                print("conftest_loaded_once")
++                @pytest.fixture
++                def fix():
++                    print("fixture_used")
++                """
++            ),
++        }
++    )
++
++    # Run via symlinked tests dir
++    result = testdir.runpytest("-vs", "linktests")
++    s_out = result.stdout.str()
++    assert "conftest_loaded_once" in s_out
++    assert "real/pkg/tests/test_sample.py::test_x fixture_used" in s_out
++    assert "PASSED" in s_out
++    assert result.ret == ExitCode.OK
++
++    # Run via symlink to root should not register plugin twice
++    result = testdir.runpytest("-vs", "linkroot")
++    assert result.ret == ExitCode.OK
++
++
++def test_realpath_parts_traversal_respects_confcutdir(testdir):
++    """Ensure _getconftestmodules uses directory.realpath().parts and confcutdir is honored."""
++    root = testdir.tmpdir.mkdir("ROOT")
++    sub = root.mkdir("Sub")
++    sub.ensure("conftest.py").write("x=1")
++    other = testdir.tmpdir.mkdir("Other")
++    other.ensure("conftest.py").write("y=2")
++
++    # Create symlink into Sub to ensure realpath parts are used
++    if hasattr(py.path.local, "mksymlinkto"):
++        link = testdir.tmpdir.join("LinkToSub")
++        link.mksymlinkto(sub)
++        target_dir = link
++    else:
++        target_dir = sub
++
++    conftest = PytestPluginManager()
++    # confcutdir set to ROOT so Other's conftest should not be considered
++    conftest_setinitial(conftest, [root], confcutdir=root)
++    mods = conftest._getconftestmodules(target_dir)
++    assert len(mods) == 1
++    assert Path(mods[0].__file__).name == "conftest.py"
++    assert Path(mods[0].__file__).parent.name in {"Sub", "LinkToSub"}
++
++
++@pytest.mark.skipif(os.name != "nt", reason="requires case-insensitive filesystem")
++def test_importconftest_key_is_path_resolve(testdir):
++    """Ensure same module is returned on case-insensitive filesystems for differently cased paths."""
++    pkg = testdir.tmpdir.mkdir("MiXeDcAsE")
++    pkg.ensure("conftest.py").write("Z=123")
++    conftest = PytestPluginManager()
++    p_lower = py.path.local(str(pkg).lower()).join("conftest.py")
++    p_actual = py.path.local(pkg.join("conftest.py"))
++    m1 = conftest._importconftest(p_actual)
++    m2 = conftest._importconftest(p_lower)
++    assert m1 is m2
++def test_basic_value_access_with_setinitial(testdir):
++    tmpdir = testdir.tmpdir.mkdir("basedir")
++    tmpdir.ensure("adir/conftest.py").write("a=1 ; Directory = 3")
++    tmpdir.ensure("adir/b/conftest.py").write("b=2 ; a = 1.5")
++    conftest = PytestPluginManager()
++    p = tmpdir.join("adir")
++    # initial call does not preload values
++    assert not len(conftest._dirpath2confmods)
++    # after requesting modules for base, ensure structure captured
++    conftest._getconftestmodules(tmpdir)
++    assert len(conftest._dirpath2confmods) >= 1
++    # value access through directory chain
++    assert ConftestWithSetinitial(tmpdir)._rget_with_confmod("a", p)[1] == 1
++    assert ConftestWithSetinitial(tmpdir)._rget_with_confmod("a", p.join("b"))[1] == 1.5
++
++
++
++
++def test_setinitial_strips_nodeid_and_loads_conftest(testdir):
++    pkg = testdir.tmpdir.mkdir("pkgslice")
++    pkg.ensure("conftest.py").write("V=1")
++    testfile = pkg.ensure("test_example.py")
++    testfile.write("def test_ok(): pass")
++    testdir.tmpdir.chdir()
++    rel = str(testfile.relto(testdir.tmpdir))
++    arg_with_nodeid = rel + "::TestClass::test_ok"
++    conftest = PytestPluginManager()
++    conftest_setinitial(conftest, [arg_with_nodeid], confcutdir=None)
++    key = Path(str(pkg.join("conftest.py"))).resolve()
++    assert key in conftest._conftestpath2mod
++def test_importconftest_after_config_with_pytest_plugins_fails(testdir):
++    # Create a conftest.py declaring pytest_plugins
++    d = testdir.tmpdir.mkdir("plugins_case")
++    d.ensure("conftest.py").write("pytest_plugins = ['some_external_plugin']")
++    conftest = PytestPluginManager()
++
++    # Simulate pytest having been configured already (sets _configured=True)
++    class DummyConfig:
++        def addinivalue_line(self, *args, **kwargs):
++            pass
++    conftest.pytest_configure(DummyConfig())
++
++    # Importing this conftest should invoke _fail_on_non_top_pytest_plugins
++    # which raises a failure; verify by expecting a ConftestImportFailure or Fail.
++    path = d.join("conftest.py")
++    with pytest.raises(Exception):
++        conftest._importconftest(path)
++
++
++def test_importconftest_raises_on_import_error(testdir):
++    # Create a conftest.py which raises ImportError at import time
++    d = testdir.tmpdir.mkdir("bad_conf")
++    d.ensure("conftest.py").write("raise ImportError('boom')")
++    conftest = PytestPluginManager()
++    with pytest.raises(Exception):
++        conftest._importconftest(d.join("conftest.py"))
++@pytest.mark.skipif(
++    not hasattr(py.path.local, "mksymlinkto"),
++    reason="symlink not available on this platform",
++)
++def test_realpath_parts_collects_root_and_sub_conftests_under_symlink(testdir):
++    """Ensure traversal via realpath includes both Sub and ROOT conftests when starting from a symlink to Sub.
++    This should fail if traversal uses directory.parts() (symlink path) instead of directory.realpath().parts()."""
++    root = testdir.tmpdir.mkdir("ROOT")
++    sub = root.mkdir("Sub")
++    # distinct conftests in ROOT and Sub
++    root.ensure("conftest.py").write("ROOT_FLAG = True")
++    sub.ensure("conftest.py").write("SUB_FLAG = True")
++
++    # Create symlink pointing to Sub
++    link = testdir.tmpdir.join("LinkToSub")
++    link.mksymlinkto(sub)
++
++    conftest = PytestPluginManager()
++    # confcutdir limited to ROOT so ancestors above ROOT are ignored
++    conftest_setinitial(conftest, [root], confcutdir=root)
++
++    # Discover conftests starting from the symlink path
++    mods = conftest._getconftestmodules(link)
++    # Expect both ROOT and Sub conftests to be discovered
++    assert len(mods) == 2
++    parent_names = {Path(m.__file__).parent.name for m in mods}
++    assert parent_names == {"ROOT", "Sub"}
++def test_importconftest_key_preserves_case_on_windows_simulated(testdir, monkeypatch):
++    # Simulate Windows platform to trigger platform-specific key handling
++    monkeypatch.setattr(__import__("sys"), "platform", "win32")
++    # Create a directory with mixed case to detect improper lowercasing
++    sub = testdir.tmpdir.mkdir("MiXeDcAsE")
++    p = sub.join("conftest.py")
++    p.write("VALUE=42")
++    conftest = PytestPluginManager()
++    # Import conftest directly to populate _conftestpath2mod
++    mod = conftest._importconftest(p)
++    # The key must be the resolved Path with original casing
++    key = Path(str(p)).resolve()
++    assert key in conftest._conftestpath2mod
++    # Ensure the loaded module corresponds to the actual path
++    assert Path(mod.__file__) == key

@@ -1,0 +1,394 @@
+diff --git a/tests/migrations/test_alter_unique_together_multiple_constraints.py b/tests/migrations/test_alter_unique_together_multiple_constraints.py
+new file mode 100644
+index 0000000000..f74d8ef1dc
+--- /dev/null
++++ b/tests/migrations/test_alter_unique_together_multiple_constraints.py
+@@ -0,0 +1,388 @@
++
++from django.db import connection, migrations, models
++from django.db.migrations.state import ProjectState
++from django.db.models.functions import Lower
++from django.test import skipUnlessDBFeature
++from .test_base import OperationTestBase
++
++
++class AlterUniqueTogetherMultipleConstraintsTests(OperationTestBase):
++    """
++    Additional tests for removing unique_together with multiple constraints
++    on the same fields.
++    """
++
++    def _get_constraints(self, table):
++        with connection.cursor() as cursor:
++            return connection.introspection.get_constraints(cursor, table)
++
++    def _find_unique_together_name(self, table, columns):
++        constraints = self._get_constraints(table)
++        cols_set = set(columns)
++        candidates = [
++            n
++            for n, c in constraints.items()
++            if c.get("unique") and n.endswith("_uniq") and set(c.get("columns") or []) == cols_set
++        ]
++        return candidates
++
++    @skipUnlessDBFeature("allows_multiple_constraints_on_same_fields")
++    def test_remove_unique_together_leaves_explicit_uniqueconstraint_single_field(self):
++        app_label = "test_rut_keep_uc"
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            operations=[
++                migrations.CreateModel(
++                    "Pony",
++                    fields=[
++                        ("id", models.AutoField(primary_key=True)),
++                        ("name", models.CharField(max_length=64)),
++                    ],
++                    options={
++                        "unique_together": {("name",)},
++                        "constraints": [
++                            models.UniqueConstraint(fields=["name"], name="uniq_name_custom"),
++                        ],
++                    },
++                ),
++            ],
++        )
++        table_name = f"{app_label}_pony"
++        constraints = self._get_constraints(table_name)
++        assert "uniq_name_custom" in constraints, constraints
++
++        ut_names = self._find_unique_together_name(table_name, ["name"])
++        assert len(ut_names) == 1, ut_names
++        ut_name = ut_names[0]
++
++        new_state = project_state.clone()
++        operation = migrations.AlterUniqueTogether("Pony", set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++
++        constraints = self._get_constraints(table_name)
++        assert "uniq_name_custom" in constraints, constraints
++        assert ut_name not in constraints, constraints
++
++    @skipUnlessDBFeature("allows_multiple_constraints_on_same_fields")
++    def test_remove_unique_together_multicolumn_keeps_single_field_unique(self):
++        app_label = "test_rut_multi_keep_single"
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            operations=[
++                migrations.CreateModel(
++                    "Pony",
++                    fields=[
++                        ("id", models.AutoField(primary_key=True)),
++                        ("name", models.CharField(max_length=50, unique=True)),
++                        ("code", models.CharField(max_length=20)),
++                    ],
++                    options={"unique_together": {("name", "code")}},
++                ),
++            ],
++        )
++        table_name = f"{app_label}_pony"
++        # Ensure single-field unique exists (avoid relying on backend-specific names).
++        constraints = self._get_constraints(table_name)
++        single_unique = [
++            n for n, c in constraints.items()
++            if c.get("unique") and c.get("columns") == ["name"] and not n.endswith("_uniq")
++        ]
++        assert single_unique, constraints
++
++        ut_names = self._find_unique_together_name(table_name, ["name", "code"])
++        assert len(ut_names) == 1, ut_names
++        ut_name = ut_names[0]
++
++        new_state = project_state.clone()
++        operation = migrations.AlterUniqueTogether("Pony", set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++
++        constraints = self._get_constraints(table_name)
++        # single-field unique remains
++        assert any(
++            c.get("unique") and c.get("columns") == ["name"] and not n.endswith("_uniq")
++            for n, c in constraints.items()
++        ), constraints
++        # multi-column unique_together removed
++        assert ut_name not in constraints, constraints
++
++    @skipUnlessDBFeature("allows_multiple_constraints_on_same_fields")
++    def test_change_unique_together_replaces_correct_constraint(self):
++        app_label = "test_rut_change"
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            operations=[
++                migrations.CreateModel(
++                    "Pony",
++                    fields=[
++                        ("id", models.AutoField(primary_key=True)),
++                        ("a", models.CharField(max_length=30, unique=True)),
++                        ("b", models.CharField(max_length=30, unique=True)),
++                    ],
++                    options={"unique_together": {("a",)}},
++                ),
++            ],
++        )
++        table = f"{app_label}_pony"
++        # initial UT on a
++        a_ut = self._find_unique_together_name(table, ["a"])
++        assert len(a_ut) == 1, a_ut
++        a_ut_name = a_ut[0]
++        # unique constraints for a and b exist
++        cons = self._get_constraints(table)
++        assert any(c.get("unique") and c.get("columns") == ["a"] and not n.endswith("_uniq") for n, c in cons.items()), cons
++        assert any(c.get("unique") and c.get("columns") == ["b"] and not n.endswith("_uniq") for n, c in cons.items()), cons
++
++        new_state = project_state.clone()
++        operation = migrations.AlterUniqueTogether("Pony", {("b",)})
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++
++        cons2 = self._get_constraints(table)
++        # old UT removed
++        assert a_ut_name not in cons2, cons2
++        # new UT on b exists
++        b_ut = self._find_unique_together_name(table, ["b"])
++        assert len(b_ut) == 1, b_ut
++        # unique keys on a and b remain
++        assert any(c.get("unique") and c.get("columns") == ["a"] and not n.endswith("_uniq") for n, c in cons2.items()), cons2
++        assert any(c.get("unique") and c.get("columns") == ["b"] and not n.endswith("_uniq") for n, c in cons2.items()), cons2
++
++    @skipUnlessDBFeature("allows_multiple_constraints_on_same_fields")
++    def test_remove_unique_together_on_multicolumn_with_explicit_uniqueconstraint(self):
++        app_label = "test_rut_multi_keep_explicit"
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            operations=[
++                migrations.CreateModel(
++                    "Pony",
++                    fields=[
++                        ("id", models.AutoField(primary_key=True)),
++                        ("x", models.CharField(max_length=40)),
++                        ("y", models.CharField(max_length=40)),
++                    ],
++                    options={
++                        "unique_together": {("x", "y")},
++                        "constraints": [
++                            models.UniqueConstraint(fields=["x", "y"], name="uniq_xy_custom"),
++                        ],
++                    },
++                ),
++            ],
++        )
++        table = f"{app_label}_pony"
++        cons = self._get_constraints(table)
++        assert "uniq_xy_custom" in cons, cons
++
++        ut = self._find_unique_together_name(table, ["x", "y"])
++        assert len(ut) == 1, ut
++        ut_name = ut[0]
++
++        new_state = project_state.clone()
++        operation = migrations.AlterUniqueTogether("Pony", set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++
++        cons2 = self._get_constraints(table)
++        assert "uniq_xy_custom" in cons2, cons2
++        assert ut_name not in cons2, cons2
++
++
++class UniqueConstraintCreationTests(OperationTestBase):
++    """Tests to cover named unique constraint creation and expressions."""
++
++    def _get_constraints(self, table):
++        with connection.cursor() as cursor:
++            return connection.introspection.get_constraints(cursor, table)
++
++    def test_add_named_uniqueconstraint_quotes_name(self):
++        app_label = "test_uc_named"
++        # Create model then add a named unique constraint.
++        self.apply_operations(
++            app_label,
++            ProjectState(),
++            operations=[
++                migrations.CreateModel(
++                    "Pony",
++                    fields=[
++                        ("id", models.AutoField(primary_key=True)),
++                        ("name", models.CharField(max_length=64)),
++                    ],
++                ),
++                migrations.AddConstraint(
++                    "Pony",
++                    models.UniqueConstraint(fields=["name"], name="UC_NAMED"),
++                ),
++            ],
++        )
++        table = f"{app_label}_pony"
++        # Verify the named unique constraint exists by name.
++        self.assertIndexNameExists(table, "UC_NAMED")
++        # Also verify uniqueness on the expected column.
++        self.assertUniqueConstraintExists(table, ["name"], value=True)
++
++    @skipUnlessDBFeature("supports_expression_indexes")
++    def test_add_uniqueconstraint_with_expression(self):
++        app_label = "test_uc_expr"
++        # Attempt to construct an expressions-based unique constraint.
++        try:
++            constraint = models.UniqueConstraint(
++                name="uq_lower_name",
++                expressions=[Lower("name")],
++            )
++        except TypeError:
++            self.skipTest("UniqueConstraint expressions not supported in this build")
++        self.apply_operations(
++            app_label,
++            ProjectState(),
++            operations=[
++                migrations.CreateModel(
++                    "Pony",
++                    fields=[
++                        ("id", models.AutoField(primary_key=True)),
++                        ("name", models.CharField(max_length=64)),
++                    ],
++                ),
++                migrations.AddConstraint("Pony", constraint),
++            ],
++        )
++        table = f"{app_label}_pony"
++        # Verify the expression-based unique constraint exists by its name.
++        self.assertIndexNameExists(table, "uq_lower_name")
++
++class GenerateUniqueSQLTests(OperationTestBase):
++    def test_generate_unique_sql_with_expressions(self):
++        app_label = "test_uc_expr_gen"
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            operations=[
++                migrations.CreateModel(
++                    "Pony",
++                    fields=[
++                        ("id", models.AutoField(primary_key=True)),
++                        ("name", models.CharField(max_length=64)),
++                    ],
++                ),
++            ],
++        )
++        Pony = project_state.apps.get_model(app_label, "Pony")
++        with connection.schema_editor() as editor:
++            sql = editor._create_unique_sql(Pony, fields=[], name="uq_lower_name_expr", expressions=[Lower("name")])
++        # Ensure SQL was generated (i.e., expressions path executed).
++        assert sql is not None
++
++
++class AlterUniqueTogetherPrimaryKeyConflictTests(OperationTestBase):
++    """Test removal of unique_together on a primary key when multiple constraints exist,
++    ensuring primary keys are excluded from the deletion candidate set."""
++
++    def _get_constraints(self, table):
++        with connection.cursor() as cursor:
++            return connection.introspection.get_constraints(cursor, table)
++
++    def test_remove_unique_together_on_primary_key_respects_pk_exclusion(self):
++        # Simulate a backend that doesn't allow multiple constraints on the same fields
++        # so name-based narrowing in _delete_composed_index won't occur.
++        features = connection.features
++        old_val = getattr(features, "allows_multiple_constraints_on_same_fields", None)
++        try:
++            setattr(features, "allows_multiple_constraints_on_same_fields", False)
++            app_label = "test_rut_pk_ut"
++            project_state = self.apply_operations(
++                app_label,
++                ProjectState(),
++                operations=[
++                    migrations.CreateModel(
++                        "Pony",
++                        fields=[
++                            ("id", models.AutoField(primary_key=True)),
++                            ("name", models.CharField(max_length=64)),
++                        ],
++                        options={
++                            # Erroneous unique_together on primary key.
++                            "unique_together": {("id",)},
++                        },
++                    ),
++                ],
++            )
++            table = f"{app_label}_pony"
++            # Verify both PK and the unique_together exist initially.
++            cons = self._get_constraints(table)
++            # Primary key exists.
++            assert any(c.get("primary_key") and c.get("columns") == ["id"] for c in cons.values()), cons
++            # unique_together constraint with default name exists.
++            ut_candidates = [
++                n for n, c in cons.items()
++                if c.get("unique") and not c.get("primary_key") and c.get("columns") == ["id"] and n.endswith("_uniq")
++            ]
++            assert len(ut_candidates) == 1, (ut_candidates, cons)
++
++            # Remove the unique_together.
++            new_state = project_state.clone()
++            operation = migrations.AlterUniqueTogether("Pony", set())
++            operation.state_forwards(app_label, new_state)
++            with connection.schema_editor() as editor:
++                operation.database_forwards(app_label, editor, project_state, new_state)
++
++            # After removal: PK remains, unique_together removed.
++            cons2 = self._get_constraints(table)
++            assert any(c.get("primary_key") and c.get("columns") == ["id"] for c in cons2.values()), cons2
++            assert not any(
++                c.get("unique") and not c.get("primary_key") and c.get("columns") == ["id"] and n.endswith("_uniq")
++                for n, c in cons2.items()
++            ), cons2
++        finally:
++            if old_val is not None:
++                setattr(features, "allows_multiple_constraints_on_same_fields", old_val)
++class AlterUniqueTogetherDeletionFilteringTests(OperationTestBase):
++    def _get_constraints(self, table):
++        with connection.cursor() as cursor:
++            return connection.introspection.get_constraints(cursor, table)
++
++    def test_alter_unique_together_deletion_uses_primary_key_exclusion(self):
++        app_label = "test_rut_pk_excl"
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            operations=[
++                migrations.CreateModel(
++                    "Pony",
++                    fields=[
++                        ("id", models.AutoField(primary_key=True)),
++                        ("name", models.CharField(max_length=64)),
++                    ],
++                    options={"unique_together": {("id",)}},
++                ),
++            ],
++        )
++        table = f"{app_label}_pony"
++        cons = self._get_constraints(table)
++        # Ensure PK and UT exist.
++        assert any(c.get("primary_key") and c.get("columns") == ["id"] for c in cons.values()), cons
++        assert any(c.get("unique") and not c.get("primary_key") and c.get("columns") == ["id"] and n.endswith("_uniq") for n, c in cons.items()), cons
++
++        new_state = project_state.clone()
++        operation = migrations.AlterUniqueTogether("Pony", set())
++        operation.state_forwards(app_label, new_state)
++
++                # Perform the operation and assert behavioral outcome:
++        # the unique_together is removed while the primary key remains.
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++
++        cons2 = self._get_constraints(table)
++        # UT removed; PK remains.
++        assert any(c.get("primary_key") and c.get("columns") == ["id"] for c in cons2.values()), cons2
++        assert not any(c.get("unique") and not c.get("primary_key") and c.get("columns") == ["id"] and n.endswith("_uniq") for n, c in cons2.items()), cons2
++

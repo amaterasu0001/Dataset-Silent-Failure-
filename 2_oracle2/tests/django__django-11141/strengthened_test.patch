@@ -1,0 +1,198 @@
+diff --git a/tests/migrations/test_loader_namespace_packages.py b/tests/migrations/test_loader_namespace_packages.py
+new file mode 100644
+index 0000000000..dcc98be2b1
+--- /dev/null
++++ b/tests/migrations/test_loader_namespace_packages.py
+@@ -0,0 +1,131 @@
++from django.db import connection
++from django.db.migrations.loader import MigrationLoader
++from django.test import TestCase, override_settings, modify_settings
++
++
++class NamespacePackageLoaderTests(TestCase):
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_namespace_package"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_loading_namespace_package(self):
++        """
++        Migration directories without an __init__.py file are loaded as namespace packages.
++        """
++        migration_loader = MigrationLoader(connection)
++        self.assertEqual(
++            migration_loader.graph.forwards_plan(("migrations", "0001_initial")),
++            [("migrations", "0001_initial")],
++        )
++        self.assertIn("migrations", migration_loader.migrated_apps)
++        self.assertNotIn("migrations", migration_loader.unmigrated_apps)
++
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_empty_namespace"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_empty_namespace_package_unmigrated(self):
++        """
++        An empty namespace migrations package should be classified as unmigrated.
++        """
++        migration_loader = MigrationLoader(connection)
++        self.assertIn("migrations", migration_loader.unmigrated_apps)
++        self.assertNotIn("migrations", migration_loader.migrated_apps)
++
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_empty_namespace"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_empty_namespace_package_ignore_no_migrations_true(self):
++        """
++        With ignore_no_migrations=True, an empty namespace package is treated as migrated.
++        """
++        migration_loader = MigrationLoader(connection, ignore_no_migrations=True)
++        self.assertIn("migrations", migration_loader.migrated_apps)
++        self.assertNotIn("migrations", migration_loader.unmigrated_apps)
++
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_module"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_module_not_package_is_unmigrated(self):
++        """
++        If the configured migrations is a module (not a package), it's unmigrated.
++        """
++        migration_loader = MigrationLoader(connection)
++        self.assertIn("migrations", migration_loader.unmigrated_apps)
++        self.assertNotIn("migrations", migration_loader.migrated_apps)
++
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_module"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_module_not_package_ignore_no_migrations_has_no_effect(self):
++        """
++        ignore_no_migrations=True has no effect on non-package modules.
++        They remain classified as unmigrated.
++        """
++        migration_loader = MigrationLoader(connection, ignore_no_migrations=True)
++        self.assertIn("migrations", migration_loader.unmigrated_apps)
++        self.assertNotIn("migrations", migration_loader.migrated_apps)
++
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_namespace_ignored_only"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_namespace_with_only_ignored_files_unmigrated(self):
++        """
++        If a namespace package contains only ignored files (e.g., starting with '_' or '~'),
++        it's treated as having no migrations and is unmigrated by default.
++        """
++        migration_loader = MigrationLoader(connection)
++        self.assertIn("migrations", migration_loader.unmigrated_apps)
++        self.assertNotIn("migrations", migration_loader.migrated_apps)
++
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_namespace_ignored_only"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_namespace_with_only_ignored_files_and_ignore_flag(self):
++        """
++        With ignore_no_migrations=True, even a namespace package containing only ignored files
++        is treated as migrated.
++        """
++        migration_loader = MigrationLoader(connection, ignore_no_migrations=True)
++        self.assertIn("migrations", migration_loader.migrated_apps)
++        self.assertNotIn("migrations", migration_loader.unmigrated_apps)
++    @modify_settings(INSTALLED_APPS={'append': 'tests.migrations.migrations_test_apps.without_init_file'})
++    def test_implicit_default_empty_namespace_with_ignore_flag(self):
++        """
++        For an app using the default migrations module (no MIGRATION_MODULES override)
++        where the migrations directory is an empty namespace package (no __init__.py),
++        setting ignore_no_migrations=True should treat the app as migrated.
++        """
++        migration_loader = MigrationLoader(connection, ignore_no_migrations=True)
++        self.assertIn("without_init_file", migration_loader.migrated_apps)
++        self.assertNotIn("without_init_file", migration_loader.unmigrated_apps)
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_namespace_numeric_subpackages"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_namespace_with_numeric_subpackages_unmigrated(self):
++        """
++        A namespace migrations package with only numeric-named subpackages and no migration modules
++        should be classified as unmigrated (unless ignore_no_migrations=True).
++        """
++        migration_loader = MigrationLoader(connection)
++        self.assertIn("migrations", migration_loader.unmigrated_apps)
++        self.assertNotIn("migrations", migration_loader.migrated_apps)
++
++    @override_settings(
++        MIGRATION_MODULES={"migrations": "migrations.test_migrations_namespace_numeric_subpackages"},
++    )
++    @modify_settings(INSTALLED_APPS={'append': 'migrations'})
++    def test_namespace_with_numeric_subpackages_ignore_flag(self):
++        """
++        With ignore_no_migrations=True, even a namespace package containing only numeric-named subpackages
++        is treated as migrated.
++        """
++        migration_loader = MigrationLoader(connection, ignore_no_migrations=True)
++        self.assertIn("migrations", migration_loader.migrated_apps)
++        self.assertNotIn("migrations", migration_loader.unmigrated_apps)
+diff --git a/tests/migrations/test_migrations_empty_namespace/README b/tests/migrations/test_migrations_empty_namespace/README
+new file mode 100644
+index 0000000000..162ee949e4
+--- /dev/null
++++ b/tests/migrations/test_migrations_empty_namespace/README
+@@ -0,0 +1 @@
++Empty namespace package for testing MigrationLoader behavior without __init__.py and without migration modules.
+diff --git a/tests/migrations/test_migrations_module.py b/tests/migrations/test_migrations_module.py
+new file mode 100644
+index 0000000000..be490d6a9e
+--- /dev/null
++++ b/tests/migrations/test_migrations_module.py
+@@ -0,0 +1,3 @@
++# This is a module (not a package), used to verify that non-packages are
++# classified as unmigrated by the MigrationLoader.
++SENTINEL = True
+diff --git a/tests/migrations/test_migrations_namespace_ignored_only/_0001_hidden.py b/tests/migrations/test_migrations_namespace_ignored_only/_0001_hidden.py
+new file mode 100644
+index 0000000000..c4821ab298
+--- /dev/null
++++ b/tests/migrations/test_migrations_namespace_ignored_only/_0001_hidden.py
+@@ -0,0 +1,3 @@
++# Hidden migration-like file that should be ignored due to leading underscore.
++# No Migration class is defined here intentionally.
++IGNORED = True
+diff --git a/tests/migrations/test_migrations_namespace_ignored_only/~backup.py b/tests/migrations/test_migrations_namespace_ignored_only/~backup.py
+new file mode 100644
+index 0000000000..e7f3ddb615
+--- /dev/null
++++ b/tests/migrations/test_migrations_namespace_ignored_only/~backup.py
+@@ -0,0 +1,2 @@
++# Backup file that should be ignored by migration discovery.
++IGNORED = True
+diff --git a/tests/migrations/test_migrations_namespace_numeric_subpackages/1subpackage/__init__.py b/tests/migrations/test_migrations_namespace_numeric_subpackages/1subpackage/__init__.py
+new file mode 100644
+index 0000000000..398fc3f7cc
+--- /dev/null
++++ b/tests/migrations/test_migrations_namespace_numeric_subpackages/1subpackage/__init__.py
+@@ -0,0 +1 @@
++# Numeric-named subpackage to ensure pkgutil.iter_modules() reports is_pkg=True with a digit-starting name.
+diff --git a/tests/migrations/test_migrations_namespace_package/0001_initial.py b/tests/migrations/test_migrations_namespace_package/0001_initial.py
+new file mode 100644
+index 0000000000..34c73ea086
+--- /dev/null
++++ b/tests/migrations/test_migrations_namespace_package/0001_initial.py
+@@ -0,0 +1,15 @@
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++    initial = True
++
++    operations = [
++        migrations.CreateModel(
++            "Author",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("name", models.CharField(max_length=255)),
++            ],
++        ),
++    ]

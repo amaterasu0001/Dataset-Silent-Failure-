@@ -1,0 +1,350 @@
+diff --git a/tests/migrations/test_collation_fk.py b/tests/migrations/test_collation_fk.py
+new file mode 100644
+index 0000000000..6d63aa6b3e
+--- /dev/null
++++ b/tests/migrations/test_collation_fk.py
+@@ -0,0 +1,344 @@
++from django.db import connection, migrations, models
++from django.db.migrations.state import ProjectState
++from django.test import skipUnlessDBFeature
++
++from .test_base import OperationTestBase
++
++
++class CollationFKTests(OperationTestBase):
++    def _get_column_collation(self, table, column, using="default"):
++        return next(
++            f.collation
++            for f in self.get_table_description(table, using=using)
++            if f.name == column
++        )
++
++    def assertColumnCollation(self, table, column, collation, using="default"):
++        self.assertEqual(self._get_column_collation(table, column, using), collation)
++
++    @skipUnlessDBFeature("supports_collation_on_charfield", "supports_foreign_keys")
++    def test_create_fk_o2o_m2m_with_pk_db_collation(self):
++        """
++        Creation of models where a PK has db_collation should propagate collation to:
++        - ForeignKey column,
++        - OneToOneField column,
++        - ManyToManyField through table FK column to the PK.
++        """
++        collation = connection.features.test_collations.get("non_default")
++        if not collation:
++            self.skipTest("Language collations are not supported.")
++
++        app_label = "test_c_fk_o2o_m2m_pkdbc"
++        # Create base model with PK collation.
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            [
++                migrations.CreateModel(
++                    "Pony",
++                    [
++                        (
++                            "id",
++                            models.CharField(
++                                primary_key=True,
++                                max_length=16,
++                                db_collation=collation,
++                            ),
++                        ),
++                    ],
++                ),
++            ],
++        )
++        # ForeignKey.
++        new_state = project_state.clone()
++        op_fk = migrations.CreateModel(
++            "Rider",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("pony", models.ForeignKey("Pony", models.CASCADE)),
++            ],
++        )
++        op_fk.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            op_fk.database_forwards(app_label, editor, project_state, new_state)
++        self.assertColumnCollation(f"{app_label}_rider", "pony_id", collation)
++        # Reversal.
++        with connection.schema_editor() as editor:
++            op_fk.database_backwards(app_label, editor, new_state, project_state)
++
++        # OneToOneField.
++        new_state = project_state.clone()
++        op_o2o = migrations.CreateModel(
++            "ShetlandPony",
++            [
++                ("cuteness", models.IntegerField(default=1)),
++                (
++                    "pony",
++                    models.OneToOneField("Pony", models.CASCADE, primary_key=True),
++                ),
++            ],
++        )
++        op_o2o.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            op_o2o.database_forwards(app_label, editor, project_state, new_state)
++        self.assertColumnCollation(f"{app_label}_shetlandpony", "pony_id", collation)
++        # Reversal.
++        with connection.schema_editor() as editor:
++            op_o2o.database_backwards(app_label, editor, new_state, project_state)
++
++        # ManyToManyField.
++        new_state = project_state.clone()
++        op_m2m = migrations.CreateModel(
++            "Stable",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("ponies", models.ManyToManyField("Pony")),
++            ],
++        )
++        op_m2m.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            op_m2m.database_forwards(app_label, editor, project_state, new_state)
++        # Assert through table FK to Pony uses the same collation.
++        self.assertColumnCollation(f"{app_label}_stable_ponies", "pony_id", collation)
++        # Reversal.
++        with connection.schema_editor() as editor:
++            op_m2m.database_backwards(app_label, editor, new_state, project_state)
++
++    @skipUnlessDBFeature("supports_collation_on_charfield", "supports_foreign_keys")
++    def test_alter_pk_db_collation_updates_fk_o2o_m2m(self):
++        """
++        Altering db_collation on a CharField primary key updates any referencing:
++        - ForeignKey column,
++        - OneToOneField column,
++        - ManyToManyField through table FK column to the PK.
++        """
++        collation = connection.features.test_collations.get("non_default")
++        if not collation:
++            self.skipTest("Language collations are not supported.")
++
++        app_label = "test_alter_pkdbc_refs"
++        # Initial setup without explicit collation.
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            [
++                migrations.CreateModel(
++                    "Pony",
++                    [
++                        ("id", models.CharField(primary_key=True, max_length=16)),
++                    ],
++                ),
++                migrations.CreateModel(
++                    "Rider",
++                    [
++                        ("id", models.AutoField(primary_key=True)),
++                        ("pony", models.ForeignKey("Pony", models.CASCADE)),
++                    ],
++                ),
++                migrations.CreateModel(
++                    "ShetlandPony",
++                    [
++                        ("cuteness", models.IntegerField(default=1)),
++                        (
++                            "pony",
++                            models.OneToOneField("Pony", models.CASCADE, primary_key=True),
++                        ),
++                    ],
++                ),
++                migrations.CreateModel(
++                    "Stable",
++                    [
++                        ("id", models.AutoField(primary_key=True)),
++                        ("ponies", models.ManyToManyField("Pony")),
++                    ],
++                ),
++            ],
++        )
++        # Apply AlterField to add collation to PK.
++        new_state = project_state.clone()
++        op = migrations.AlterField(
++            "Pony",
++            "id",
++            models.CharField(primary_key=True, max_length=16, db_collation=collation),
++        )
++        op.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            op.database_forwards(app_label, editor, project_state, new_state)
++        # Assertions: PK and all referencing columns updated.
++        self.assertColumnCollation(f"{app_label}_pony", "id", collation)
++        self.assertColumnCollation(f"{app_label}_rider", "pony_id", collation)
++        self.assertColumnCollation(f"{app_label}_shetlandpony", "pony_id", collation)
++        self.assertColumnCollation(f"{app_label}_stable_ponies", "pony_id", collation)
++        # Reversal.
++        with connection.schema_editor() as editor:
++            op.database_backwards(app_label, editor, new_state, project_state)
++
++    @skipUnlessDBFeature("supports_collation_on_charfield", "supports_foreign_keys")
++    def test_alter_unique_to_field_db_collation_updates_fk(self):
++        """
++        Altering db_collation on a unique CharField used as a to_field for a ForeignKey
++        should update the referencing FK column collation and handle FK re-creation.
++        """
++        collation = connection.features.test_collations.get("non_default")
++        if not collation:
++            self.skipTest("Language collations are not supported.")
++
++        app_label = "test_alter_unique_to_field"
++        # Initial setup.
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            [
++                migrations.CreateModel(
++                    "Tag",
++                    [
++                        ("id", models.AutoField(primary_key=True)),
++                        ("code", models.CharField(max_length=20, unique=True)),
++                    ],
++                ),
++                migrations.CreateModel(
++                    "Item",
++                    [
++                        ("id", models.AutoField(primary_key=True)),
++                        (
++                            "tag",
++                            models.ForeignKey(
++                                "Tag", models.CASCADE, to_field="code", db_column="tag_code"
++                            ),
++                        ),
++                    ],
++                ),
++            ],
++        )
++        # Alter unique to_field collation.
++        new_state = project_state.clone()
++        op = migrations.AlterField(
++            "Tag",
++            "code",
++            models.CharField(max_length=20, unique=True, db_collation=collation),
++        )
++        op.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            op.database_forwards(app_label, editor, project_state, new_state)
++        # Assert both the unique field and referencing FK column have the new collation.
++        self.assertColumnCollation(f"{app_label}_tag", "code", collation)
++        self.assertColumnCollation(f"{app_label}_item", "tag_code", collation)
++        # Reversal.
++        with connection.schema_editor() as editor:
++            op.database_backwards(app_label, editor, new_state, project_state)
++
++    @skipUnlessDBFeature("can_alter_table_rename_column")
++    def test_rename_unique_charfield_updates_constraints(self):
++        """
++        Renaming a unique CharField should propagate the rename to any deferred
++        SQL statements (e.g., unique constraints), exercising rename_column_references.
++        """
++        app_label = "test_rename_unique_char"
++        # Create model with a unique CharField.
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            [
++                migrations.CreateModel(
++                    "Thing",
++                    [
++                        ("id", models.AutoField(primary_key=True)),
++                        ("name", models.CharField(max_length=30, unique=True)),
++                    ],
++                ),
++            ],
++        )
++        # Rename the unique field by changing db_column.
++        new_state = project_state.clone()
++        op = migrations.AlterField(
++            "Thing",
++            "name",
++            models.CharField(max_length=30, unique=True, db_column="label"),
++        )
++        op.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            op.database_forwards(app_label, editor, project_state, new_state)
++        # The column should be renamed and the unique constraint preserved on the new column.
++        self.assertColumnExists(f"{app_label}_thing", "label")
++        self.assertUniqueConstraintExists(f"{app_label}_thing", ("label",))
++        # Reversal.
++        with connection.schema_editor() as editor:
++            op.database_backwards(app_label, editor, new_state, project_state)
++
++    def test_alter_field_null_with_default(self):
++        """
++        Changing a CharField from NULL to NOT NULL with a non-None default value
++        should apply NOT NULL and handle default alteration steps.
++        """
++        app_label = "test_alter_null_default"
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            [
++                migrations.CreateModel(
++                    "Note",
++                    [
++                        ("id", models.AutoField(primary_key=True)),
++                        ("text", models.CharField(max_length=50, null=True)),
++                    ],
++                ),
++            ],
++        )
++        # Alter field to NOT NULL and provide a default.
++        new_state = project_state.clone()
++        op = migrations.AlterField(
++            "Note",
++            "text",
++            models.CharField(max_length=50, null=False, default=""),
++        )
++        op.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            op.database_forwards(app_label, editor, project_state, new_state)
++        self.assertColumnNotNull(f"{app_label}_note", "text")
++        # Reversal.
++        with connection.schema_editor() as editor:
++            op.database_backwards(app_label, editor, new_state, project_state)
++
++    @skipUnlessDBFeature("supports_foreign_keys")
++    def test_alter_pk_type_updates_fk_without_collation_change(self):
++        """
++        Altering the type (e.g., max_length) of a CharField primary key without
++        changing collation should update referencing FK columns via type alteration.
++        """
++        app_label = "test_alter_pk_type_no_collation"
++        project_state = self.apply_operations(
++            app_label,
++            ProjectState(),
++            [
++                migrations.CreateModel(
++                    "Pony",
++                    [
++                        ("id", models.CharField(primary_key=True, max_length=8)),
++                    ],
++                ),
++                migrations.CreateModel(
++                    "Rider",
++                    [
++                        ("id", models.AutoField(primary_key=True)),
++                        ("pony", models.ForeignKey("Pony", models.CASCADE)),
++                    ],
++                ),
++            ],
++        )
++        # Alter PK type (increase max_length) without collation change.
++        new_state = project_state.clone()
++        op = migrations.AlterField(
++            "Pony",
++            "id",
++            models.CharField(primary_key=True, max_length=16),
++        )
++        op.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            op.database_forwards(app_label, editor, project_state, new_state)
++        # Assert FK column still exists and referential integrity preserved.
++        self.assertFKExists(
++            f"{app_label}_rider", ("pony_id",), (f"{app_label}_pony", "id")
++        )
++        # Reversal.
++        with connection.schema_editor() as editor:
++            op.database_backwards(app_label, editor, new_state, project_state)

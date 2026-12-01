@@ -1,0 +1,131 @@
+diff --git a/tests/many_to_one/models.py b/tests/many_to_one/models.py
+index e9f8fbff76..0a223c6403 100644
+--- a/tests/many_to_one/models.py
++++ b/tests/many_to_one/models.py
+@@ -114,3 +114,23 @@ class School(models.Model):
+ 
+ class Student(models.Model):
+     school = models.ForeignKey(School, models.CASCADE)
++class ParentStringPrimaryKey(models.Model):
++    name = models.CharField(primary_key=True, max_length=15)
++
++
++class ChildStringPrimaryKeyParent(models.Model):
++    parent = models.ForeignKey(ParentStringPrimaryKey, on_delete=models.CASCADE, null=True)
++
++class ParentIntegerPrimaryKey(models.Model):
++    pid = models.IntegerField(primary_key=True)
++
++
++class ChildIntegerPrimaryKeyParent(models.Model):
++    parent = models.ForeignKey(ParentIntegerPrimaryKey, on_delete=models.CASCADE, null=True)
++
++class ParentDecimalPrimaryKey(models.Model):
++    pkd = models.DecimalField(primary_key=True, max_digits=10, decimal_places=0)
++
++
++class ChildDecimalPrimaryKeyParent(models.Model):
++    parent = models.ForeignKey(ParentDecimalPrimaryKey, on_delete=models.CASCADE, null=True)
+diff --git a/tests/many_to_one/test_non_numeric_pk_assignment.py b/tests/many_to_one/test_non_numeric_pk_assignment.py
+new file mode 100644
+index 0000000000..4c3c673d3e
+--- /dev/null
++++ b/tests/many_to_one/test_non_numeric_pk_assignment.py
+@@ -0,0 +1,97 @@
++from decimal import Decimal
++from django.db import transaction
++from django.test import TestCase
++from .models import (
++    ParentStringPrimaryKey,
++    ChildStringPrimaryKeyParent,
++    ParentDecimalPrimaryKey,
++    ChildDecimalPrimaryKeyParent,
++)
++
++
++class NonNumericPKAssignmentTests(TestCase):
++    def test_fk_updates_when_child_assigned_unsaved_parent_and_parent_pk_set_after(self):
++        # Assign unsaved parent, then set non-numeric PK on parent before saving child.
++        with transaction.atomic():
++            child = ChildStringPrimaryKeyParent()
++            child.parent = ParentStringPrimaryKey()
++            child.parent.name = "foo"
++            child.parent.save()
++            child.save()
++            # FK should reflect parent's PK "foo".
++            self.assertTrue(
++                ChildStringPrimaryKeyParent.objects.filter(parent_id="foo").exists()
++            )
++            self.assertTrue(
++                ChildStringPrimaryKeyParent.objects.filter(parent=child.parent).exists()
++            )
++
++    def test_fk_updates_from_initial_empty_string_to_non_empty_pk_before_save(self):
++        # Parent's PK starts as empty string and is set to non-empty before saving.
++        parent = ParentStringPrimaryKey()
++        parent.name = ""  # Explicit empty value for CharField PK.
++        child = ChildStringPrimaryKeyParent(parent=parent)
++        parent.name = "bar"
++        parent.save()
++        child.save()
++        child.refresh_from_db()
++        self.assertEqual(child.parent_id, "bar")
++        self.assertEqual(child.parent.pk, "bar")
++
++    def test_nullable_fk_child_allows_none_then_set_parent_pk_after_assignment(self):
++        # Child allows null FK; ensure update occurs after setting parent PK.
++        child = ChildStringPrimaryKeyParent(parent=None)
++        child.save()
++        child.parent = ParentStringPrimaryKey()
++        child.parent.name = "xyz"
++        child.parent.save()
++        child.save()
++        child.refresh_from_db()
++        self.assertEqual(child.parent_id, "xyz")
++        self.assertEqual(child.parent.pk, "xyz")
++
++    def test_parent_pk_predefined_before_assignment_behaves_correctly(self):
++        # Control case: parent PK set before assignment persists as expected.
++        parent = ParentStringPrimaryKey(name="preset")
++        child = ChildStringPrimaryKeyParent(parent=parent)
++        parent.save()
++        child.save()
++        child.refresh_from_db()
++        self.assertEqual(child.parent_id, "preset")
++        self.assertEqual(child.parent.pk, "preset")
++
++    def test_decimal_fk_zero_is_not_treated_as_empty_on_save_after_assignment(self):
++        # Prepare both possible parent targets to avoid FK constraint failures.
++        ParentDecimalPrimaryKey.objects.create(pkd=Decimal('0'))
++        ParentDecimalPrimaryKey.objects.create(pkd=Decimal('1'))
++        # Assign an unsaved parent (to trigger related field preparation logic).
++        child = ChildDecimalPrimaryKeyParent()
++        unsaved_parent = ParentDecimalPrimaryKey()
++        child.parent = unsaved_parent
++        # Set a valid falsy FK value (Decimal('0')) which should NOT be considered empty for numeric fields.
++        child.parent_id = Decimal('0')
++        # Save the related parent with a non-zero PK after assignment.
++        unsaved_parent.pkd = Decimal('1')
++        unsaved_parent.save()
++        child.save()
++        child.refresh_from_db()
++        # Under correct behavior, Decimal('0') is not "empty"; the FK should remain Decimal('0').
++        self.assertEqual(child.parent_id, Decimal('0'))
++        self.assertEqual(child.parent.pk, Decimal('0'))
++
++    def test_decimal_fk_zero_set_via_assignment_then_parent_pk_changes(self):
++        # Ensure a parent with pk=0 exists for FK validity.
++        ParentDecimalPrimaryKey.objects.create(pkd=Decimal("0"))
++        # Assign an unsaved parent with a temporary pk=0 to keep the related object cached.
++        child = ChildDecimalPrimaryKeyParent()
++        unsaved_parent = ParentDecimalPrimaryKey()
++        unsaved_parent.pkd = Decimal("0")
++        child.parent = unsaved_parent
++        # Change parent pk to non-zero and save.
++        unsaved_parent.pkd = Decimal("1")
++        unsaved_parent.save()
++        child.save()
++        child.refresh_from_db()
++        # Correct behavior preserves the explicit non-empty FK value (0).
++        self.assertEqual(child.parent_id, Decimal("0"))
++        self.assertEqual(child.parent.pk, Decimal("0"))

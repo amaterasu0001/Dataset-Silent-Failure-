@@ -1,0 +1,120 @@
+diff --git a/tests/test_gettext_catalog_dedup.py b/tests/test_gettext_catalog_dedup.py
+new file mode 100644
+index 000000000..1e76ca75d
+--- /dev/null
++++ b/tests/test_gettext_catalog_dedup.py
+@@ -0,0 +1,114 @@
++import pytest
++
++from sphinx.builders.gettext import Catalog, MsgOrigin
++
++
++def test_Catalog_duplicated_message():
++    catalog = Catalog()
++    catalog.add('hello', MsgOrigin('/path/to/filename', 1))
++    catalog.add('hello', MsgOrigin('/path/to/filename', 1))  # duplicate position
++    catalog.add('hello', MsgOrigin('/path/to/filename', 2))
++    catalog.add('hello', MsgOrigin('/path/to/yetanother', 1))
++    catalog.add('world', MsgOrigin('/path/to/filename', 1))
++
++    items = list(catalog)
++    assert len(items) == 2
++
++    # get messages by their text to avoid relying on insertion order
++    msgs = {m.text: m for m in items}
++    assert set(msgs.keys()) == {'hello', 'world'}
++
++    # locations should be deduplicated; ordering is not essential for the issue
++    hello_expected = {
++        ('/path/to/filename', 1),
++        ('/path/to/filename', 2),
++        ('/path/to/yetanother', 1),
++    }
++    world_expected = {('/path/to/filename', 1)}
++
++    assert set(msgs['hello'].locations) == hello_expected
++    assert len(msgs['hello'].locations) == len(hello_expected)  # ensure uniqueness
++
++    assert set(msgs['world'].locations) == world_expected
++    assert len(msgs['world'].locations) == len(world_expected)  # ensure uniqueness
++
++
++def test_Catalog_dedup_line_zero_and_sorting():
++    catalog = Catalog()
++    # simulate multiple duplicates with line 0 and another line, across files
++    for _ in range(3):
++        catalog.add('Type', MsgOrigin('/path/to/manual/modeling/hair.rst', 0))
++    for _ in range(2):
++        catalog.add('Type', MsgOrigin('/path/to/manual/modeling/other.rst', 0))
++    catalog.add('Type', MsgOrigin('/path/to/manual/modeling/hair.rst', 92))
++
++    # add another message to ensure independence
++    catalog.add('Another', MsgOrigin('/path/to/manual/modeling/hair.rst', 10))
++
++    messages = {m.text: m for m in catalog}
++    assert 'Type' in messages and 'Another' in messages
++
++    type_msg = messages['Type']
++    # locations should be deduplicated; do not rely on order
++    expected = {
++        ('/path/to/manual/modeling/hair.rst', 0),
++        ('/path/to/manual/modeling/hair.rst', 92),
++        ('/path/to/manual/modeling/other.rst', 0),
++    }
++    assert set(type_msg.locations) == expected
++    assert len(type_msg.locations) == len(expected)  # ensure uniqueness
++
++
++def test_Catalog_uuids_preserved_with_duplicates():
++    catalog = Catalog()
++    # same (source, line) added multiple times -> positions dedup to 1
++    for _ in range(5):
++        catalog.add('dup', MsgOrigin('/same/file.rst', 0))
++
++    items = list(catalog)
++    assert len(items) == 1
++    msg = items[0]
++    assert msg.text == 'dup'
++    # deduped positions
++    assert set(msg.locations) == {('/same/file.rst', 0)}
++    assert len(msg.locations) == 1
++    # uuids should be preserved for each addition
++    assert len(msg.uuids) == 5
++    assert len(set(msg.uuids)) == 5  # MsgOrigin generates unique uuids
++
++
++def test_Catalog_skip_when_no_uid_attribute():
++    class DummyOrigin:
++        def __init__(self, source, line):
++            self.source = source
++            self.line = line
++            # no uid attribute
++
++    catalog = Catalog()
++    catalog.add('ignored', DummyOrigin('/path/to/file.rst', 1))
++    assert list(catalog) == []
++def test_Catalog_global_dedup_non_consecutive_and_sorting():
++    catalog = Catalog()
++    # Add same (source, line) duplicates non-consecutively
++    catalog.add('glob', MsgOrigin('/a/file.rst', 10))   # A
++    catalog.add('glob', MsgOrigin('/b/file.rst', 20))   # B
++    catalog.add('glob', MsgOrigin('/a/file.rst', 10))   # A again (non-consecutive)
++    catalog.add('glob', MsgOrigin('/c/file.rst', 5))    # C
++    catalog.add('glob', MsgOrigin('/b/file.rst', 20))   # B again (non-consecutive)
++
++    msgs = {m.text: m for m in catalog}
++    assert 'glob' in msgs
++    locs = msgs['glob'].locations
++
++    expected = {
++        ('/a/file.rst', 10),
++        ('/b/file.rst', 20),
++        ('/c/file.rst', 5),
++    }
++
++    # Ensure global deduplication (not just adjacent)
++    assert set(locs) == expected
++    assert len(locs) == len(expected)
++
++    # Ensure positions are sorted as per gold implementation (sorted(set(...)))
++    assert locs == sorted(expected)

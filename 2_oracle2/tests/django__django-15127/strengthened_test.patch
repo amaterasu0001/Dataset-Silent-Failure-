@@ -1,0 +1,94 @@
+diff --git a/tests/messages_tests/test_level_tags_override.py b/tests/messages_tests/test_level_tags_override.py
+new file mode 100644
+index 0000000000..e5f10af71f
+--- /dev/null
++++ b/tests/messages_tests/test_level_tags_override.py
+@@ -0,0 +1,88 @@
++from django.test import SimpleTestCase, override_settings
++from django.contrib.messages import constants
++from django.contrib.messages.storage import base
++from django.contrib.messages.storage.base import Message
++from django.contrib.messages.utils import get_level_tags
++
++
++class LevelTagsOverrideTests(SimpleTestCase):
++    def test_default_level_tags_unmodified(self):
++        # By default, LEVEL_TAGS should reflect current settings via get_level_tags().
++        self.assertEqual(base.LEVEL_TAGS, get_level_tags())
++        # Sanity check a known default.
++        self.assertEqual(base.LEVEL_TAGS[constants.ERROR], constants.DEFAULT_TAGS[constants.ERROR])
++
++    custom_tags1 = {
++        constants.INFO: 'info',
++        constants.DEBUG: '',
++        constants.WARNING: '',
++        constants.ERROR: 'bad',
++        constants.SUCCESS: '',
++        12: 'custom',
++    }
++
++    @override_settings(MESSAGE_TAGS=custom_tags1)
++    def test_override_settings_updates_level_tags(self):
++        # After overriding MESSAGE_TAGS, base.LEVEL_TAGS should be recomputed
++        # to include defaults overridden by MESSAGE_TAGS and include custom levels.
++        expected = get_level_tags()
++        self.assertEqual(base.LEVEL_TAGS, expected)
++        self.assertEqual(base.LEVEL_TAGS[constants.ERROR], 'bad')
++        self.assertEqual(base.LEVEL_TAGS[constants.DEBUG], '')
++        self.assertEqual(base.LEVEL_TAGS[12], 'custom')
++
++    def test_context_manager_override_and_restore(self):
++        original = get_level_tags().copy()
++        msg = Message(constants.ERROR, 'x')
++        # Before override, level_tag matches original mapping.
++        self.assertEqual(msg.level_tag, original.get(constants.ERROR, ''))
++        with override_settings(MESSAGE_TAGS={constants.ERROR: 'oops'}):
++            # In context, LEVEL_TAGS must be updated to new mapping.
++            self.assertEqual(base.LEVEL_TAGS[constants.ERROR], 'oops')
++            # Message.level_tag should reflect the current mapping dynamically.
++            self.assertEqual(msg.level_tag, 'oops')
++        # After context exit, mapping should be restored.
++        self.assertEqual(base.LEVEL_TAGS, get_level_tags())
++        self.assertEqual(msg.level_tag, get_level_tags().get(constants.ERROR, ''))
++
++    def test_nested_overrides(self):
++        original = get_level_tags().copy()
++        with override_settings(MESSAGE_TAGS={constants.ERROR: 'bad', 99: 'n1'}):
++            self.assertEqual(base.LEVEL_TAGS[constants.ERROR], 'bad')
++            self.assertEqual(base.LEVEL_TAGS.get(99), 'n1')
++            with override_settings(MESSAGE_TAGS={constants.ERROR: 'worse', 100: 'n2'}):
++                # Inner override should replace previous MESSAGE_TAGS entirely.
++                self.assertEqual(base.LEVEL_TAGS[constants.ERROR], 'worse')
++                self.assertIsNone(base.LEVEL_TAGS.get(99))  # not present in this layer
++                self.assertEqual(base.LEVEL_TAGS.get(100), 'n2')
++            # Back to first override.
++            self.assertEqual(base.LEVEL_TAGS[constants.ERROR], 'bad')
++            self.assertEqual(base.LEVEL_TAGS.get(99), 'n1')
++            self.assertIsNone(base.LEVEL_TAGS.get(100))
++        # Finally, restored to original.
++        self.assertEqual(base.LEVEL_TAGS, original)
++
++    def test_empty_override_mapping(self):
++        with override_settings(MESSAGE_TAGS={}):
++            # Empty override should behave like defaults.
++            self.assertEqual(base.LEVEL_TAGS, get_level_tags())
++            for lvl, tag in get_level_tags().items():
++                self.assertEqual(base.LEVEL_TAGS[lvl], tag)
++
++    def test_message_instances_reflect_current_level_tags(self):
++        msg_info = Message(constants.INFO, 'i')
++        # Starts with default mapping.
++        self.assertEqual(msg_info.level_tag, get_level_tags()[constants.INFO])
++        # Changing MESSAGE_TAGS should immediately affect level_tag.
++        with override_settings(MESSAGE_TAGS={constants.INFO: 'II'}):
++            self.assertEqual(msg_info.level_tag, 'II')
++        # Restored after context manager exits.
++        self.assertEqual(msg_info.level_tag, get_level_tags()[constants.INFO])
++
++    def test_tags_property_with_empty_level_tag(self):
++        # Make DEBUG have empty tag, ensure tags property composes correctly.
++        with override_settings(MESSAGE_TAGS={constants.DEBUG: ''}):
++            m_with_extra = Message(constants.DEBUG, 'm', extra_tags='x')
++            m_no_extra = Message(constants.DEBUG, 'm')
++            self.assertEqual(m_with_extra.tags, 'x')
++            self.assertEqual(m_no_extra.tags, '')

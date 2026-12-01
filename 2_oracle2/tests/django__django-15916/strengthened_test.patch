@@ -1,0 +1,223 @@
+diff --git a/tests/model_forms/tests.py b/tests/model_forms/tests.py
+index d2ce3348c5..bcb1d16ee1 100644
+--- a/tests/model_forms/tests.py
++++ b/tests/model_forms/tests.py
+@@ -3497,6 +3497,113 @@ class FormFieldCallbackTests(SimpleTestCase):
+             )
+ 
+ 
++
++def test_custom_callback_in_meta(self):
++    def callback(db_field, **kwargs):
++        from django import forms as dj_forms
++        return dj_forms.CharField(widget=dj_forms.Textarea)
++
++    class NewForm(forms.ModelForm):
++        class Meta:
++            model = Person
++            fields = ["name"]
++            formfield_callback = callback
++
++    # All base fields should use the callback-defined widget.
++    for field in NewForm.base_fields.values():
++        self.assertIsInstance(field.widget, forms.Textarea)
++
++def test_custom_callback_from_base_form_meta(self):
++    def callback(db_field, **kwargs):
++        from django import forms as dj_forms
++        return dj_forms.CharField(widget=dj_forms.Textarea)
++
++    class BaseForm(forms.ModelForm):
++        class Meta:
++            model = Person
++            fields = "__all__"
++            formfield_callback = callback
++
++    # Factory should respect Meta.formfield_callback from BaseForm
++    NewForm = modelform_factory(model=Person, form=BaseForm)
++
++    class InheritedForm(NewForm):
++        pass
++
++    for name, field in NewForm.base_fields.items():
++        self.assertIsInstance(field.widget, forms.Textarea)
++        # Inherited form should mirror widgets from NewForm.
++        self.assertIsInstance(InheritedForm.base_fields[name].widget, forms.Textarea)
++        self.assertEqual(
++            type(field.widget),
++            type(InheritedForm.base_fields[name].widget),
++        )
++
++def test_factory_argument_overrides_meta_callback(self):
++    calls = []
++
++    def meta_callback(db_field, **kwargs):
++        calls.append(("meta", db_field))
++        return db_field.formfield(**kwargs)
++
++    def factory_callback(db_field, **kwargs):
++        calls.append(("factory", db_field))
++        return db_field.formfield(**kwargs)
++
++    class BaseForm(forms.ModelForm):
++        class Meta:
++            model = Person
++            fields = "__all__"
++            formfield_callback = meta_callback
++
++    NewForm = modelform_factory(Person, form=BaseForm, formfield_callback=factory_callback)
++
++    # Ensure factory callback was used for all fields, not the Meta one.
++    self.assertTrue(calls)
++    self.assertTrue(all(kind == "factory" for kind, _ in calls))
++    self.assertFalse(any(kind == "meta" for kind, _ in calls))
++
++
++def test_subclass_meta_overrides_base_meta_callback(self):
++    def base_callback(db_field, **kwargs):
++        return db_field.formfield(disabled=True, **kwargs)
++
++    def sub_callback(db_field, **kwargs):
++        return db_field.formfield(disabled=False, **kwargs)
++
++    class BaseForm(forms.ModelForm):
++        class Meta:
++            model = Person
++            fields = "__all__"
++            formfield_callback = base_callback
++
++    class SubForm(BaseForm):
++        class Meta(BaseForm.Meta):
++            formfield_callback = sub_callback
++
++    # Fields should be created with the subclass Meta callback (not disabled).
++    for field in SubForm.base_fields.values():
++        self.assertFalse(getattr(field, "disabled", False))
++
++def test_modelform_without_factory_uses_meta_callback(self):
++    seen = []
++
++    def callback(db_field, **kwargs):
++        seen.append(db_field.name)
++        field = db_field.formfield(**kwargs)
++        field.help_text = "from-callback"
++        return field
++
++    class DirectForm(forms.ModelForm):
++        class Meta:
++            model = Person
++            fields = ["name"]
++            formfield_callback = callback
++
++    # Creation of base_fields at class construction time should have used callback.
++    self.assertEqual(set(seen), {"id", "name"})
++    for field in DirectForm.base_fields.values():
++        self.assertEqual(field.help_text, "from-callback")
+ class LocalizedModelFormTest(TestCase):
+     def test_model_form_applies_localize_to_some_fields(self):
+         class PartiallyLocalizedTripleForm(forms.ModelForm):
+@@ -3614,3 +3721,104 @@ class ModelToDictTests(TestCase):
+         # If data were a QuerySet, it would be reevaluated here and give "red"
+         # instead of the original value.
+         self.assertEqual(data, [blue])
++class FormfieldCallbackPrecedenceTests(SimpleTestCase):
++    def test_class_attr_none_does_not_override_meta_callback(self):
++        calls = []
++
++        def meta_callback(db_field, **kwargs):
++            calls.append(db_field.name)
++            field = db_field.formfield(**kwargs)
++            field.help_text = "via-meta"
++            return field
++
++        class BaseForm(forms.ModelForm):
++            class Meta:
++                model = Person
++                fields = ["name"]
++                formfield_callback = meta_callback
++
++        class SubForm(BaseForm):
++            # This attribute should not override Meta.formfield_callback.
++            formfield_callback = None
++
++        # Ensure Meta callback was invoked for both fields.
++        self.assertEqual(set(calls), {"name"})
++        for field in SubForm.base_fields.values():
++            self.assertEqual(field.help_text, "via-meta")
++class FormfieldCallbackPrecedenceTests(SimpleTestCase):
++    def test_class_attr_none_does_not_override_meta_callback(self):
++        calls = []
++
++        def meta_callback(db_field, **kwargs):
++            calls.append(db_field.name)
++            field = db_field.formfield(**kwargs)
++            field.help_text = "via-meta"
++            return field
++
++        class BaseForm(forms.ModelForm):
++            class Meta:
++                model = Person
++                fields = ["name"]
++                formfield_callback = meta_callback
++
++        class SubForm(BaseForm):
++            # This attribute should not override Meta.formfield_callback.
++            formfield_callback = None
++
++        # Ensure Meta callback was invoked for both fields.
++        self.assertEqual(set(calls), {"name"})
++        for field in SubForm.base_fields.values():
++            self.assertEqual(field.help_text, "via-meta")
++class FormfieldCallbackPrecedenceTests(SimpleTestCase):
++    def test_class_attr_callable_does_not_override_meta_callback(self):
++        def meta_callback(db_field, **kwargs):
++            field = db_field.formfield(**kwargs)
++            field.help_text = "via-meta"
++            return field
++
++        def class_callback(db_field, **kwargs):
++            field = db_field.formfield(**kwargs)
++            field.help_text = "via-class"
++            return field
++
++        class BaseForm(forms.ModelForm):
++            # A callable class-level attribute that must NOT override Meta.formfield_callback.
++            formfield_callback = staticmethod(class_callback)
++
++            class Meta:
++                model = Person
++                fields = ["name"]
++                formfield_callback = meta_callback
++
++        class SubForm(BaseForm):
++            pass
++
++        # Expect the Meta callback to have been used, not the class attribute.
++        for field in SubForm.base_fields.values():
++            self.assertEqual(field.help_text, "via-meta")
++
++    def test_factory_does_not_use_base_form_class_attr_callback(self):
++        def meta_callback(db_field, **kwargs):
++            field = db_field.formfield(**kwargs)
++            field.help_text = "via-meta"
++            return field
++
++        def class_callback(db_field, **kwargs):
++            field = db_field.formfield(**kwargs)
++            field.help_text = "via-class"
++            return field
++
++        class BaseForm(forms.ModelForm):
++            # Define a callable class-level formfield_callback that should be ignored by factory.
++            formfield_callback = staticmethod(class_callback)
++
++            class Meta:
++                model = Person
++                fields = ["name"]
++                formfield_callback = meta_callback
++
++        NewForm = modelform_factory(model=Person, form=BaseForm)
++
++        # Ensure the factory-generated form used Meta.formfield_callback, not class-level attribute.
++        for field in NewForm.base_fields.values():
++            self.assertEqual(field.help_text, "via-meta")

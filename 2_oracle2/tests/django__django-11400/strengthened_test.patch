@@ -1,0 +1,334 @@
+diff --git a/tests/admin_filters/test_related_ordering_extra.py b/tests/admin_filters/test_related_ordering_extra.py
+new file mode 100644
+index 0000000000..257ca5685c
+--- /dev/null
++++ b/tests/admin_filters/test_related_ordering_extra.py
+@@ -0,0 +1,328 @@
++from django.contrib.admin import ModelAdmin, RelatedOnlyFieldListFilter, site
++from django.contrib.auth.admin import UserAdmin
++from django.contrib.auth.models import User
++from django.test import TestCase, RequestFactory
++
++from .models import Book, Department, Employee
++
++
++class AdditionalAdminFilterOrderingTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Departments
++        cls.dev = Department.objects.create(code='DEV', description='Development')
++        cls.design = Department.objects.create(code='DES', description='Design')
++
++        # Employees
++        cls.jack = Employee.objects.create(name='Jack Red', department=cls.design)
++        cls.john = Employee.objects.create(name='John Blue', department=cls.dev)
++
++        # Users
++        cls.alfred = User.objects.create_user(username='alfred', password='secret')
++        cls.bob = User.objects.create_user(username='bob', password='secret')
++        cls.lisa = User.objects.create_user(username='lisa', password='secret')
++
++        # Books
++        cls.django_book = Book.objects.create(title='The Django Book', author=cls.alfred)
++        cls.bio_book = Book.objects.create(title='Django: a biography', author=cls.bob)
++        cls.djangonaut_book = Book.objects.create(title='Djangonaut: an art of living', author=cls.alfred)
++        cls.guitar_book = Book.objects.create(title='Guitar for dummies')
++
++        # Assign employees to some books to be used by RelatedOnlyFieldListFilter tests later.
++        cls.bio_book.employee = cls.john
++        cls.bio_book.save()
++        cls.django_book.employee = cls.jack
++        cls.django_book.save()
++
++        cls.request_factory = RequestFactory()
++
++    def _get_changelist_and_filterspec(self, modeladmin, request, index=0):
++        changelist = modeladmin.get_changelist_instance(request)
++        filterspec = changelist.get_filters(request)[0][index]
++        return changelist, filterspec
++
++    def test_relatedfieldlistfilter_foreignkey_default_ordering_meta(self):
++        class BookAdmin(ModelAdmin):
++            list_filter = ('employee',)
++
++        # Ensure Employee Meta.ordering is used when admin ordering is not provided.
++        self.addCleanup(setattr, Employee._meta, 'ordering', Employee._meta.ordering)
++        Employee._meta.ordering = ('name',)
++
++        modeladmin = BookAdmin(Book, site)
++        request = self.request_factory.get('/')
++        request.user = self.alfred
++        _, filterspec = self._get_changelist_and_filterspec(modeladmin, request, index=0)
++        expected = [(self.jack.pk, 'Jack Red'), (self.john.pk, 'John Blue')]
++        self.assertEqual(filterspec.lookup_choices, expected)
++
++    def test_relatedfieldlistfilter_foreignkey_admin_none_ordering_fallback_to_meta(self):
++        class EmployeeAdminNoOrdering(ModelAdmin):
++            ordering = None
++
++        class BookAdmin(ModelAdmin):
++            list_filter = ('employee',)
++
++        self.addCleanup(setattr, Employee._meta, 'ordering', Employee._meta.ordering)
++        Employee._meta.ordering = ('name',)
++
++        site.register(Employee, EmployeeAdminNoOrdering)
++        self.addCleanup(lambda: site.unregister(Employee))
++
++        modeladmin = BookAdmin(Book, site)
++        request = self.request_factory.get('/')
++        request.user = self.alfred
++
++        _, filterspec = self._get_changelist_and_filterspec(modeladmin, request, index=0)
++        expected = [(self.jack.pk, 'Jack Red'), (self.john.pk, 'John Blue')]
++        self.assertEqual(filterspec.lookup_choices, expected)
++
++    def test_relatedfieldlistfilter_foreignkey_admin_empty_ordering_fallback_to_meta(self):
++        class EmployeeAdminEmptyOrdering(ModelAdmin):
++            ordering = ()
++
++        class BookAdmin(ModelAdmin):
++            list_filter = ('employee',)
++
++        self.addCleanup(setattr, Employee._meta, 'ordering', Employee._meta.ordering)
++        Employee._meta.ordering = ('name',)
++
++        site.register(Employee, EmployeeAdminEmptyOrdering)
++        self.addCleanup(lambda: site.unregister(Employee))
++
++        modeladmin = BookAdmin(Book, site)
++        request = self.request_factory.get('/')
++        request.user = self.alfred
++
++        _, filterspec = self._get_changelist_and_filterspec(modeladmin, request, index=0)
++        expected = [(self.jack.pk, 'Jack Red'), (self.john.pk, 'John Blue')]
++        self.assertEqual(filterspec.lookup_choices, expected)
++
++    def test_relatedonlyfieldlistfilter_foreignkey_respects_admin_ordering(self):
++        class EmployeeAdminWithOrdering(ModelAdmin):
++            ordering = ('name',)
++
++        class BookAdmin(ModelAdmin):
++            list_filter = (
++                ('employee', RelatedOnlyFieldListFilter),
++            )
++
++        # Create another employee and assign to existing books to limit choices.
++        albert = Employee.objects.create(name='Albert Green', department=self.dev)
++        self.djangonaut_book.employee = albert
++        self.djangonaut_book.save()
++        # Ensure both albert and jack are present in queryset
++        self.bio_book.employee = self.jack
++        self.bio_book.save()
++
++        site.register(Employee, EmployeeAdminWithOrdering)
++        self.addCleanup(lambda: site.unregister(Employee))
++
++        modeladmin = BookAdmin(Book, site)
++        request = self.request_factory.get('/')
++        request.user = self.alfred
++
++        _, filterspec = self._get_changelist_and_filterspec(modeladmin, request, index=0)
++        expected = [(albert.pk, 'Albert Green'), (self.jack.pk, 'Jack Red')]
++        self.assertEqual(filterspec.lookup_choices, expected)
++
++    def test_relatedonlyfieldlistfilter_foreignkey_respects_meta_ordering(self):
++        class BookAdmin(ModelAdmin):
++            list_filter = (
++                ('employee', RelatedOnlyFieldListFilter),
++            )
++
++        # Create another employee and assign to existing books to limit choices.
++        albert = Employee.objects.create(name='Albert Green', department=self.dev)
++        self.djangonaut_book.employee = albert
++        self.djangonaut_book.save()
++        self.bio_book.employee = self.jack
++        self.bio_book.save()
++
++        self.addCleanup(setattr, Employee._meta, 'ordering', Employee._meta.ordering)
++        Employee._meta.ordering = ('name',)
++
++        modeladmin = BookAdmin(Book, site)
++        request = self.request_factory.get('/')
++        request.user = self.alfred
++
++        _, filterspec = self._get_changelist_and_filterspec(modeladmin, request, index=0)
++        expected = [(albert.pk, 'Albert Green'), (self.jack.pk, 'Jack Red')]
++        self.assertEqual(filterspec.lookup_choices, expected)
++
++    def test_relatedonlyfieldlistfilter_admin_empty_ordering_fallback_to_meta(self):
++        class EmployeeAdminEmptyOrdering(ModelAdmin):
++            ordering = ()
++
++        class BookAdmin(ModelAdmin):
++            list_filter = (
++                ('employee', RelatedOnlyFieldListFilter),
++            )
++
++        # Assign employees to two books
++        albert = Employee.objects.create(name='Albert Green', department=self.dev)
++        self.djangonaut_book.employee = albert
++        self.djangonaut_book.save()
++        self.bio_book.employee = self.jack
++        self.bio_book.save()
++
++        self.addCleanup(setattr, Employee._meta, 'ordering', Employee._meta.ordering)
++        Employee._meta.ordering = ('name',)
++
++        site.register(Employee, EmployeeAdminEmptyOrdering)
++        self.addCleanup(lambda: site.unregister(Employee))
++
++        modeladmin = BookAdmin(Book, site)
++        request = self.request_factory.get('/')
++        request.user = self.alfred
++
++        _, filterspec = self._get_changelist_and_filterspec(modeladmin, request, index=0)
++        expected = [(albert.pk, 'Albert Green'), (self.jack.pk, 'Jack Red')]
++        self.assertEqual(filterspec.lookup_choices, expected)
++
++    def test_relatedfieldlistfilter_reverse_relationships_default_ordering_meta(self):
++        # Ensure Book Meta.ordering is used by reverse related filter choices.
++        self.addCleanup(setattr, Book._meta, 'ordering', Book._meta.ordering)
++        Book._meta.ordering = ('title',)
++
++        class CustomUserAdmin(UserAdmin):
++            list_filter = ('books_authored', 'books_contributed')
++
++        modeladmin = CustomUserAdmin(User, site)
++        request = self.request_factory.get('/')
++        request.user = self.alfred
++
++        changelist = modeladmin.get_changelist_instance(request)
++        # 'books_authored' filter is typically the first (index 0)
++        filterspec = changelist.get_filters(request)[0][0]
++        expected = [
++            (self.bio_book.pk, 'Django: a biography'),
++            (self.djangonaut_book.pk, 'Djangonaut: an art of living'),
++            (self.guitar_book.pk, 'Guitar for dummies'),
++            (self.django_book.pk, 'The Django Book'),
++        ]
++        self.assertEqual(filterspec.lookup_choices, expected)
++
++    def test_relatedfieldlistfilter_reverse_relationships_default_ordering_meta_manytomany(self):
++        # Ensure Book Meta.ordering applies to many-to-many reverse filter as well.
++        self.addCleanup(setattr, Book._meta, 'ordering', Book._meta.ordering)
++        Book._meta.ordering = ('title',)
++
++        class CustomUserAdmin(UserAdmin):
++            list_filter = ('books_contributed',)
++
++        # Create some contributions
++        self.djangonaut_book.contributors.add(self.lisa)
++        self.bio_book.contributors.add(self.bob)
++
++        modeladmin = CustomUserAdmin(User, site)
++        request = self.request_factory.get('/')
++        request.user = self.alfred
++
++        changelist = modeladmin.get_changelist_instance(request)
++        filterspec = changelist.get_filters(request)[0][0]
++        expected = [
++            (self.bio_book.pk, 'Django: a biography'),
++            (self.djangonaut_book.pk, 'Djangonaut: an art of living'),
++            (self.guitar_book.pk, 'Guitar for dummies'),
++            (self.django_book.pk, 'The Django Book'),
++        ]
++        self.assertEqual(filterspec.lookup_choices, expected)
++
++
++    def test_reverse_related_get_choices_with_explicit_ordering_foreignkey(self):
++        # Explicit ordering should be applied on reverse FK relation (books_authored).
++        reverse_field = User._meta.get_field('books_authored')
++        choices = reverse_field.get_choices(include_blank=False, ordering=('title',))
++        expected = [
++            (self.bio_book.pk, 'Django: a biography'),
++            (self.djangonaut_book.pk, 'Djangonaut: an art of living'),
++            (self.guitar_book.pk, 'Guitar for dummies'),
++            (self.django_book.pk, 'The Django Book'),
++        ]
++        self.assertEqual(choices, expected)
++
++    def test_reverse_related_get_choices_with_explicit_ordering_manytomany(self):
++        # Explicit ordering should be applied on reverse M2M relation (books_contributed).
++        reverse_field = User._meta.get_field('books_contributed')
++        choices = reverse_field.get_choices(include_blank=False, ordering=('-title',))
++        expected = [
++            (self.django_book.pk, 'The Django Book'),
++            (self.guitar_book.pk, 'Guitar for dummies'),
++            (self.djangonaut_book.pk, 'Djangonaut: an art of living'),
++            (self.bio_book.pk, 'Django: a biography'),
++        ]
++        self.assertEqual(choices, expected)
++class AdditionalReverseRelatedChoicesExplicitOrderingTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Create simple books; reverse-related get_choices returns all related_model
++        # instances ordered by the explicit 'ordering'.
++        cls.book1 = Book.objects.create(title='A Book')
++        cls.book2 = Book.objects.create(title='B Book')
++        cls.book3 = Book.objects.create(title='C Book')
++
++    def test_reverse_related_get_choices_with_explicit_ordering_foreignkey(self):
++        # Explicit ordering is applied for reverse FK (books_authored).
++        reverse_field = User._meta.get_field('books_authored')
++        choices = reverse_field.get_choices(include_blank=False, ordering=('title',))
++        expected = [
++            (self.book1.pk, 'A Book'),
++            (self.book2.pk, 'B Book'),
++            (self.book3.pk, 'C Book'),
++        ]
++        self.assertEqual(choices, expected)
++
++    def test_reverse_related_get_choices_with_explicit_ordering_manytomany(self):
++        # Explicit ordering is applied for reverse M2M (books_contributed).
++        reverse_field = User._meta.get_field('books_contributed')
++        choices = reverse_field.get_choices(include_blank=False, ordering=('-title',))
++        expected = [
++            (self.book3.pk, 'C Book'),
++            (self.book2.pk, 'B Book'),
++            (self.book1.pk, 'A Book'),
++        ]
++        self.assertEqual(choices, expected)
++class AdditionalIncludeBlankOrderingTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Users for forward FK choices.
++        cls.alfred = User.objects.create_user(username='alfred', password='secret')
++        cls.bob = User.objects.create_user(username='bob', password='secret')
++        cls.lisa = User.objects.create_user(username='lisa', password='secret')
++        # Books for reverse-related choices.
++        cls.django_book = Book.objects.create(title='The Django Book', author=cls.alfred)
++        cls.bio_book = Book.objects.create(title='Django: a biography', author=cls.bob)
++        cls.djangonaut_book = Book.objects.create(title='Djangonaut: an art of living', author=cls.alfred)
++        cls.guitar_book = Book.objects.create(title='Guitar for dummies')
++
++    def test_forward_fk_get_choices_include_blank_applies_ordering(self):
++        # Ensure that explicit ordering is applied even when include_blank=True.
++        # Set related model's default ordering opposite to the explicit one to detect mutation.
++        self.addCleanup(setattr, User._meta, 'ordering', User._meta.ordering)
++        User._meta.ordering = ('-username',)
++        field = Book._meta.get_field('author')
++        choices = field.get_choices(include_blank=True, ordering=('username',))
++        expected = [
++            ('', '---------'),
++            (self.alfred.pk, 'alfred'),
++            (self.bob.pk, 'bob'),
++            (self.lisa.pk, 'lisa'),
++        ]
++        self.assertEqual(choices, expected)
++
++    def test_reverse_related_get_choices_include_blank_applies_ordering(self):
++        # Ensure that explicit ordering is applied for reverse-related choices
++        # even when include_blank=True. Set model Meta.ordering opposite to explicit one.
++        self.addCleanup(setattr, Book._meta, 'ordering', Book._meta.ordering)
++        Book._meta.ordering = ('-title',)
++        reverse_field = User._meta.get_field('books_authored')
++        choices = reverse_field.get_choices(include_blank=True, ordering=('title',))
++        expected = [
++            ('', '---------'),
++            (self.bio_book.pk, 'Django: a biography'),
++            (self.djangonaut_book.pk, 'Djangonaut: an art of living'),
++            (self.guitar_book.pk, 'Guitar for dummies'),
++            (self.django_book.pk, 'The Django Book'),
++        ]
++        self.assertEqual(choices, expected)

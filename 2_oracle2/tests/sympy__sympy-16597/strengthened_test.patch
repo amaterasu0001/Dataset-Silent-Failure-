@@ -1,0 +1,331 @@
+diff --git a/sympy/core/tests/test_finiteness_assumptions_extended.py b/sympy/core/tests/test_finiteness_assumptions_extended.py
+new file mode 100644
+index 000000000..6f29a8df1
+--- /dev/null
++++ b/sympy/core/tests/test_finiteness_assumptions_extended.py
+@@ -0,0 +1,325 @@
++from sympy import (
++    S, Symbol, Integer, Rational, Pow, pi, E, I,
++)
++from sympy.tensor import Idx
++from sympy.utilities.pytest import raises
++
++
++def test_infinities_assumptions_extended():
++    oo = S.Infinity
++    moo = S.NegativeInfinity
++
++    # Infinity should be real, complex, infinite, comparable, noninteger,
++    # but explicitly *not* integer/rational/algebraic/transcendental/irrational/even/odd/composite.
++    assert oo.is_real is True
++    assert oo.is_complex is True
++    assert oo.is_infinite is True
++    assert oo.is_finite is False
++    assert oo.is_comparable is True
++
++    assert oo.is_integer is False
++    assert oo.is_rational is False
++    assert oo.is_algebraic is False
++    assert oo.is_transcendental is False
++    assert oo.is_irrational is False
++    assert oo.is_noninteger is True
++
++    assert oo.is_even is False
++    assert oo.is_odd is False
++    assert oo.is_composite is False
++    assert oo.is_prime is False
++
++    # Negative infinity has the same algebraic assumptions
++    assert moo.is_real is True
++    assert moo.is_complex is True
++    assert moo.is_infinite is True
++    assert moo.is_finite is False
++    assert moo.is_comparable is True
++
++    assert moo.is_integer is False
++    assert moo.is_rational is False
++    assert moo.is_algebraic is False
++    assert moo.is_transcendental is False
++    assert moo.is_irrational is False
++    assert moo.is_noninteger is True
++
++    assert moo.is_even is False
++    assert moo.is_odd is False
++    # Composite and prime still False
++    assert moo.is_composite is False
++    assert moo.is_prime is False
++
++
++def test_symbol_parity_and_finiteness():
++    # integer implies finite
++    x = Symbol('x', integer=True)
++    assert x.is_integer is True
++    assert x.is_real is True
++    assert x.is_finite is True
++
++    # combinations with sign assumptions should all imply finiteness
++    x = Symbol('x', integer=True, nonnegative=True)
++    assert x.is_integer is True
++    assert x.is_nonnegative is True
++    assert x.is_negative is False
++    assert x.is_positive is None
++    assert x.is_finite is True
++
++    x = Symbol('x', integer=True, nonpositive=True)
++    assert x.is_integer is True
++    assert x.is_nonpositive is True
++    assert x.is_positive is False
++    assert x.is_negative is None
++    assert x.is_finite is True
++
++    # odd True -> integer & finite
++    x = Symbol('x', odd=True)
++    assert x.is_odd is True
++    assert x.is_even is False
++    assert x.is_integer is True
++    assert x.is_finite is True
++
++    # odd False does not force integer or finiteness
++    x = Symbol('x', odd=False)
++    assert x.is_odd is False
++    assert x.is_even is None
++    assert x.is_integer is None
++    assert x.is_finite is None
++
++    # even True -> integer & finite
++    x = Symbol('x', even=True)
++    assert x.is_even is True
++    assert x.is_odd is False
++    assert x.is_integer is True
++    assert x.is_finite is True
++
++    # even False does not force integer or finiteness
++    x = Symbol('x', even=False)
++    assert x.is_even is False
++    assert x.is_odd is None
++    assert x.is_integer is None
++    assert x.is_finite is None
++
++    # redundancy: integer with nonneg/ nonpos still finite
++    x = Symbol('x', integer=True, nonnegative=True)
++    assert x.is_integer is True
++    assert x.is_nonnegative is True
++    assert x.is_finite is True
++
++    x = Symbol('x', integer=True, nonpositive=True)
++    assert x.is_integer is True
++    assert x.is_nonpositive is True
++    assert x.is_finite is True
++
++
++def test_symbol_rational_irrational_algebraic_transcendental_finiteness():
++    # rational -> real & finite
++    x = Symbol('x', rational=True)
++    assert x.is_rational is True
++    assert x.is_real is True
++    assert x.is_finite is True
++
++    x = Symbol('x', rational=False)
++    # No information about realness or finiteness from rational=False alone
++    assert x.is_rational is False
++    assert x.is_real is None
++    assert x.is_finite is None
++
++    # irrational == real & !rational & finite
++    x = Symbol('x', irrational=True)
++    assert x.is_irrational is True
++    assert x.is_rational is False
++    assert x.is_real is True
++    assert x.is_finite is True
++
++    x = Symbol('x', irrational=False)
++    assert x.is_irrational is False
++    assert x.is_real is None
++    assert x.is_finite is None
++
++    # algebraic -> complex & finite
++    a = Symbol('a', algebraic=True)
++    assert a.is_algebraic is True
++    assert a.is_complex is True
++    assert a.is_finite is True
++
++    # transcendental == complex & !algebraic & finite
++    t = Symbol('t', transcendental=True)
++    assert t.is_transcendental is True
++    assert t.is_algebraic is False
++    assert t.is_complex is True
++    assert t.is_finite is True
++
++    # sanity check for numbers: standard constants are finite
++    for z in [Integer(0), Integer(1), Rational(3, 4), pi, E, I]:
++        assert z.is_finite is True
++        assert z.is_infinite is False
++
++
++def test_minmax_assumptions_like_original():
++    # Reduced but representative version of test_minmax_assumptions that
++    # uses p as irrational=True, ensuring the new relationships do not
++    # break Max/Min assumptions logic.
++    from sympy import Max, Min
++    import itertools as it
++
++    r = Symbol('r', real=True)
++    a = Symbol('a', real=True, algebraic=True)
++    t = Symbol('t', real=True, transcendental=True)
++    q = Symbol('q', rational=True)
++    p = Symbol('p', irrational=True)  # changed compared to older tests
++    n = Symbol('n', rational=True, integer=False)
++    i = Symbol('i', integer=True)
++    o = Symbol('o', odd=True)
++    e = Symbol('e', even=True)
++    k = Symbol('k', prime=True)
++    reals = [r, a, t, q, p, n, i, o, e, k]
++
++    for ext in (Max, Min):
++        for x, y in it.product(reals, repeat=2):
++            # Must be real
++            assert ext(x, y).is_real
++
++            # Algebraic?
++            if x.is_algebraic and y.is_algebraic:
++                assert ext(x, y).is_algebraic
++            elif x.is_transcendental and y.is_transcendental:
++                assert ext(x, y).is_transcendental
++            else:
++                assert ext(x, y).is_algebraic is None
++
++            # Rational?
++            if x.is_rational and y.is_rational:
++                assert ext(x, y).is_rational
++            elif x.is_irrational and y.is_irrational:
++                assert ext(x, y).is_irrational
++            else:
++                assert ext(x, y).is_rational is None
++
++            # Integer?
++            if x.is_integer and y.is_integer:
++                assert ext(x, y).is_integer
++            elif x.is_noninteger and y.is_noninteger:
++                assert ext(x, y).is_noninteger
++            else:
++                assert ext(x, y).is_integer is None
++
++            # Odd?
++            if x.is_odd and y.is_odd:
++                assert ext(x, y).is_odd
++            elif x.is_odd is False and y.is_odd is False:
++                assert ext(x, y).is_odd is False
++            else:
++                assert ext(x, y).is_odd is None
++
++
++def test_pow_eval_is_rational_shortcut():
++    # For integer**integer with large exponent, we should quickly return rational
++    b = Integer(2)
++    e = Integer(10**6)
++    p = Pow(b, e, evaluate=False)
++    assert p.is_rational is True
++
++    # rational base with positive integer exponent is rational
++    r = Rational(3, 5)
++    e2 = Integer(123456)
++    p2 = Pow(r, e2, evaluate=False)
++    assert p2.is_rational is True
++
++    # For negative integer exponent and nonzero rational base, still rational
++    e3 = Integer(-7)
++    p3 = Pow(r, e3, evaluate=False)
++    assert p3.is_rational is True
++
++    # Corner case: zero base with negative exponent is not finite / not rational
++    z = Integer(0)
++    e4 = Integer(-2)
++    p4 = Pow(z, e4, evaluate=False)
++    # This is essentially 0**(-2) -> zoo; assumptions should reflect non-rational
++    assert p4.is_rational is False
++    assert p4.is_finite is False
++    
++
++
++def test_idx_bounds_allow_infinities():
++    # Idx should accept integer or infinite bounds, but not non-integer
++    i = Symbol('i', integer=True)
++    j = Symbol('j', integer=True)
++
++    # integer bounds ok
++    Idx(i, (0, 10))
++
++    # infinite upper bound is allowed
++    Idx(i, (0, S.Infinity))
++    Idx(i, (S.NegativeInfinity, 0))
++
++    # both infinite also allowed
++    Idx(i, (S.NegativeInfinity, S.Infinity))
++
++    # non-integer finite bound should raise
++    bad = Symbol('b', integer=False)
++    raises(TypeError, lambda: Idx(i, (0, bad)))
++
++    # explicitly float bound should also fail
++    raises(TypeError, lambda: Idx(i, (0, S(1.5))))
++
++    # mixture with one infinite and one non-integer finite bound also fails
++    raises(TypeError, lambda: Idx(j, (S.NegativeInfinity, bad)))
++
++
++from sympy.assumptions import Q
++from sympy.assumptions.ask import get_known_facts
++from sympy.assumptions.ask_generated import get_known_facts_cnf
++from sympy import And as _And, Or as _Or, Not as _Not, Implies as _Implies, Equivalent as _Equivalent
++
++
++
++def test_get_known_facts_cnf_contains_finite_clauses():
++    cnf = get_known_facts_cnf()
++    assert isinstance(cnf, _And)
++    clauses = list(cnf.args)
++
++    def has_clause(pred):
++        for c in clauses:
++            if isinstance(c, _Or) and Q.finite in c.args:
++                for a in c.args:
++                    if isinstance(a, _Not) and a.args == (pred,):
++                        return True
++        return False
++
++    assert has_clause(Q.algebraic)
++    assert has_clause(Q.irrational)
++    assert has_clause(Q.rational)
++    assert has_clause(Q.transcendental)
++
++
++def test_idx_label_from_string_is_integer_symbol():
++    # String label should create an integer Symbol label (covers Symbol(label, integer=True))
++    i = Idx('kk', (0, 2))
++    assert isinstance(i.label, Symbol)
++    assert i.label.is_integer is True
++
++    # Without range as well
++    j = Idx('jj')
++    assert isinstance(j.label, Symbol)
++    assert j.label.is_integer is True
++
++
++def test_idx_label_sympify_and_type_validation():
++    # Non-string, non-Symbol label triggers sympification and then rejection
++    # Use broad Exception to avoid coupling to exact error type/message.
++    raises(Exception, lambda: Idx((1, 2), (0, 1)))
++def test_get_known_facts_contains_finite_implications():
++    facts = get_known_facts()
++    assert isinstance(facts, _And)
++    args = list(facts.args)
++
++    def has_implies(a, b):
++        for arg in args:
++            if isinstance(arg, _Implies) and arg.args == (a, b):
++                return True
++        return False
++
++    assert has_implies(Q.irrational, Q.finite)
++    assert has_implies(Q.algebraic, Q.finite)
++    assert has_implies(Q.transcendental, Q.finite)

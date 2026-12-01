@@ -1,0 +1,207 @@
+diff --git a/tests/test_structured_ndarray_columns.py b/tests/test_structured_ndarray_columns.py
+new file mode 100644
+index 000000000..ff3de61c7
+--- /dev/null
++++ b/tests/test_structured_ndarray_columns.py
+@@ -0,0 +1,201 @@
++import numpy as np
++import pytest
++
++from astropy.table import Table, Column, MaskedColumn, NdarrayMixin
++
++
++def _make_structured_arrays():
++    # Plain structured array with two fields
++    a = np.array([(1, 'a'), (2, 'b'), (3, 'c'), (4, 'd')],
++                 dtype=[('f0', '<i4'), ('f1', '|U1')])
++    # Structured array with named fields
++    b = np.array([(1, 'aa'), (2, 'bb'), (3, 'cc'), (4, 'dd')],
++                 dtype=[('x', 'i4'), ('y', 'U2')])
++    # Recarray
++    c = np.rec.fromrecords([(100.0, 'raa'), (200.0, 'rbb'), (300.0, 'rcc'), (400.0, 'rdd')],
++                           names=['rx', 'ry'])
++    # 2D plain array (multidimensional entries per row)
++    d = np.arange(8, dtype='i8').reshape(4, 2)
++    # Structured array with single field
++    e = np.array([(10,), (20,), (30,), (40,)], dtype=[('only', 'i4')])
++    # Structured array with a subarray field
++    g = np.array([([1.0, 2.0], 3), ([4.0, 5.0], 6), ([7.0, 8.0], 9), ([10.0, 11.0], 12)],
++                 dtype=[('pos', 'f8', (2,)), ('val', 'i4')])
++    return a, b, c, d, e, g
++
++
++def test_structured_columns_default_types_and_indexing():
++    a, b, c, d, e, g = _make_structured_arrays()
++
++    # Add during initialization and then via assignment
++    t = Table([a], names=['a'])
++    t['b'] = b
++    t['c'] = c
++    t['d'] = d
++    t['e'] = e
++    t['g'] = g
++
++    # Types: all should be Column (or subclass) and not NdarrayMixin
++    for name in ['a', 'b', 'c', 'd', 'e', 'g']:
++        assert isinstance(t[name], Column)
++        assert not isinstance(t[name], NdarrayMixin)
++
++    # Indexing validations for structured arrays
++    # a has fields f0 (int) and f1 (str)
++    assert t['a'][1][1] == a[1][1]
++    assert t['a'][2][0] == a[2][0]
++    assert t[1]['a'][1] == a[1][1]
++    assert t[2]['a'][0] == a[2][0]
++
++    # b has named fields x and y
++    assert t['b'][1]['x'] == b[1]['x']
++    assert t['b'][1]['y'] == b[1]['y']
++    assert t[1]['b']['x'] == b[1]['x']
++    assert t[1]['b']['y'] == b[1]['y']
++
++    # c is recarray with fields rx, ry
++    assert t['c'][1]['rx'] == c[1]['rx']
++    assert t['c'][1]['ry'] == c[1]['ry']
++    assert t[1]['c']['rx'] == c[1]['rx']
++    assert t[1]['c']['ry'] == c[1]['ry']
++
++    # d is 2D numeric array; Column should support multi-d entries per row
++    assert t['d'][1][0] == d[1][0]
++    assert t['d'][1][1] == d[1][1]
++    assert np.all(t['d'][0] == d[0])
++
++    # e is structured with single field
++    assert t['e'][0]['only'] == e[0]['only']
++    assert np.all(t['e']['only'] == e['only'])
++
++    # g has subarray field 'pos' of shape (2,)
++    assert np.allclose(t['g'][0]['pos'], g[0]['pos'])
++    assert t['g'][2]['val'] == g[2]['val']
++    # Access full 'pos' field across rows
++    assert np.allclose(t['g']['pos'], g['pos'])
++    assert np.all(t['g']['val'] == g['val'])
++
++
++def test_structured_masked_column_field_masks():
++    # Masked structured dtype with per-field masks
++    dtype = np.dtype([('z', 'f8'), ('x', 'f8'), ('y', 'i4')])
++    data = [(1, 2, 3), (4, 5, 6)]
++    mask = [(False, False, True), (False, True, False)]
++    t = Table()
++    t['a'] = np.ma.array(data, mask=mask, dtype=dtype)
++    # Column is MaskedColumn and fields reflect masks
++    assert isinstance(t['a'], MaskedColumn)
++    assert np.all(t['a']['z'].mask == [False, False])
++    assert np.all(t['a']['x'].mask == [False, True])
++    assert np.all(t['a']['y'].mask == [True, False])
++    # Values where not masked match originals
++    assert t['a']['z'][0] == 1
++    assert t['a']['x'][0] == 2
++    assert t['a']['y'][1] == 6
++
++
++def test_structured_masked_with_subarray_field_masks_and_shapes():
++    # Structured dtype with a subarray field and per-element masks
++    dtype = np.dtype([('pos', 'f8', (2,)), ('name', 'U3')])
++    data = [([1.0, 2.0], 'aa'), ([3.0, 4.0], 'bb'), ([5.0, 6.0], 'cc')]
++    # Mask first element's first pos component and last element's both pos components
++    pos_mask = np.array([[True, False], [False, False], [True, True]])
++    # name field mask: mask middle element
++    name_mask = np.array([False, True, False])
++    mask = np.zeros(3, dtype=[('pos', bool, (2,)), ('name', bool)])
++    mask['pos'] = pos_mask
++    mask['name'] = name_mask
++    mdata = np.ma.array(data, mask=mask, dtype=dtype)
++
++    t = Table()
++    t['p'] = mdata
++
++    # Type is MaskedColumn
++    assert isinstance(t['p'], MaskedColumn)
++
++    # Check mask shapes and contents for subarray field
++    # Accessing subfield 'pos' should give a masked array of shape (nrows, 2)
++    pos_field = t['p']['pos']
++    assert pos_field.shape == (3, 2)
++    assert np.all(pos_field.mask == pos_mask)
++
++    # Accessing 'name' field mask
++    name_field = t['p']['name']
++    assert name_field.shape == (3,)
++    assert np.all(name_field.mask == name_mask)
++
++    # Values where not masked should match
++    assert np.allclose(pos_field[1], [3.0, 4.0])
++    assert name_field[0] == 'aa'
++    assert bool(name_field.mask[1])
++
++
++def test_empty_structured_array_column():
++    # Zero-length structured array
++    dtype = [('a', 'i4'), ('b', 'f8')]
++    empty = np.array([], dtype=dtype)
++    t = Table()
++    t['s'] = empty
++    assert isinstance(t['s'], Column)
++    assert len(t['s']) == 0
++    # as_array round-trip preserves dtype
++    arr = t.as_array()
++    assert arr.dtype['s'] == empty.dtype
++
++
++def test_as_array_roundtrip_preserves_dtype_and_values():
++    a, b, c, d, e, g = _make_structured_arrays()
++    t = Table([a, b, c, d, e, g], names=['a', 'b', 'c', 'd', 'e', 'g'])
++    arr = t.as_array()
++    # Verify dtype for structured columns matches
++    for name, orig in [('a', a), ('b', b), ('c', c), ('e', e), ('g', g)]:
++        assert arr.dtype[name] == orig.dtype
++        assert np.all(arr[name] == orig)
++    # d is a non-structured multi-d column; ensure values match per row
++    assert np.all(arr['d'] == d)
++
++
++def test_explicit_ndarray_mixin_is_preserved_on_add():
++    a, b, c, d, e, g = _make_structured_arrays()
++    # Explicitly view as NdarrayMixin
++    a_m = a.view(NdarrayMixin)
++    b_m = b.view(NdarrayMixin)
++    c_m = c.view(NdarrayMixin)
++    d_m = d.view(NdarrayMixin)
++    e_m = e.view(NdarrayMixin)
++    g_m = g.view(NdarrayMixin)
++
++    t = Table([a_m], names=['a'])
++    t['b'] = b_m
++    t['c'] = c_m
++    t['d'] = d_m
++    t['e'] = e_m
++    t['g'] = g_m
++
++    for name in ['a', 'b', 'c', 'd', 'e', 'g']:
++        assert isinstance(t[name], NdarrayMixin)
++
++    # Check a few values to ensure contents are intact
++    assert t['a'][1][0] == a[1][0]
++    assert t['b'][2]['y'] == b[2]['y']
++    assert np.all(t['d'][3] == d[3])
++    assert np.allclose(t['g'][0]['pos'], g[0]['pos'])
++def test_structured_add_column_copy_false_shares_memory():
++    # Structured ndarray with named fields
++    b = np.array([(1, "aa"), (2, "bb"), (3, "cc"), (4, "dd")],
++                 dtype=[("x", "i4"), ("y", "U2")])
++    t = Table()
++    # Add with copy=False should not copy data; mutations should be reflected
++    t.add_column(b, name="b", copy=False)
++
++    # Mutate original and ensure table sees the change
++    b[1]["x"] = 999
++    b[0]["y"] = "zz"  # fits into U2
++    assert t["b"][1]["x"] == 999
++    assert t["b"][0]["y"] == "zz"
++
++    # Also mutate through the table and ensure original sees the change
++    t["b"][2]["x"] = 42
++    t["b"][3]["y"] = "qq"
++    assert b[2]["x"] == 42
++    assert b[3]["y"] == "qq"

@@ -1,0 +1,88 @@
+diff --git a/test_binary_payload_and_params.py b/test_binary_payload_and_params.py
+new file mode 100644
+index 0000000..ebba1a0
+--- /dev/null
++++ b/test_binary_payload_and_params.py
+@@ -0,0 +1,82 @@
++import requests
++
++def test_binary_put_utf8_bytes_body_is_bytes_and_preserved():
++    data = u"ööö".encode("utf-8")
++    req = requests.Request('PUT', 'http://example.com', data=data).prepare()
++    assert isinstance(req.body, bytes)
++    assert req.body == data
++    # Content-Length should match bytes length
++    assert req.headers.get('Content-Length') == str(len(data))
++    # Content-Type should not be auto-set for raw bytes without files
++    assert 'Content-Type' not in req.headers
++
++def test_binary_put_invalid_utf8_bytes_no_crash_and_preserved():
++    data = b'\xff\xfe\xfa\x00\x80'
++    req = requests.Request('PUT', 'http://example.com', data=data).prepare()
++    assert isinstance(req.body, bytes)
++    assert req.body == data
++    assert req.headers.get('Content-Length') == str(len(data))
++    assert 'Content-Type' not in req.headers
++
++def test_params_bytes_are_encoded_no_existing_query():
++    req = requests.Request('GET', 'http://example.com', params=b'test=foo').prepare()
++    assert req.url == 'http://example.com/?test=foo'
++
++def test_params_bytes_are_encoded_with_existing_query():
++    req = requests.Request('GET', 'http://example.com/?a=b', params=b'c=d').prepare()
++    assert req.url == 'http://example.com/?a=b&c=d'
++
++def test_params_bytes_with_percent_encoding_preserved():
++    # Ensure already-encoded bytes are appended as-is
++    req = requests.Request('GET', 'http://example.com', params=b'q=%C3%B6').prepare()
++    assert req.url == 'http://example.com/?q=%C3%B6'
++
++def test_binary_post_with_bytesio_stream_sets_length_and_body_is_stream():
++    from io import BytesIO
++    data = BytesIO(b'\x00\x01\x02\x03\x04')
++    req = requests.Request('POST', 'http://example.com', data=data).prepare()
++    # For streams, body is the same object
++    assert req.body is data
++    # Content-Length should be set to the underlying size
++    assert req.headers.get('Content-Length') == str(5)
++
++import pytest
++from requests.exceptions import MissingSchema, InvalidURL
++
++def test_prepare_url_accepts_bytes_http_url_and_decodes():
++    req = requests.Request('GET', b'http://example.com/path?x=y').prepare()
++    assert isinstance(req.url, str)
++    assert req.url == 'http://example.com/path?x=y'
++
++def test_prepare_url_non_http_scheme_returns_unmodified_url():
++    url = 'mailto:test@example.com'
++    req = requests.Request('GET', url).prepare()
++    assert req.url == url
++
++def test_prepare_url_missing_schema_raises_missing_schema():
++    with pytest.raises(MissingSchema):
++        requests.Request('GET', 'www.example.com').prepare()
++
++def test_prepare_url_invalid_url_no_host_raises_invalidurl():
++    with pytest.raises(InvalidURL):
++        requests.Request('GET', 'http://').prepare()
++
++def test_prepare_url_port_is_included_in_netloc():
++    req = requests.Request('GET', 'http://example.com:8080').prepare()
++    assert req.url.startswith('http://')
++    assert ':8080' in req.url
++    assert req.url.endswith('/')
++def test_binary_put_ascii_bytes_body_is_bytes_and_preserved():
++    import requests
++    data = b'just-ascii-123-ABC-_=*&'
++    req = requests.Request('PUT', 'http://example.com', data=data).prepare()
++    assert isinstance(req.body, bytes)
++    assert req.body == data
++    assert req.headers.get('Content-Length') == str(len(data))
++    assert 'Content-Type' not in req.headers
++def test_params_non_ascii_utf8_bytes_raise_unicode_decode_error():
++    params = u"mö=öl".encode("utf-8")
++    import pytest
++    import requests
++    with pytest.raises(UnicodeDecodeError):
++        requests.Request('GET', 'http://example.com', params=params).prepare()

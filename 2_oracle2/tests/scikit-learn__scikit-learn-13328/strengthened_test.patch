@@ -1,0 +1,161 @@
+diff --git a/sklearn/linear_model/tests/test_huber_dtypes.py b/sklearn/linear_model/tests/test_huber_dtypes.py
+new file mode 100644
+index 000000000..2af0edcdc
+--- /dev/null
++++ b/sklearn/linear_model/tests/test_huber_dtypes.py
+@@ -0,0 +1,155 @@
++# Authors: Extended tests for dtype handling in HuberRegressor
++# License: BSD 3 clause
++
++import numpy as np
++import pytest
++from scipy import sparse
++
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++from sklearn.utils.testing import assert_array_almost_equal, assert_almost_equal
++
++
++def _make_data(n_samples=200, n_features=5, noise=4.0, random_state=0):
++    X, y = make_regression(
++        n_samples=n_samples, n_features=n_features, noise=noise, random_state=random_state
++    )
++    return X, y
++
++
++def test_huber_bool_dense_equivalence():
++    # Dense boolean input should be accepted and behave like its float conversion
++    X, y = _make_data(n_features=3)
++    X_bool = X > 0
++
++    huber_bool = HuberRegressor().fit(X_bool, y)
++    huber_float = HuberRegressor().fit(X_bool.astype(float), y)
++
++    assert_array_almost_equal(huber_bool.coef_, huber_float.coef_, 6)
++    assert_almost_equal(huber_bool.intercept_, huber_float.intercept_, 6)
++    # dtype of coef should be floating
++    assert huber_bool.coef_.dtype.kind == "f"
++
++
++def test_huber_bool_sparse_equivalence():
++    # Sparse CSR boolean input should be accepted and behave like its float conversion
++    X, y = _make_data(n_features=4)
++    X_bool = X > 0
++    X_bool_csr = sparse.csr_matrix(X_bool)
++    X_bool_csr_float = sparse.csr_matrix(X_bool.astype(float))
++
++    huber_bool_sparse = HuberRegressor().fit(X_bool_csr, y)
++    huber_float_sparse = HuberRegressor().fit(X_bool_csr_float, y)
++
++    assert_array_almost_equal(huber_bool_sparse.coef_, huber_float_sparse.coef_, 6)
++    assert_almost_equal(huber_bool_sparse.intercept_, huber_float_sparse.intercept_, 6)
++    assert huber_bool_sparse.coef_.dtype.kind == "f"
++
++
++@pytest.mark.parametrize("dtype", [np.int8, np.uint8, np.int32, np.int64])
++def test_huber_integer_dense_equivalence(dtype):
++    # Dense integer inputs of various widths should be accepted and match float conversion
++    X, y = _make_data(n_features=6)
++    # Scale X a bit so integer casting isn't trivial zeros
++    X_int = (X * 10).astype(dtype)
++
++    huber_int = HuberRegressor().fit(X_int, y)
++    huber_float = HuberRegressor().fit(X_int.astype(float), y)
++
++    assert_array_almost_equal(huber_int.coef_, huber_float.coef_, 6)
++    assert_almost_equal(huber_int.intercept_, huber_float.intercept_, 6)
++    assert huber_int.coef_.dtype.kind == "f"
++
++
++def test_huber_float16_dense_equivalence():
++    # float16 inputs should be coerced to supported float types and produce similar results
++    X, y = _make_data(n_features=5)
++    X_f16 = X.astype(np.float16)
++
++    huber_f16 = HuberRegressor().fit(X_f16, y)
++    huber_f64 = HuberRegressor().fit(X.astype(np.float64), y)
++
++    # Results should be close even if internal coercion changes precision
++    assert_array_almost_equal(huber_f16.coef_, huber_f64.coef_, 2)
++    assert_almost_equal(huber_f16.intercept_, huber_f64.intercept_, 2)
++    assert huber_f16.coef_.dtype.kind == "f"
++
++
++def test_huber_bool_dense_with_int_target():
++    # Ensure y can be integer while X is boolean
++    X, y = _make_data(n_features=3)
++    X_bool = X > 0
++    y_int = y.astype(np.int32)
++
++    huber_bool_inty = HuberRegressor().fit(X_bool, y_int)
++    huber_float_inty = HuberRegressor().fit(X_bool.astype(float), y_int)
++
++    assert_array_almost_equal(huber_bool_inty.coef_, huber_float_inty.coef_, 6)
++    assert_almost_equal(huber_bool_inty.intercept_, huber_float_inty.intercept_, 6)
++    assert huber_bool_inty.coef_.dtype.kind == "f"
++
++
++def test_huber_sparse_int_equivalence():
++    # Sparse CSR integer input should be accepted and behave like its float conversion
++    X, y = _make_data(n_features=4)
++    X_int = (X * 5).astype(np.int32)
++    X_int_csr = sparse.csr_matrix(X_int)
++    X_int_csr_float = sparse.csr_matrix(X_int.astype(float))
++
++    huber_int_sparse = HuberRegressor().fit(X_int_csr, y)
++    huber_float_sparse = HuberRegressor().fit(X_int_csr_float, y)
++
++    assert_array_almost_equal(huber_int_sparse.coef_, huber_float_sparse.coef_, 6)
++    assert_almost_equal(huber_int_sparse.intercept_, huber_float_sparse.intercept_, 6)
++    assert huber_int_sparse.coef_.dtype.kind == "f"
++def test_huber_bool_dense_with_sample_weight():
++    # Ensure sample_weight is handled correctly with boolean dense X
++    X, y = _make_data(n_features=3)
++    X_bool = X > 0
++    sample_weight = np.ones_like(y)
++    sample_weight[::2] = 2  # vary weights
++
++    huber_sw_bool = HuberRegressor().fit(X_bool, y, sample_weight=sample_weight)
++    huber_sw_float = HuberRegressor().fit(X_bool.astype(float), y, sample_weight=sample_weight)
++
++    assert_array_almost_equal(huber_sw_bool.coef_, huber_sw_float.coef_, 6)
++    assert_almost_equal(huber_sw_bool.intercept_, huber_sw_float.intercept_, 6)
++
++
++def test_huber_sample_weight_length_mismatch_raises():
++    # Check that providing a wrong-length sample_weight raises an error
++    X, y = _make_data(n_features=4)
++    X_bool = X > 0
++    wrong_sw = np.ones(len(y) - 1)
++
++    with pytest.raises(ValueError):
++        HuberRegressor().fit(X_bool, y, sample_weight=wrong_sw)
++
++
++def test_huber_no_intercept_initialization_bool():
++    # Trigger parameters initialization path for fit_intercept=False
++    X, y = _make_data(n_features=4)
++    X_bool = X > 0
++
++    huber_no_intercept_bool = HuberRegressor(fit_intercept=False).fit(X_bool, y)
++    huber_no_intercept_float = HuberRegressor(fit_intercept=False).fit(X_bool.astype(float), y)
++
++    # Intercept must be 0.0 when fit_intercept=False
++    assert_almost_equal(huber_no_intercept_bool.intercept_, 0.0, 7)
++    # Coefficients should match those from float-converted data
++    assert_array_almost_equal(huber_no_intercept_bool.coef_, huber_no_intercept_float.coef_, 6)
++
++
++def test_huber_bool_sparse_with_sample_weight():
++    # Ensure sample_weight is handled correctly with sparse boolean X
++    X, y = _make_data(n_features=3)
++    X_bool = X > 0
++    X_bool_csr = sparse.csr_matrix(X_bool)
++    X_bool_csr_float = sparse.csr_matrix(X_bool.astype(float))
++    sample_weight = np.ones_like(y, dtype=float)
++    sample_weight[::3] = 3.0
++
++    huber_sw_sparse_bool = HuberRegressor().fit(X_bool_csr, y, sample_weight=sample_weight)
++    huber_sw_sparse_float = HuberRegressor().fit(X_bool_csr_float, y, sample_weight=sample_weight)
++
++    assert_array_almost_equal(huber_sw_sparse_bool.coef_, huber_sw_sparse_float.coef_, 6)

@@ -1,0 +1,194 @@
+diff --git a/tests/aggregation/test_window_aggregation_wrapping.py b/tests/aggregation/test_window_aggregation_wrapping.py
+new file mode 100644
+index 0000000000..f3898e88e2
+--- /dev/null
++++ b/tests/aggregation/test_window_aggregation_wrapping.py
+@@ -0,0 +1,188 @@
++import datetime
++from decimal import Decimal
++
++from django.db.models import (
++    Avg,
++    Count,
++    F,
++    Sum,
++    Value,
++)
++from django.db.models.functions import Coalesce
++from django.db.models.expressions import Window
++from django.test import TestCase
++from django.test.testcases import skipUnlessDBFeature
++
++from .models import Author, Book, Publisher
++
++
++@skipUnlessDBFeature("supports_over_clause")
++class WindowAggregationWrappingTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Dataset:
++        # Two publishers: p1 with two books (100, 200 pages), p2 with one book (800 pages).
++        cls.author = Author.objects.create(name="Author", age=30)
++        cls.p1 = Publisher.objects.create(name="P1", num_awards=1)
++        cls.p2 = Publisher.objects.create(name="P2", num_awards=2)
++        cls.b1 = Book.objects.create(
++            isbn="000000001",
++            name="B1",
++            pages=100,
++            rating=4.0,
++            price=Decimal("10.00"),
++            contact=cls.author,
++            publisher=cls.p1,
++            pubdate=datetime.date(2020, 1, 1),
++        )
++        cls.b2 = Book.objects.create(
++            isbn="000000002",
++            name="B2",
++            pages=200,
++            rating=4.5,
++            price=Decimal("20.00"),
++            contact=cls.author,
++            publisher=cls.p1,
++            pubdate=datetime.date(2020, 2, 1),
++        )
++        cls.b3 = Book.objects.create(
++            isbn="000000003",
++            name="B3",
++            pages=800,
++            rating=5.0,
++            price=Decimal("30.00"),
++            contact=cls.author,
++            publisher=cls.p2,
++            pubdate=datetime.date(2020, 3, 1),
++        )
++        cls.b1.authors.add(cls.author)
++        cls.b2.authors.add(cls.author)
++        cls.b3.authors.add(cls.author)
++
++    def _lower_sql(self, ctx):
++        return ctx.captured_queries[0]["sql"].lower()
++
++    def test_aggregate_over_window_requires_wrapping_with_coalesce(self):
++        # avg per publisher = p1: 150.0 (on 2 rows), p2: 800.0 (on 1 row)
++        # Sum over all rows = 150 + 150 + 800 = 1100.0
++        qs = Book.objects.annotate(
++            avg_pp=Coalesce(
++                Window(Avg("pages"), partition_by=F("publisher")), Value(0.0)
++            )
++        )
++        with self.assertNumQueries(1):
++            res = qs.aggregate(sum_avg_pp=Sum("avg_pp"), books_count=Count("id"))
++        
++        # Wrapping required: aggregate referencing window annotation must be wrapped.
++        
++        self.assertEqual(res, {"sum_avg_pp": 1100.0, "books_count": 3})
++
++    def test_aggregate_over_window_with_order_by_requires_wrapping(self):
++        # Running total per publisher ordered by pages:
++        # p1 rows: 100 -> 100, 200 -> 300; p2 row: 800 -> 800; total sum = 100 + 300 + 800 = 1200
++        qs = Book.objects.annotate(
++            running_total=Window(
++                Sum("pages"), partition_by=F("publisher"), order_by=F("pages").asc()
++            )
++        )
++        with self.assertNumQueries(1):
++            res = qs.aggregate(total_running=Sum("running_total"))
++        
++        
++        self.assertEqual(res, {"total_running": 1200})
++
++    def test_unreferenced_window_annotation_pruned_in_aggregate(self):
++        # Window annotation present but not referenced by aggregate should not force wrapping.
++        qs = Book.objects.annotate(
++            avg_pp=Window(Avg("pages"), partition_by=F("publisher"))
++        )
++        with self.assertNumQueries(1):
++            res = qs.aggregate(cnt=Count("id"))
++        
++        # No wrapping required when the window annotation isn't referenced.
++        
++        
++        self.assertEqual(res, {"cnt": 3})
++
++    def test_multiple_window_annotations_referenced_require_wrapping(self):
++        # Two window annotations referenced in aggregate should still require a single wrapping.
++        qs = Book.objects.annotate(
++            avg_pp=Window(Avg("pages"), partition_by=F("publisher")),
++            running_total=Window(
++                Sum("pages"), partition_by=F("publisher"), order_by=F("pages").asc()
++            ),
++        )
++        with self.assertNumQueries(1):
++            res = qs.aggregate(
++                sum_avg_pp=Sum("avg_pp"),
++                sum_running_total=Sum("running_total"),
++            )
++        
++        
++        self.assertEqual(res, {"sum_avg_pp": 1100.0, "sum_running_total": 1200})
++
++    def test_mixed_window_and_non_window_references_require_wrapping(self):
++        # Aggregating over both window annotation and non-window field still requires wrapping.
++        qs = Book.objects.annotate(
++            avg_pp=Window(Avg("pages"), partition_by=F("publisher")),
++        )
++        with self.assertNumQueries(1):
++            res = qs.aggregate(
++                sum_avg_pp=Sum("avg_pp"),
++                sum_pages=Sum("pages"),
++            )
++        
++        
++        self.assertEqual(res, {"sum_avg_pp": 1100.0, "sum_pages": 1100})
++
++
++
++    def test_window_annotation_missing_contains_attr_still_requires_wrapping(self):
++        # Create a wrapper that delegates to a window expression but does NOT define
++        # 'contains_over_clause'. The gold patch treats missing attribute as True and wraps.
++        # The mutated patch incorrectly treats missing attribute as False and doesn't wrap.
++        from django.db.models.expressions import Expression
++        class MissingContainsOverWrapper(Expression):
++            contains_aggregate = False
++            is_summary = False
++            def __init__(self, expr):
++                super().__init__(output_field=getattr(expr, "output_field", None))
++                self.expr = expr
++            def __getattribute__(self, name):
++                if name == "contains_over_clause":
++                    # Simulate missing attribute so getattr(..., default) is used.
++                    raise AttributeError
++                return super().__getattribute__(name)
++            def get_source_expressions(self):
++                return [self.expr]
++            def set_source_expressions(self, exprs):
++                self.expr = exprs[0]
++            def as_sql(self, compiler, connection, **extra_context):
++                return compiler.compile(self.expr)
++            def replace_expressions(self, replacements):
++                return super().replace_expressions(replacements)
++            def get_group_by_cols(self):
++                return getattr(self.expr, "get_group_by_cols", lambda: [])()
++            def copy(self):
++                clone = self.__class__(self.expr)
++                return clone
++        # avg per publisher = p1: 150.0 (on 2 rows), p2: 800.0 (on 1 row); sum over rows = 1100.0
++        inner = Window(Avg("pages"), partition_by=F("publisher"))
++        qs = Book.objects.annotate(custom_avg=MissingContainsOverWrapper(inner))
++        with self.assertNumQueries(1):
++            res = qs.aggregate(sum_custom_avg=Sum("custom_avg"))
++        
++        # Wrapping required: aggregate referencing window annotation must be wrapped.
++        
++        self.assertEqual(res, {"sum_custom_avg": 1100.0})
++
++if __name__ == "__main__":
++    # Allow running this module directly if needed.
++    import sys
++    from django.test.utils import get_runner
++    from django.conf import settings
++
++    TestRunner = get_runner(settings)
++    test_runner = TestRunner(verbosity=2)
++    failures = test_runner.run_tests([__name__])
++    sys.exit(bool(failures))

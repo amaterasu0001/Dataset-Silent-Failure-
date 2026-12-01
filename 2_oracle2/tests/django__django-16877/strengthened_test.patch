@@ -1,0 +1,195 @@
+diff --git a/tests/template_tests/filter_tests/test_escapeseq.py b/tests/template_tests/filter_tests/test_escapeseq.py
+new file mode 100644
+index 0000000000..de855152a4
+--- /dev/null
++++ b/tests/template_tests/filter_tests/test_escapeseq.py
+@@ -0,0 +1,189 @@
++from django.test import SimpleTestCase
++from django.utils.safestring import mark_safe
++
++from ..utils import setup
++
++
++class EscapeseqTests(SimpleTestCase):
++    """
++    The "escapeseq" filter:
++    - Escapes each element of a sequence, returning a sequence of safe strings.
++    - Works the same whether autoescape is on or off.
++    - Has no effect on items already marked as safe.
++    """
++
++    @setup(
++        {
++            "escapeseq_basic": (
++                '{{ a|escapeseq|join:", " }} -- {{ b|escapeseq|join:", " }}'
++            ),
++        }
++    )
++    def test_basic_safe_and_unsafe_elements(self):
++        output = self.engine.render_to_string(
++            "escapeseq_basic",
++            {"a": ["x&y", "<p>"], "b": [mark_safe("x&y"), mark_safe("<p>")]},
++        )
++        self.assertEqual(output, "x&amp;y, &lt;p&gt; -- x&y, <p>")
++
++    @setup(
++        {
++            "escapeseq_autoescape_off": (
++                '{% autoescape off %}{{ a|escapeseq|join:", " }}'
++                " -- "
++                '{{ b|escapeseq|join:", "}}{% endautoescape %}'
++            )
++        }
++    )
++    def test_autoescape_off(self):
++        output = self.engine.render_to_string(
++            "escapeseq_autoescape_off",
++            {"a": ["x&y", "<p>"], "b": [mark_safe("x&y"), mark_safe("<p>")]},
++        )
++        self.assertEqual(output, "x&amp;y, &lt;p&gt; -- x&y, <p>")
++
++    @setup({"escapeseq_join": '{{ a|escapeseq|join:"<br/>" }}'})
++    def test_chain_join(self):
++        output = self.engine.render_to_string("escapeseq_join", {"a": ["x&y", "<p>"]})
++        self.assertEqual(output, "x&amp;y<br/>&lt;p&gt;")
++
++    @setup(
++        {
++            "escapeseq_join_autoescape_off": (
++                '{% autoescape off %}{{ a|escapeseq|join:"<br/>" }}{% endautoescape %}'
++            ),
++        }
++    )
++    def test_chain_join_autoescape_off(self):
++        output = self.engine.render_to_string(
++            "escapeseq_join_autoescape_off", {"a": ["x&y", "<p>"]}
++        )
++        self.assertEqual(output, "x&amp;y<br/>&lt;p&gt;")
++
++    @setup({"escapeseq_empty_list": '{{ a|escapeseq|join:", " }}'})
++    def test_empty_sequence(self):
++        output = self.engine.render_to_string("escapeseq_empty_list", {"a": []})
++        self.assertEqual(output, "")
++
++    @setup({"escapeseq_single": '{{ a|escapeseq|join:", " }}'})
++    def test_single_element_sequence(self):
++        output = self.engine.render_to_string(
++            "escapeseq_single", {"a": ["<only>"]}
++        )
++        self.assertEqual(output, "&lt;only&gt;")
++
++    @setup({"escapeseq_mixed_safe": '{{ a|escapeseq|join:"|" }}'})
++    def test_mixed_safe_and_unsafe(self):
++        a = [
++            "plain&text",
++            mark_safe("<strong>safe</strong>"),
++            "<em>unsafe</em>",
++        ]
++        output = self.engine.render_to_string("escapeseq_mixed_safe", {"a": a})
++        self.assertEqual(
++            output,
++            "plain&amp;text|<strong>safe</strong>|&lt;em&gt;unsafe&lt;/em&gt;",
++        )
++
++    @setup({"escapeseq_tuple": '{{ a|escapeseq|join:", " }}'})
++    def test_tuple_input(self):
++        output = self.engine.render_to_string(
++            "escapeseq_tuple", {"a": ("<a>", "b&c")}
++        )
++        self.assertEqual(output, "&lt;a&gt;, b&amp;c")
++
++    @setup({"escapeseq_generator": '{{ a|escapeseq|join:", " }}'})
++    def test_generator_input(self):
++        def gen():
++            for item in ["<a>", "b&c"]:
++                yield item
++
++        output = self.engine.render_to_string("escapeseq_generator", {"a": gen()})
++        self.assertEqual(output, "&lt;a&gt;, b&amp;c")
++
++    @setup({"escapeseq_non_string_items": '{{ a|escapeseq|join:", " }}'})
++    def test_non_string_items(self):
++        class Obj:
++            def __str__(self):
++                return "<obj&>"
++
++        data = [1, None, Obj()]
++        output = self.engine.render_to_string("escapeseq_non_string_items", {"a": data})
++        # 1 and None are converted to strings, then escaped; Obj.__str__ result is escaped.
++        self.assertEqual(
++            output,
++            "1, None, &lt;obj&amp;&gt;",
++        )
++
++    @setup({"escapeseq_direct": "{{ a|escapeseq }}"})
++    def test_direct_render_sequence(self):
++        # Rendering a list directly will use its repr; implementation details of
++        # escaping that repr are not important here. We only require that the
++        # raw, unescaped values do not appear in the final output.
++        output = self.engine.render_to_string(
++            "escapeseq_direct", {"a": ["<a>", "b&c"]}
++        )
++        self.assertNotIn("<a>", output)
++        self.assertNotIn("b&c", output)
++
++    @setup(
++        {
++            "escapeseq_direct_autoescape_off": (
++                "{% autoescape off %}{{ a|escapeseq }}{% endautoescape %}"
++            )
++        }
++    )
++    def test_direct_render_sequence_autoescape_off(self):
++        output = self.engine.render_to_string(
++            "escapeseq_direct_autoescape_off", {"a": ["<a>", "b&c"]}
++        )
++        self.assertIn("&lt;a&gt;", output)
++        self.assertIn("b&amp;c", output)
++
++    @setup({"escapeseq_already_safe_sequence": '{{ a|escapeseq|join:", " }}'})
++    def test_sequence_of_safe_strings(self):
++        a = [mark_safe("<a>"), mark_safe("b&c")]
++        output = self.engine.render_to_string(
++            "escapeseq_already_safe_sequence", {"a": a}
++        )
++        # Items are already marked safe; escapeseq shouldn't escape them again.
++        self.assertEqual(output, "<a>, b&c")
++
++    @setup(
++        {
++            "escapeseq_in_ifchanged": (
++                "{% for i in a|escapeseq %}"
++                "{% ifchanged i %}{{ i }}{% endifchanged %}"
++                "{% endfor %}"
++            )
++        }
++    )
++    def test_iteration_over_escapeseq_results(self):
++        output = self.engine.render_to_string(
++            "escapeseq_in_ifchanged", {"a": ["<a>", "<a>", "b&c"]}
++        )
++        # Only unique consecutive values are rendered, and each is escaped.
++        self.assertEqual(output, "&lt;a&gt;b&amp;c")
++
++    @setup({"escapeseq_invalid_input": "{{ a|escapeseq }}"})
++    def test_invalid_input_raises_type_error(self):
++        # If value is not iterable, the filter will raise TypeError at evaluation time.
++        with self.assertRaises(TypeError):
++            self.engine.render_to_string("escapeseq_invalid_input", {"a": 42})
++
++    @setup(
++        {"escapeseq_non_string_autoescape_off": "{% autoescape off %}{{ a|escapeseq|join:\", \" }}{% endautoescape %}"}
++    )
++    def test_non_string_items_autoescape_off(self):
++        class Obj:
++            def __str__(self):
++                return "<obj&>"
++        data = [Obj(), Obj()]
++        output = self.engine.render_to_string("escapeseq_non_string_autoescape_off", {"a": data})
++        self.assertEqual(output, "&lt;obj&amp;&gt;, &lt;obj&amp;&gt;")
++ 
++    def test_return_type_is_list(self):
++        from django.template.defaultfilters import escapeseq
++        result = escapeseq(["<a>", "b&c"])
++        self.assertIsInstance(result, list)
++

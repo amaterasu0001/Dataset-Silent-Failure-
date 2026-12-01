@@ -1,0 +1,155 @@
+diff --git a/sklearn/tests/test_cross_val_predict_multioutput.py b/sklearn/tests/test_cross_val_predict_multioutput.py
+new file mode 100644
+index 000000000..7b37ddf0c
+--- /dev/null
++++ b/sklearn/tests/test_cross_val_predict_multioutput.py
+@@ -0,0 +1,149 @@
++import numpy as np
++import pytest
++
++from numpy.testing import assert_array_equal, assert_allclose
++
++from sklearn.multioutput import MultiOutputClassifier
++from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
++from sklearn.model_selection import cross_val_predict, KFold
++from sklearn.dummy import DummyClassifier
++
++
++def _segmentwise_multilabel_data(n_samples=90, n_outputs=3, n_features=5, random_state=0):
++    # Create deterministic blocks for 3-fold KFold (no shuffle):
++    # test folds will be contiguous blocks [0:30], [30:60], [60:90]
++    # Ensure that for each output, every training set (2 blocks) has both classes:
++    # - block 0: all zeros
++    # - block 1: all ones
++    # - block 2: alternating 0/1 (guarantees both classes in any training set)
++    rng = np.random.RandomState(random_state)
++    X = rng.randn(n_samples, n_features)
++    Y = np.zeros((n_samples, n_outputs), dtype=int)
++    third = n_samples // 3
++    idx0 = slice(0, third)
++    idx1 = slice(third, 2 * third)
++    idx2 = slice(2 * third, 3 * third)
++    for j in range(n_outputs):
++        Y[idx0, j] = 0
++        Y[idx1, j] = 1
++        # alternating pattern in the last block
++        Y[idx2, j] = (np.arange(third) + j) % 2
++    return X, Y
++
++
++def test_cross_val_predict_predict_proba_multioutput_basic_shapes_and_probs():
++    # Use deterministic data to ensure per-fold training has both classes per label
++    X, Y = _segmentwise_multilabel_data()
++    cv = KFold(n_splits=3, shuffle=False)
++    base = LinearDiscriminantAnalysis()
++    mo = MultiOutputClassifier(base)
++    proba = cross_val_predict(mo, X, Y, cv=cv, method="predict_proba")
++
++    # Should return list of length n_outputs with arrays of shape (n_samples, n_classes_per_label)
++    assert isinstance(proba, list)
++    assert len(proba) == Y.shape[1]
++    for j in range(Y.shape[1]):
++        pj = proba[j]
++        assert pj.shape[0] == X.shape[0]
++        # global classes per label are [0, 1]
++        assert pj.shape[1] == len(np.unique(Y[:, j]))
++        # probabilities are within [0, 1] and rows sum to 1
++        assert np.all(pj >= 0) and np.all(pj <= 1)
++        assert_allclose(pj.sum(axis=1), np.ones(X.shape[0]), rtol=1e-7, atol=1e-7)
++
++
++def test_cross_val_predict_predict_proba_multioutput_missing_class_filled_with_zeros():
++    # Construct data to force a fold where an output has single-class in training
++    # Use KFold(2) with contiguous halves; training for first fold is indices 5..9
++    n_samples = 10
++    X = np.arange(n_samples * 2, dtype=float).reshape(n_samples, 2)
++    Y = np.zeros((n_samples, 2), dtype=int)
++
++    # Output 0: make training set of first fold (indices 5..9) contain only class 0
++    Y[0:5, 0] = [0, 1, 1, 0, 1]  # mix for the other fold's training
++    Y[5:10, 0] = 0
++
++    # Output 1: keep balanced across both halves
++    Y[0:5, 1] = [0, 1, 0, 1, 0]
++    Y[5:10, 1] = [1, 0, 1, 0, 1]
++
++    cv = KFold(n_splits=2, shuffle=False)
++    mo = MultiOutputClassifier(DummyClassifier(strategy="prior"))
++    proba = cross_val_predict(mo, X, Y, cv=cv, method="predict_proba")
++
++    # cross_val_predict returns list per output
++    assert isinstance(proba, list) and len(proba) == 2
++
++    # Determine the test indices for each fold to assert zeros on the appropriate rows
++    test_indices_folds = [test_idx for _, test_idx in cv.split(X, Y)]
++    # For fold 0: test indices [0..4], train [5..9] -> output 0 training had only class 0
++    test0 = test_indices_folds[0]
++    p0 = proba[0]
++    # Ensure we have two columns for classes [0, 1] and that column 1 (class 1) is zero
++    assert p0.shape[1] == 2
++    assert_array_equal(p0[test0, 1], np.zeros_like(test0, dtype=float))
++    # Rows still sum to 1
++    assert_allclose(p0[test0].sum(axis=1), np.ones(len(test0)), rtol=1e-7, atol=1e-7)
++
++
++def test_multioutputclassifier_sets_classes_attribute_after_fit():
++    X, Y = _segmentwise_multilabel_data(n_outputs=4)
++    mo = MultiOutputClassifier(DummyClassifier(strategy="prior"))
++    mo.fit(X, Y)
++    # classes_ should be a list of arrays per output
++    assert hasattr(mo, "classes_")
++    assert isinstance(mo.classes_, list)
++    assert len(mo.classes_) == Y.shape[1]
++    for j, classes_j in enumerate(mo.classes_):
++        # Expected classes are the sorted uniques in Y[:, j], which are [0, 1]
++        assert_array_equal(classes_j, np.unique(Y[:, j]))
++from sklearn.base import BaseEstimator, ClassifierMixin
++from scipy import sparse
++
++
++class RecordingBinaryClassifier(BaseEstimator, ClassifierMixin):
++    """A simple binary classifier that records the number of features seen at fit."""
++    def fit(self, X, y):
++        self.n_features_seen_ = X.shape[1]
++        # emulate a classifier's classes_ attribute
++        self.classes_ = np.unique(y)
++        return self
++
++    def predict(self, X):
++        # trivial prediction
++        return np.zeros(X.shape[0], dtype=int)
++
++
++def test_classifier_chain_fit_with_sparse_and_feature_augmentation_progression():
++    # Build sparse X to exercise accept_sparse path and augmented feature stacking
++    n_samples, n_features, n_outputs = 20, 4, 3
++    rng = np.random.RandomState(42)
++    X_dense = rng.randn(n_samples, n_features)
++    # create a CSR sparse matrix
++    X = sparse.csr_matrix(X_dense)
++    # Balanced binary labels per output
++    Y = (rng.rand(n_samples, n_outputs) > 0.5).astype(int)
++
++    base = RecordingBinaryClassifier()
++    from sklearn.multioutput import ClassifierChain
++    chain = ClassifierChain(base_estimator=base)
++    chain.fit(X, Y)
++    # Ensure we fitted one estimator per output and feature counts increased progressively
++    assert len(chain.estimators_) == n_outputs
++    for idx, est in enumerate(chain.estimators_):
++        assert hasattr(est, "n_features_seen_")
++        assert est.n_features_seen_ == n_features + idx
++
++
++def test_classifier_chain_invalid_order_raises_value_error():
++    # Invalid order should raise ValueError in _BaseChain.fit
++    n_samples, n_features, n_outputs = 10, 2, 2
++    X = np.arange(n_samples * n_features, dtype=float).reshape(n_samples, n_features)
++    Y = np.vstack([
++        np.zeros(n_samples, dtype=int),
++        np.ones(n_samples, dtype=int),
++    ]).T  # shape (n_samples, 2)
++    from sklearn.multioutput import ClassifierChain
++    chain = ClassifierChain(base_estimator=RecordingBinaryClassifier(), order=[0, 2])
++    with pytest.raises(ValueError):
++        chain.fit(X, Y)

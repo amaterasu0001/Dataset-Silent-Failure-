@@ -1,0 +1,131 @@
+diff --git a/sympy/matrices/tests/test_col_insert_extended.py b/sympy/matrices/tests/test_col_insert_extended.py
+new file mode 100644
+index 000000000..bff7275a2
+--- /dev/null
++++ b/sympy/matrices/tests/test_col_insert_extended.py
+@@ -0,0 +1,125 @@
++from sympy import Matrix, eye, ones, zeros
++from sympy.matrices import SparseMatrix
++from sympy.matrices.common import ShapeError
++from sympy.utilities.pytest import raises
++
++def test_col_insert_regression_issue_13643():
++    M = eye(6)
++    V = 2*ones(6, 2)
++    R = M.col_insert(3, V)
++    expected = Matrix([[1, 0, 0, 2, 2, 0, 0, 0],
++                       [0, 1, 0, 2, 2, 0, 0, 0],
++                       [0, 0, 1, 2, 2, 0, 0, 0],
++                       [0, 0, 0, 2, 2, 1, 0, 0],
++                       [0, 0, 0, 2, 2, 0, 1, 0],
++                       [0, 0, 0, 2, 2, 0, 0, 1]])
++    assert R == expected
++
++def test_col_insert_at_begin_and_end_single_col():
++    M = Matrix([[1, 2], [3, 4]])
++    v = Matrix([[9], [8]])
++    R0 = M.col_insert(0, v)
++    assert R0 == Matrix([[9, 1, 2], [8, 3, 4]])
++    Rend = M.col_insert(M.cols, v)
++    assert Rend == Matrix([[1, 2, 9], [3, 4, 8]])
++
++def test_col_insert_negative_and_out_of_range_positions():
++    M = Matrix([[1, 2, 3],
++                [4, 5, 6]])
++    v = Matrix([[7], [8]])
++    Rneg1 = M.col_insert(-1, v)
++    assert Rneg1 == Matrix([[1, 2, 7, 3],
++                            [4, 5, 8, 6]])
++    Rneg_big = M.col_insert(-100, v)
++    assert Rneg_big == Matrix([[7, 1, 2, 3],
++                               [8, 4, 5, 6]])
++    Rbig = M.col_insert(100, v)
++    assert Rbig == Matrix([[1, 2, 3, 7],
++                           [4, 5, 6, 8]])
++
++def test_col_insert_multi_cols_in_middle_generic():
++    M = Matrix([[1, 2, 3, 4],
++                [5, 6, 7, 8]])
++    other = Matrix([[10, 11],
++                    [12, 13]])
++    pos = 2
++    R = M.col_insert(pos, other)
++    assert R[:, :pos] == M[:, :pos]
++    assert R[:, pos:pos+other.cols] == other
++    assert R[:, pos+other.cols:] == M[:, pos:]
++
++def test_col_insert_zero_width_other_noop():
++    M = Matrix([[1, 2, 3],
++                [4, 5, 6]])
++    other = zeros(M.rows, 0)
++    for pos in [0, 1, 2, 3, -1, -100, 100]:
++        assert M.col_insert(pos, other) == M
++
++def test_col_insert_on_null_self_returns_other():
++    self1 = zeros(0, 0)
++    other1 = zeros(0, 3)
++    R1 = self1.col_insert(0, other1)
++    assert R1.rows == 0 and R1.cols == 3 and R1 == other1
++
++    self2 = zeros(0, 2)
++    other2 = zeros(0, 1)
++    R2 = self2.col_insert(0, other2)
++    assert R2.rows == 0 and R2.cols == 1 and R2 == other2
++
++    self3 = zeros(0, 5)
++    other3 = zeros(0, 0)
++    R3 = self3.col_insert(3, other3)
++    assert R3.rows == 0 and R3.cols == 0 and R3 == other3
++
++def test_col_insert_row_mismatch_raises():
++    M = Matrix([[1, 2], [3, 4], [5, 6]])
++    other = Matrix([[7, 8, 9], [10, 11, 12], [13, 14, 15], [16, 17, 18]])
++    raises(ShapeError, lambda: M.col_insert(1, other))
++
++def test_col_insert_repeated_operations_consistency():
++    M = Matrix([[1, 0, 0],
++                [0, 1, 0],
++                [0, 0, 1]])
++    R1 = M.col_insert(1, Matrix([[5], [6], [7]]))
++    R2 = R1.col_insert(0, Matrix([[9], [8], [7]]))
++    assert R2 == Matrix([[9, 1, 5, 0, 0],
++                         [8, 0, 6, 1, 0],
++                         [7, 0, 7, 0, 1]])
++
++def test_col_insert_sparse_matrix_support():
++    M = SparseMatrix([[0, 0, 1],
++                      [0, 2, 0]])
++    other = SparseMatrix([[9, 0],
++                          [0, 8]])
++    pos = 1
++    R = M.col_insert(pos, other)
++    assert R[:, :pos] == M[:, :pos]
++    assert R[:, pos:pos+other.cols] == other
++    assert R[:, pos+other.cols:] == M[:, pos:]
++
++def test_col_insert_identity_with_block_at_various_positions():
++    I = eye(4)
++    B = Matrix([[1, 2],
++                [3, 4],
++                [5, 6],
++                [7, 8]])
++    R0 = I.col_insert(0, B)
++    assert R0[:, :B.cols] == B and R0[:, B.cols:] == I
++    Rm = I.col_insert(2, B)
++    assert Rm[:, :2] == I[:, :2]
++    assert Rm[:, 2:4] == B
++    assert Rm[:, 4:] == I[:, 2:]
++    Re = I.col_insert(4, B)
++    assert Re[:, :4] == I and Re[:, 4:] == B
++
++def test_col_insert_row_extraction_flatten_mapping():
++    # Ensure the internal mapping from flat index n to (i, j) is exercised via row()
++    # after a col_insert. For each insertion position, check the first row structure.
++    for i in range(4):
++        M = zeros(3)
++        v = Matrix([4, 4, 4])
++        R = M.col_insert(i, v)
++        row0 = R.row(0).tolist()[0]
++        expected = [0, 0, 0]
++        expected.insert(i, 4)
++        assert row0 == expected

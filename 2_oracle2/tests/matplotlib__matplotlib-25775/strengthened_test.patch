@@ -1,0 +1,190 @@
+diff --git a/lib/matplotlib/tests/test_text_antialiased.py b/lib/matplotlib/tests/test_text_antialiased.py
+new file mode 100644
+index 0000000000..4c3da6e2e3
+--- /dev/null
++++ b/lib/matplotlib/tests/test_text_antialiased.py
+@@ -0,0 +1,184 @@
++import matplotlib as mpl
++import matplotlib.pyplot as plt
++import pytest
++
++from matplotlib.text import Text, Annotation
++from matplotlib.testing.decorators import check_figures_equal
++
++
++def test_text_default_antialiased_follows_rcparams_at_creation(monkeypatch):
++    # Ensure that the default is taken from rcParams at creation time.
++    with mpl.rc_context(rc={'text.antialiased': False}):
++        t = Text(.1, .2, "abc")
++        assert t.get_antialiased() is False
++        # Changing rcParams afterwards should not affect existing Text.
++        mpl.rcParams['text.antialiased'] = True
++        assert t.get_antialiased() is False
++
++    with mpl.rc_context(rc={'text.antialiased': True}):
++        t2 = Text(.1, .2, "abc")
++        assert t2.get_antialiased() is True
++        mpl.rcParams['text.antialiased'] = False
++        assert t2.get_antialiased() is True
++
++
++def test_text_set_get_antialiased_and_update_kw():
++    t = Text(.5, .5, "foo\nbar")
++    # Default equals current rcParams at creation
++    assert t.get_antialiased() == mpl.rcParams['text.antialiased']
++
++    # Setter toggles state
++    t.set_antialiased(True)
++    assert t.get_antialiased() is True
++    t.set_antialiased(False)
++    assert t.get_antialiased() is False
++
++    # Update via kwargs should call set_antialiased
++    t.update(dict(antialiased=True))
++    assert t.get_antialiased() is True
++
++
++def test_text_ctor_antialiased_kw_overrides_default():
++    with mpl.rc_context(rc={'text.antialiased': False}):
++        t = Text(.3, .4, "baz", antialiased=True)
++        assert t.get_antialiased() is True
++
++    with mpl.rc_context(rc={'text.antialiased': True}):
++        t = Text(.3, .4, "baz", antialiased=False)
++        assert t.get_antialiased() is False
++
++
++def test_update_from_copies_antialiased():
++    t1 = Text(.1, .2, "a", antialiased=True)
++    t2 = Text(.3, .4, "b", antialiased=False)
++    # Copy properties from t1 into t2
++    t2.update_from(t1)
++    assert t2.get_antialiased() is True
++
++
++def test_annotation_antialiased_set_get_and_default():
++    with mpl.rc_context(rc={'text.antialiased': True}):
++        a_default = Annotation("hello", (.5, .6))
++        assert a_default.get_antialiased() is True
++
++    a = Annotation("foo\nbar", (.5, .5), antialiased=True)
++    assert a.get_antialiased() is True
++    a2 = Annotation("foo\nbar", (.5, .5), antialiased=False)
++    assert a2.get_antialiased() is False
++
++    a2.set_antialiased(True)
++    assert a2.get_antialiased() is True
++
++
++def test_fig_and_axes_text_antialiased_arg_and_default():
++    fig, ax = plt.subplots()
++    with mpl.rc_context(rc={'text.antialiased': False}):
++        t = fig.text(0.5, 0.5, "figure text")
++        assert t.get_antialiased() is False
++    with mpl.rc_context(rc={'text.antialiased': True}):
++        t2 = ax.text(0.5, 0.5, "axes text")
++        assert t2.get_antialiased() is True
++
++    t3 = fig.text(0.2, 0.8, "explicit", antialiased=False)
++    assert isinstance(t3, Text)
++    assert t3.get_antialiased() is False
++
++    t4 = ax.text(0.2, 0.2, "explicit", antialiased=True)
++    assert t4.get_antialiased() is True
++
++
++@check_figures_equal()
++def test_text_antialiased_off_default_vs_manual(fig_test, fig_ref):
++    # Explicit False
++    fig_test.text(0.5, 0.5, '6 inches x 2 inches', antialiased=False)
++    # Default via rcParams
++    with mpl.rc_context(rc={'text.antialiased': False}):
++        fig_ref.text(0.5, 0.5, '6 inches x 2 inches')
++
++
++@check_figures_equal()
++def test_text_antialiased_on_default_vs_manual(fig_test, fig_ref):
++    # Explicit True
++    fig_test.text(0.5, 0.5, '6 inches x 2 inches', antialiased=True)
++    # Default via rcParams
++    with mpl.rc_context(rc={'text.antialiased': True}):
++        fig_ref.text(0.5, 0.5, '6 inches x 2 inches')
++
++
++def test_mathtext_does_not_crash_with_antialiased_kw():
++    # Even if the doc mentions math handling, ensure no crash when antialiased is set.
++    fig, ax = plt.subplots()
++    # Use mathtext; rendering paths may differ per backend, but should not raise.
++    ax.text(0.5, 0.5, r'$\int_0^1 x^2 dx$', antialiased=False)
++    ax.text(0.5, 0.3, r'$\alpha+\beta=\gamma$', antialiased=True)
++    # Force draw; should not throw.
++    fig.canvas.draw()
++
++
++def test_multiple_texts_independent_states():
++    # Ensure multiple Text instances keep independent antialias flags.
++    t1 = Text(0.1, 0.1, "A", antialiased=True)
++    t2 = Text(0.2, 0.2, "B", antialiased=False)
++    t3 = Text(0.3, 0.3, "C")  # default
++    assert t1.get_antialiased() is True
++    assert t2.get_antialiased() is False
++    assert t3.get_antialiased() == mpl.rcParams['text.antialiased']
++
++
++def test_cairo_backend_text_antialias_propagation_and_gc_getter():
++    bc = pytest.importorskip("matplotlib.backends.backend_cairo")
++    from matplotlib.font_manager import FontProperties
++    import matplotlib.pyplot as plt
++
++    fig = plt.figure(figsize=(1, 1), dpi=100)
++    try:
++        canvas = bc.FigureCanvasCairo(fig)
++    except Exception as e:
++        pytest.skip(f"Cairo backend not usable: {e}")
++
++    # Obtain renderer and set a Cairo context explicitly.
++    renderer = canvas.get_renderer()
++    surface = bc.cairo.ImageSurface(bc.cairo.FORMAT_ARGB32, 32, 32)
++    ctx = bc.cairo.Context(surface)
++    renderer.set_context(ctx)
++
++    # Get a graphics context and ensure both False and True cases work.
++    gc = renderer.new_gc()
++    prop = FontProperties(size=10)
++
++    # Case 1: antialiased False -> expect ANTIALIAS_NONE on GC getter
++    gc.set_antialiased(False)
++    renderer.draw_text(gc, 10, 10, "hello", prop, angle=0, ismath=False)
++    val_false = gc.get_antialiased()
++    assert val_false == bc.cairo.ANTIALIAS_NONE
++
++    # Case 2: antialiased True -> expect a non-NONE antialiasing mode on GC getter
++    gc.set_antialiased(True)
++    renderer.draw_text(gc, 20, 20, "world", prop, angle=0, ismath=False)
++    val_true = gc.get_antialiased()
++    assert val_true != bc.cairo.ANTIALIAS_NONE
++
++
++def test_cairo_gc_get_antialias_semantics_without_renderer():
++    bc = pytest.importorskip("matplotlib.backends.backend_cairo")
++    import matplotlib.pyplot as plt
++    fig = plt.figure(figsize=(1, 1), dpi=100)
++    try:
++        canvas = bc.FigureCanvasCairo(fig)
++    except Exception as e:
++        pytest.skip(f"Cairo backend not usable: {e}")
++    renderer = canvas.get_renderer()
++    surface = bc.cairo.ImageSurface(bc.cairo.FORMAT_ARGB32, 16, 16)
++    ctx = bc.cairo.Context(surface)
++    renderer.set_context(ctx)
++    gc = renderer.new_gc()
++
++    # Set antialias False and verify getter reflects "no antialiasing".
++    gc.set_antialiased(False)
++    val_false = gc.get_antialiased()
++    assert val_false == bc.cairo.ANTIALIAS_NONE
++
++    # Set antialias True and verify getter reflects some antialiasing mode.
++    gc.set_antialiased(True)
++    val_true = gc.get_antialiased()
++    assert val_true != bc.cairo.ANTIALIAS_NONE

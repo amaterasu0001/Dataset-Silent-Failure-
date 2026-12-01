@@ -1,0 +1,256 @@
+diff --git a/tests/pr_optional/__init__.py b/tests/pr_optional/__init__.py
+new file mode 100644
+index 0000000000..78fe5e1ae2
+--- /dev/null
++++ b/tests/pr_optional/__init__.py
+@@ -0,0 +1 @@
++# Package for PR-specific optional group tests
+diff --git a/tests/pr_optional/tests.py b/tests/pr_optional/tests.py
+new file mode 100644
+index 0000000000..07ac6d812f
+--- /dev/null
++++ b/tests/pr_optional/tests.py
+@@ -0,0 +1,186 @@
++import os
++from django.test import SimpleTestCase, override_settings
++from django.urls import clear_url_caches, resolve, reverse, translate_url
++from django.utils import translation
++
++class Base(SimpleTestCase):
++    def setUp(self):
++        clear_url_caches()
++    def tearDown(self):
++        clear_url_caches()
++
++@override_settings(
++    USE_I18N=True,
++    LANGUAGE_CODE='en',
++    LANGUAGES=[('en', 'English'), ('nl', 'Dutch')],
++    MIDDLEWARE=[
++        'django.middleware.locale.LocaleMiddleware',
++        'django.middleware.common.CommonMiddleware',
++    ],
++    ROOT_URLCONF='pr_optional.urls_i18n',
++)
++class TranslateURLOptionalGroupsTests(Base):
++    def test_translate_with_optional_absent(self):
++        with translation.override('en'):
++            self.assertEqual(
++                translate_url('/en/with-optional/foo/', 'nl'), '/nl/with-optional/foo/',
++            )
++        with translation.override('nl'):
++            self.assertEqual(
++                translate_url('/nl/with-optional/foo/', 'en'), '/en/with-optional/foo/',
++            )
++
++    def test_translate_with_optional_present(self):
++        with translation.override('en'):
++            self.assertEqual(
++                translate_url('/en/with-optional/foo/bar.html', 'nl'),
++                '/nl/with-optional/foo/bar.html',
++            )
++        with translation.override('nl'):
++            self.assertEqual(
++                translate_url('/nl/with-optional/foo/bar.html', 'en'),
++                '/en/with-optional/foo/bar.html',
++            )
++
++    def test_translate_terminated_optional_absent(self):
++        with translation.override('en'):
++            self.assertEqual(
++                translate_url('/en/opt-terminated/1/', 'nl'),
++                '/nl/opt-terminated/1/',
++            )
++        with translation.override('nl'):
++            self.assertEqual(
++                translate_url('/nl/opt-terminated/1/', 'en'),
++                '/en/opt-terminated/1/',
++            )
++
++    def test_translate_terminated_optional_present(self):
++        with translation.override('en'):
++            self.assertEqual(
++                translate_url('/en/opt-terminated/1/sluggy/', 'nl'),
++                '/nl/opt-terminated/1/sluggy/',
++            )
++        with translation.override('nl'):
++            self.assertEqual(
++                translate_url('/nl/opt-terminated/1/sluggy/', 'en'),
++                '/en/opt-terminated/1/sluggy/',
++            )
++
++    def test_translate_multiple_optional_groups(self):
++        with translation.override('en'):
++            self.assertEqual(translate_url('/en/multi/5/', 'nl'), '/nl/multi/5/')
++        with translation.override('en'):
++            self.assertEqual(translate_url('/en/multi/5/6/', 'nl'), '/nl/multi/5/6/')
++        with translation.override('en'):
++            self.assertEqual(translate_url('/en/multi/5/6-7/', 'nl'), '/nl/multi/5/6-7/')
++
++    def test_translate_does_not_change_current_language(self):
++        with translation.override('en'):
++            self.assertEqual(translation.get_language(), 'en')
++            self.assertEqual(
++                translate_url('/en/with-optional/foo/', 'nl'),
++                '/nl/with-optional/foo/',
++            )
++            self.assertEqual(translation.get_language(), 'en')
++
++@override_settings(ROOT_URLCONF='pr_optional.urls_plain')
++class ResolveAndReverseOptionalGroupsTests(Base):
++    def test_re_path_with_optional_parameter(self):
++        for url, kwargs in (
++            ('/regex_optional/1/2/', {'arg1': '1', 'arg2': '2'}),
++            ('/regex_optional/1/', {'arg1': '1'}),
++        ):
++            with self.subTest(url=url):
++                match = resolve(url)
++                self.assertEqual(match.url_name, 'regex_optional')
++                self.assertEqual(match.kwargs, kwargs)
++                self.assertEqual(
++                    match.route,
++                    r'^regex_optional/(?P<arg1>\d+)/(?:(?P<arg2>\d+)/)?$',
++                )
++
++    def test_re_path_with_optional_suffix_parameter(self):
++        for url, kwargs in (
++            ('/suffix/name.json', {'name': 'name', 'fmt': 'json'}),
++            ('/suffix/name', {'name': 'name'}),
++        ):
++            with self.subTest(url=url):
++                match = resolve(url)
++                self.assertEqual(match.url_name, 'suffix')
++                self.assertEqual(match.kwargs, kwargs)
++                self.assertEqual(
++                    match.route,
++                    r'^suffix/(?P<name>[\w-]+)(?:\.(?P<fmt>json|html))?$',
++                )
++
++    def test_reverse_with_kwargs_from_resolve(self):
++        match = resolve('/regex_optional/123/')
++        self.assertEqual(reverse('regex_optional', kwargs=match.kwargs), '/regex_optional/123/')
++        match2 = resolve('/regex_optional/123/456/')
++        self.assertEqual(reverse('regex_optional', kwargs=match2.kwargs), '/regex_optional/123/456/')
++
++    def test_path_converters_kwargs_and_args_empty(self):
++        # Resolve a path() route with converters and ensure types are converted and args are empty.
++        match = resolve('/conv/2021/my-slug/')
++        self.assertEqual(match.url_name, 'conv')
++        # Converters should have converted 'year' to int via to_python.
++        self.assertIsInstance(match.kwargs['year'], int)
++        self.assertEqual(match.kwargs['year'], 2021)
++        self.assertEqual(match.kwargs['slug'], 'my-slug')
++        # When kwargs are present for a path pattern, args should be empty.
++        self.assertEqual(match.args, ())
++@override_settings(
++    USE_I18N=True,
++    LANGUAGE_CODE='en',
++    LANGUAGES=[('en', 'English'), ('nl', 'Dutch')],
++    MIDDLEWARE=[
++        'django.middleware.locale.LocaleMiddleware',
++        'django.middleware.common.CommonMiddleware',
++    ],
++    ROOT_URLCONF='pr_optional.urls_i18n',
++)
++class TranslateURLQueryFragmentTests(Base):
++    def test_preserves_query_and_fragment_optional_absent(self):
++        with translation.override('en'):
++            self.assertEqual(
++                translate_url('/en/with-optional/foo/?page=2#frag', 'nl'),
++                '/nl/with-optional/foo/?page=2#frag',
++            )
++        with translation.override('nl'):
++            self.assertEqual(
++                translate_url('/nl/with-optional/foo/?page=2#frag', 'en'),
++                '/en/with-optional/foo/?page=2#frag',
++            )
++
++    def test_preserves_query_and_fragment_optional_present(self):
++        with translation.override('en'):
++            self.assertEqual(
++                translate_url('/en/with-optional/foo/bar.html?x=1&y=2#sec', 'nl'),
++                '/nl/with-optional/foo/bar.html?x=1&y=2#sec',
++            )
++        with translation.override('nl'):
++            self.assertEqual(
++                translate_url('/nl/with-optional/foo/bar.html?x=1&y=2#sec', 'en'),
++                '/en/with-optional/foo/bar.html?x=1&y=2#sec',
++            )
++
++    def test_preserves_query_and_fragment_absolute_url(self):
++        with translation.override('en'):
++            self.assertEqual(
++                translate_url('http://example.com/en/with-optional/foo/?a=1#b', 'nl'),
++                'http://example.com/nl/with-optional/foo/?a=1#b',
++            )
++
++@override_settings(ROOT_URLCONF='pr_optional.urls_plain')
++class EmptyCaptureTests(Base):
++    def test_resolve_named_group_empty_string_retained(self):
++        match = resolve('/empty/')
++        self.assertEqual(match.url_name, 'empty')
++        self.assertEqual(match.kwargs, {'opt': ''})
++        self.assertEqual(match.args, ())
++
++    def test_resolve_named_group_nonempty(self):
++        match = resolve('/empty/abc-123')
++        self.assertEqual(match.url_name, 'empty')
++        self.assertEqual(match.kwargs, {'opt': 'abc-123'})
++        self.assertEqual(match.args, ())
+diff --git a/tests/pr_optional/urls_i18n.py b/tests/pr_optional/urls_i18n.py
+new file mode 100644
+index 0000000000..6f6a9646f7
+--- /dev/null
++++ b/tests/pr_optional/urls_i18n.py
+@@ -0,0 +1,26 @@
++from django.http import HttpResponse
++from django.conf.urls.i18n import i18n_patterns
++from django.urls import re_path
++from django.utils.translation import gettext_lazy as _
++
++def view(request, *args, **kwargs):
++    return HttpResponse('ok')
++
++urlpatterns = []
++urlpatterns += i18n_patterns(
++    re_path(
++        _(r'^with-optional/(?P<argument>[\w-]+)/(?:(?P<optional>[\w-]+).html)?$'),
++        view,
++        name='with-optional',
++    ),
++    re_path(
++        _(r'^opt-terminated/(?P<id>\d+)(?:/(?P<slug>[\w-]+))?/$'),
++        view,
++        name='opt-terminated',
++    ),
++    re_path(
++        _(r'^multi/(?P<a>\d+)(?:/(?P<b>\d+))?(?:-(?P<c>\d+))?/$'),
++        view,
++        name='multi',
++    ),
++)
+diff --git a/tests/pr_optional/urls_plain.py b/tests/pr_optional/urls_plain.py
+new file mode 100644
+index 0000000000..6810f48fc0
+--- /dev/null
++++ b/tests/pr_optional/urls_plain.py
+@@ -0,0 +1,19 @@
++from django.http import HttpResponse
++from django.urls import path, re_path
++
++def view(request, *args, **kwargs):
++    return HttpResponse('ok')
++
++urlpatterns = [
++    # Path pattern with converters to exercise converter handling.
++    path('conv/<int:year>/<slug:slug>/', view, name='conv'),
++    # Optional trailing segment with a slash.
++    re_path(r'^regex_optional/(?P<arg1>\d+)/(?:(?P<arg2>\d+)/)?$', view, name='regex_optional'),
++    # Optional suffix with a dot extension.
++    re_path(r'^suffix/(?P<name>[\w-]+)(?:\.(?P<fmt>json|html))?$', view, name='suffix'),
++]
++
++# Named group that can capture an empty string.
++urlpatterns += [
++    re_path(r'^empty/(?P<opt>[\w-]*)$', view, name='empty'),
++]

@@ -1,0 +1,113 @@
+diff --git a/tests/utils_tests/test_http_rfc850_dynamic_year.py b/tests/utils_tests/test_http_rfc850_dynamic_year.py
+new file mode 100644
+index 0000000000..f29c203530
+--- /dev/null
++++ b/tests/utils_tests/test_http_rfc850_dynamic_year.py
+@@ -0,0 +1,107 @@
++import unittest
++from datetime import datetime
++from unittest import mock
++
++from django.test import SimpleTestCase
++from django.utils.http import parse_http_date
++
++
++class HttpDateRFC850DynamicYearTests(SimpleTestCase):
++    @mock.patch('django.utils.http.datetime.datetime')
++    def test_parsing_rfc850_original_cases(self, mocked_datetime):
++        # Preserve normal datetime constructor behavior while mocking utcnow()
++        mocked_datetime.side_effect = datetime
++        mocked_datetime.utcnow = mock.Mock()
++        utcnow_1 = datetime(2019, 11, 6, 8, 49, 37)
++        utcnow_2 = datetime(2020, 11, 6, 8, 49, 37)
++        utcnow_3 = datetime(2048, 11, 6, 8, 49, 37)
++        tests = (
++            # current year 2019 (yy=19)
++            (utcnow_1, 'Tuesday, 31-Dec-69 08:49:37 GMT', datetime(2069, 12, 31, 8, 49, 37)),
++            (utcnow_1, 'Tuesday, 10-Nov-70 08:49:37 GMT', datetime(1970, 11, 10, 8, 49, 37)),
++            (utcnow_1, 'Sunday, 06-Nov-94 08:49:37 GMT', datetime(1994, 11, 6, 8, 49, 37)),
++            # current year 2020 (yy=20)
++            (utcnow_2, 'Wednesday, 31-Dec-70 08:49:37 GMT', datetime(2070, 12, 31, 8, 49, 37)),
++            (utcnow_2, 'Friday, 31-Dec-71 08:49:37 GMT', datetime(1971, 12, 31, 8, 49, 37)),
++            # current year 2048 (yy=48)
++            (utcnow_3, 'Sunday, 31-Dec-00 08:49:37 GMT', datetime(2000, 12, 31, 8, 49, 37)),
++            (utcnow_3, 'Friday, 31-Dec-99 08:49:37 GMT', datetime(1999, 12, 31, 8, 49, 37)),
++        )
++        for utcnow, rfc850str, expected_date in tests:
++            with self.subTest(rfc850str=rfc850str, current=utcnow.year):
++                mocked_datetime.utcnow.return_value = utcnow
++                parsed = parse_http_date(rfc850str)
++                self.assertEqual(datetime.utcfromtimestamp(parsed), expected_date)
++
++    @mock.patch('django.utils.http.datetime.datetime')
++    def test_parsing_rfc850_boundary_exactly_50_years(self, mocked_datetime):
++        # Exactly 50 years difference should map to the current century (NOT the past).
++        mocked_datetime.side_effect = datetime
++        mocked_datetime.utcnow = mock.Mock()
++
++        # current year = 2000 (yy=00), Y=50 => 2050
++        mocked_datetime.utcnow.return_value = datetime(2000, 1, 1, 0, 0, 0)
++        parsed = parse_http_date('Sunday, 01-Jan-50 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(2050, 1, 1, 0, 0, 0))
++
++        # current year = 2019 (yy=19), Y=69 => 2069
++        mocked_datetime.utcnow.return_value = datetime(2019, 1, 1, 0, 0, 0)
++        parsed = parse_http_date('Sunday, 31-Dec-69 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(2069, 12, 31, 0, 0, 0))
++
++        # current year = 2020 (yy=20), Y=70 => 2070
++        mocked_datetime.utcnow.return_value = datetime(2020, 6, 15, 12, 0, 0)
++        parsed = parse_http_date('Sunday, 01-Jan-70 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(2070, 1, 1, 0, 0, 0))
++
++    @mock.patch('django.utils.http.datetime.datetime')
++    def test_parsing_rfc850_boundary_more_than_50_years(self, mocked_datetime):
++        # More than 50 years in the future should map to the most recent past century.
++        mocked_datetime.side_effect = datetime
++        mocked_datetime.utcnow = mock.Mock()
++
++        # current year = 2000 (yy=00), Y=51 => 1951
++        mocked_datetime.utcnow.return_value = datetime(2000, 1, 1, 0, 0, 0)
++        parsed = parse_http_date('Sunday, 01-Jan-51 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(1951, 1, 1, 0, 0, 0))
++
++        # current year = 2020 (yy=20), Y=71 => 1971
++        mocked_datetime.utcnow.return_value = datetime(2020, 1, 1, 0, 0, 0)
++        parsed = parse_http_date('Sunday, 01-Jan-71 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(1971, 1, 1, 0, 0, 0))
++
++        # current year = 2048 (yy=48), Y=99 => 1999
++        mocked_datetime.utcnow.return_value = datetime(2048, 1, 1, 0, 0, 0)
++        parsed = parse_http_date('Sunday, 31-Dec-99 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(1999, 12, 31, 0, 0, 0))
++
++    @mock.patch('django.utils.http.datetime.datetime')
++    def test_parsing_rfc850_century_wrap_cases(self, mocked_datetime):
++        # Validate behavior across century boundaries.
++        mocked_datetime.side_effect = datetime
++        mocked_datetime.utcnow = mock.Mock()
++
++        # current year = 2099 (yy=99)
++        mocked_datetime.utcnow.return_value = datetime(2099, 7, 1, 0, 0, 0)
++        # Y=00 => 2000 (past, since difference > 50)
++        parsed = parse_http_date('Sunday, 01-Jan-00 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(2000, 1, 1, 0, 0, 0))
++        # Y=49 => 2049 (still current century 2000s)
++        parsed = parse_http_date('Sunday, 31-Dec-49 23:59:59 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(2049, 12, 31, 23, 59, 59))
++        # Y=99 => 2099 (current year)
++        parsed = parse_http_date('Sunday, 31-Dec-99 23:59:59 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(2099, 12, 31, 23, 59, 59))
++
++        # current year = 2101 (yy=01)
++        mocked_datetime.utcnow.return_value = datetime(2101, 1, 1, 0, 0, 0)
++        # Y=52 => 2052 (more than 50 years in the future -> map to past century)
++        parsed = parse_http_date('Sunday, 01-Jan-52 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(2052, 1, 1, 0, 0, 0))
++        # Y=51 => 2151 (exactly 50 -> current century)
++        parsed = parse_http_date('Sunday, 01-Jan-51 00:00:00 GMT')
++        self.assertEqual(datetime.utcfromtimestamp(parsed), datetime(2151, 1, 1, 0, 0, 0))
++
++
++if __name__ == '__main__':
++    unittest.main()

@@ -1,0 +1,148 @@
+diff --git a/tests/migrations/test_nested_qualname.py b/tests/migrations/test_nested_qualname.py
+new file mode 100644
+index 0000000000..449c09d844
+--- /dev/null
++++ b/tests/migrations/test_nested_qualname.py
+@@ -0,0 +1,142 @@
++import enum
++
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.test import SimpleTestCase
++
++
++# Container with nested field subclass, enum, and TextChoices to test class serialization.
++class Container:
++    class InnerField(models.CharField):
++        pass
++
++    class NestedEnum(enum.IntEnum):
++        A = 1
++        B = 2
++
++    class NestedChoices(models.TextChoices):
++        X = 'X', 'X value'
++        Y = 'Y', 'Y value'
++
++
++# Multi-level nesting to ensure deep qualname is handled.
++class OuterLevel:
++    class MiddleLevel:
++        class DeepEnum(enum.Enum):
++            ONE = 'one'
++            TWO = 'two'
++
++
++# A model with a nested enum/textchoices to mimic real-world usage where inner classes
++# live inside a model definition.
++class ModelWithNested(models.Model):
++    class Status(models.TextChoices):
++        DRAFT = 'D', 'Draft'
++        PUBLISHED = 'P', 'Published'
++
++    class Kind(enum.IntEnum):
++        TYPE1 = 1
++        TYPE2 = 2
++
++    # Not used as actual model fields (no migrations run in this test), but exists to ensure
++    # nested classes inside models are importable for serialization tests.
++    dummy = models.IntegerField(null=True)
++
++    class Meta:
++        app_label = 'migrations'  # ensure model is loadable without full app config
++
++
++# Top-level class with a classmethod to exercise FunctionTypeSerializer's __self__ branch.
++class WithClassMethod:
++    @classmethod
++    def cm(cls):
++        return 42
++
++
++class NestedClassSerializationTests(SimpleTestCase):
++    module = 'migrations.test_nested_qualname'
++
++    def test_serialize_nested_field_class(self):
++        # Direct class serialization should use module + qualname (Container.InnerField).
++        expected = (f"{self.module}.Container.InnerField", {f"import {self.module}"})
++        self.assertEqual(MigrationWriter.serialize(Container.InnerField), expected)
++
++    def test_serialize_nested_enum_and_textchoices_classes(self):
++        for cls in (Container.NestedEnum, Container.NestedChoices):
++            with self.subTest(cls=cls.__name__):
++                expected = (f"{self.module}.Container.{cls.__name__}", {f"import {self.module}"})
++                self.assertEqual(MigrationWriter.serialize(cls), expected)
++
++    def test_serialize_multi_level_nested_enum_class(self):
++        expected = (f"{self.module}.OuterLevel.MiddleLevel.DeepEnum", {f"import {self.module}"})
++        self.assertEqual(MigrationWriter.serialize(OuterLevel.MiddleLevel.DeepEnum), expected)
++
++    def test_serialize_nested_classes_inside_model(self):
++        # Ensure nested classes defined inside a model use the full qualname.
++        for cls in (ModelWithNested.Status, ModelWithNested.Kind):
++            with self.subTest(cls=cls.__name__):
++                expected = (f"{self.module}.ModelWithNested.{cls.__name__}", {f"import {self.module}"})
++                self.assertEqual(MigrationWriter.serialize(cls), expected)
++
++    def test_serialize_field_instance_of_nested_field_subclass(self):
++        # Serializing an instance of a nested Field subclass should reference the nested class path.
++        field = Container.InnerField(max_length=12, null=True, unique=True)
++        string, imports = MigrationWriter.serialize(field)
++        self.assertIn(f"{self.module}.Container.InnerField(", string)
++        self.assertIn("max_length=12", string)
++        self.assertIn("null=True", string)
++        self.assertIn("unique=True", string)
++        # Accept either importing the module or the module with the outer class path.
++        self.assertTrue(
++            f"import {self.module}" in imports or f"import {self.module}.Container" in imports,
++            msg=f"Unexpected imports: {imports}",
++        )
++
++    def test_serialize_field_with_default_as_nested_class(self):
++        # Using a nested class as a default should serialize to the nested class path.
++        f1 = models.CharField(default=Container.NestedEnum, max_length=5)
++        s1, i1 = MigrationWriter.serialize(f1)
++        self.assertIn(f"default={self.module}.Container.NestedEnum", s1)
++        # The writer includes models import; module import may or may not be present.
++        self.assertIn('from django.db import models', i1)
++
++        f2 = models.CharField(default=Container.NestedChoices, max_length=5)
++        s2, i2 = MigrationWriter.serialize(f2)
++        self.assertIn(f"default={self.module}.Container.NestedChoices", s2)
++        self.assertIn('from django.db import models', i2)
++
++    def test_serialize_usage_of_nested_classes_in_field_arguments(self):
++        # Passing a nested class directly should serialize to the nested qualname.
++        f = models.CharField(default=ModelWithNested.Status, max_length=7)
++        s, i = MigrationWriter.serialize(f)
++        self.assertIn(f"default={self.module}.ModelWithNested.Status", s)
++        # Expect models import; module import may not be required due to fully qualified reference.
++        self.assertIn('from django.db import models', i)
++
++    def test_serialize_enum_value_nested_class(self):
++        # Serialize an enum value to exercise EnumSerializer (enum_class/module extraction).
++        string, imports = MigrationWriter.serialize(Container.NestedEnum.A)
++        self.assertEqual(string, f"{self.module}.Container.NestedEnum['A']")
++        self.assertEqual(imports, {f"import {self.module}"})
++
++    def test_serialize_enum_value_inside_model(self):
++        # Serialize IntEnum value defined inside a model.
++        s1, i1 = MigrationWriter.serialize(ModelWithNested.Kind.TYPE1)
++        self.assertEqual(s1, f"{self.module}.ModelWithNested.Kind['TYPE1']")
++        self.assertEqual(i1, {f"import {self.module}"})
++        # Serialize TextChoices value defined inside a model; should reduce to the underlying value.
++        s2, i2 = MigrationWriter.serialize(ModelWithNested.Status.DRAFT)
++        self.assertEqual(s2, repr(ModelWithNested.Status.DRAFT.value))  # "'D'"
++        self.assertEqual(i2, set())
++
++    def test_serialize_classmethod_top_level_class(self):
++        # Exercise FunctionTypeSerializer branch where __self__ is a type (classmethod).
++        string, imports = MigrationWriter.serialize(WithClassMethod.cm)
++        self.assertEqual(imports, {f"import {self.module}"})
++        self.assertEqual(string, f"{self.module}.WithClassMethod.cm")
++
++
++if __name__ == "__main__":
++    # Simple sanity to avoid running through Django's test runner accidentally.
++    import sys
++    sys.exit(0)

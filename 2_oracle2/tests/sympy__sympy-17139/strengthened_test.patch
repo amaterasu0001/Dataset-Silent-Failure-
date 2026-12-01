@@ -1,0 +1,130 @@
+diff --git a/sympy/simplify/tests/test_issue_17137_complex_pows.py b/sympy/simplify/tests/test_issue_17137_complex_pows.py
+new file mode 100644
+index 000000000..ee1ae0660
+--- /dev/null
++++ b/sympy/simplify/tests/test_issue_17137_complex_pows.py
+@@ -0,0 +1,124 @@
++from sympy import (
++    Symbol, symbols, sin, cos, I, simplify, S
++)
++from sympy.simplify.fu import _TR56 as T, TR6
++
++
++x = Symbol('x')
++
++
++def _h(u):
++    return 1 - u
++
++
++def test_original_issue_examples():
++    # direct regression for the reported failure in simplify
++    assert simplify(cos(x)**I) == cos(x)**I
++    assert simplify(cos(x)**(2 + 3*I)) == cos(x)**(2 + 3*I)
++
++    # corresponding behaviour in _TR56 driving TR6, using sin analogue
++    assert T(sin(x)**I, sin, cos, _h, 4, True) == sin(x)**I
++    assert T(sin(x)**(2*I + 1), sin, cos, _h, 4, True) == sin(x)**(2*I + 1)
++
++
++def test_pure_imaginary_and_general_nonreal_exponents():
++    a, b = symbols('a b', real=True)
++    # purely imaginary multiples
++    for k in (I, 2*I, -I, -3*I):
++        assert simplify(cos(x)**k) == cos(x)**k
++        assert T(sin(x)**k, sin, cos, _h, 6, True) == sin(x)**k
++
++    # general non-real: a + b*I with b != 0
++    expr = cos(x)**(a + b*I)
++    simp = simplify(expr)
++    # ensure no error and structural invariants we can reasonably expect:
++    # exponent still non-real and base unmodified
++    assert simp.base == cos(x)
++    assert simp.exp == a + b*I
++
++    texpr = T(sin(x)**(a + b*I), sin, cos, _h, 6, True)
++    assert texpr.base == sin(x)
++    assert texpr.exp == a + b*I
++
++
++def test_symbolic_exponent_assumptions():
++    r = Symbol('r', real=True)
++    nr = Symbol('nr')  # no reality assumption; .is_real is None
++    cplx = Symbol('cplx', complex=True)  # any complex number
++
++    # For real exponent, TR6/_TR56 may legitimately change the expression
++    # when exponent is a positive even integer, so we only check that the
++    # result is mathematically equivalent, not the exact form.
++    expr_real = cos(x)**2
++    tr_real = TR6(expr_real)
++    assert tr_real == -sin(x)**2 + 1
++
++    # For a general real symbol, no power reduction should be forced
++    expr_r = cos(x)**r
++    tr_r = TR6(expr_r)
++    # should not blow up and should keep the same base
++    assert tr_r.base == cos(x)
++    assert tr_r.exp == r
++
++    # For exponent with unknown reality, TR6 should not attempt a
++    # comparison with 0 or 1 and should leave it alone
++    expr_nr = cos(x)**nr
++    tr_nr = TR6(expr_nr)
++    assert tr_nr.base == cos(x)
++    assert tr_nr.exp == nr
++
++    # For a generic complex symbol, is_real is None or False; in any case,
++    # TR6/_TR56 should not try to compare it with 0 and must not change it.
++    expr_c = cos(x)**cplx
++    tr_c = TR6(expr_c)
++    assert tr_c.base == cos(x)
++    assert tr_c.exp == cplx
++
++    # simplify should also be a no-op structurally for these forms
++    for e in (r, nr, cplx):
++        s = simplify(cos(x)**e)
++        assert s.base == cos(x)
++        assert s.exp == e
++
++
++def test_mixed_real_and_imaginary_exponents():
++    p, q = symbols('p q', real=True)
++    exponents = [
++        p + I,
++        p - I,
++        2 + p*I,
++        -3 + 4*I,
++        S.Half + I,
++    ]
++
++    for e in exponents:
++        sc = simplify(cos(x)**e)
++        assert sc.base == cos(x)
++        assert sc.exp == e
++
++        ss = T(sin(x)**e, sin, cos, _h, 8, True)
++        assert ss.base == sin(x)
++        assert ss.exp == e
++
++
++def test_negative_and_fractional_real_exponents_still_behave():
++    # These cases are handled by the old logic (real exponents),
++    # but we include them to make sure the guard we added does not
++    # interfere with legitimate simplifications.
++    for e in (2, 4, -1, S.Half, -S.Half):
++        expr = cos(x)**e
++        res = TR6(expr)
++        # All of these should be valid expressions and must not raise.
++        assert res.is_Pow or res.is_Add or res == expr
++
++def test_fractional_real_exponent_with_pow_true_raises():
++    # When pow=True, _TR56 attempts perfect_power on the exponent which expects an integer.
++    # For a real non-integer exponent like 1/2, the gold behavior raises ValueError.
++    # The mutated version wrongly returns early (due to is_integer guard) and would not raise.
++    e = S.Half
++    raised = False
++    try:
++        T(sin(x)**e, sin, cos, _h, 8, True)
++    except ValueError:
++        raised = True
++    assert raised

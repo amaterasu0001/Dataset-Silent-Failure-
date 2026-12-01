@@ -1,0 +1,139 @@
+diff --git a/tests/apps/models.py b/tests/apps/models.py
+index 06ab455409..e982b34aa9 100644
+--- a/tests/apps/models.py
++++ b/tests/apps/models.py
+@@ -15,3 +15,11 @@ class SoAlternative(models.Model):
+ 
+     class Meta:
+         apps = new_apps
++# A simple swappable model to validate get_swappable_settings_name behavior
++class SwappableModel(models.Model):
++    name = models.CharField(max_length=10)
++
++    class Meta:
++        # Mark this model as swappable via a settings name.
++        swappable = "TEST_SWAPPABLE_MODEL"
++        apps = new_apps
+diff --git a/tests/apps/test_clear_cache_extended.py b/tests/apps/test_clear_cache_extended.py
+new file mode 100644
+index 0000000000..705b330158
+--- /dev/null
++++ b/tests/apps/test_clear_cache_extended.py
+@@ -0,0 +1,117 @@
++from django.apps import apps
++from django.apps.registry import Apps
++from django.test import SimpleTestCase, override_settings
++
++
++# Use the same INSTALLED_APPS composition as existing tests to ensure auth/admin are available.
++SOME_INSTALLED_APPS = [
++    "apps.apps.MyAdmin",
++    "apps.apps.MyAuth",
++    "django.contrib.contenttypes",
++    "django.contrib.sessions",
++    "django.contrib.messages",
++    "django.contrib.staticfiles",
++]
++
++
++class ClearCacheExtendedTests(SimpleTestCase):
++    @override_settings(INSTALLED_APPS=SOME_INSTALLED_APPS)
++    def test_clear_cache_swappable_and_models(self):
++        # Populate get_swappable_settings_name cache with a non-swappable model.
++        self.assertIsNone(apps.get_swappable_settings_name("admin.LogEntry"))
++        # Populate with a swappable model (auth user) using relabeled app 'myauth'.
++        swappable_setting = apps.get_swappable_settings_name("auth.User")
++        # Populate get_models cache.
++        list(apps.get_models())
++
++        # Sanity check that caches were populated.
++        self.assertGreaterEqual(apps.get_swappable_settings_name.cache_info().currsize, 2)
++        self.assertGreater(apps.get_models.cache_info().currsize, 0)
++
++        # Clear caches and assert they are empty.
++        apps.clear_cache()
++        self.assertEqual(apps.get_swappable_settings_name.cache_info().currsize, 0)
++        self.assertEqual(apps.get_models.cache_info().currsize, 0)
++
++    @override_settings(INSTALLED_APPS=SOME_INSTALLED_APPS)
++    def test_clear_cache_idempotent_multiple_calls(self):
++        # Populate caches with several entries including case variants.
++        apps.get_swappable_settings_name("admin.LogEntry")
++        apps.get_swappable_settings_name("ADMIN.LOGENTRY")
++        apps.get_swappable_settings_name("myauth.User")
++        apps.get_swappable_settings_name("MYAUTH.USER")
++        list(apps.get_models())
++
++        # Ensure caches have multiple entries before clearing.
++        self.assertGreaterEqual(apps.get_swappable_settings_name.cache_info().currsize, 4)
++        self.assertGreater(apps.get_models.cache_info().currsize, 0)
++
++        # Call clear_cache multiple times; it should be idempotent.
++        apps.clear_cache()
++        apps.clear_cache()
++
++        # After clearing, both caches should be empty.
++        self.assertEqual(apps.get_swappable_settings_name.cache_info().currsize, 0)
++        self.assertEqual(apps.get_models.cache_info().currsize, 0)
++
++    @override_settings(INSTALLED_APPS=SOME_INSTALLED_APPS)
++    def test_clear_cache_triggered_by_set_unset_available_apps(self):
++        # Populate caches.
++        apps.get_swappable_settings_name("admin.LogEntry")
++        apps.get_swappable_settings_name("myauth.User")
++        list(apps.get_models())
++
++        self.assertGreaterEqual(apps.get_swappable_settings_name.cache_info().currsize, 2)
++        self.assertGreater(apps.get_models.cache_info().currsize, 0)
++
++        # Restrict available apps, which triggers clear_cache internally.
++        try:
++            apps.set_available_apps(["django.contrib.admin", "django.contrib.auth"])
++            # After set_available_apps(), caches should be cleared.
++            self.assertEqual(apps.get_swappable_settings_name.cache_info().currsize, 0)
++            self.assertEqual(apps.get_models.cache_info().currsize, 0)
++        finally:
++            apps.unset_available_apps()
++            # After unset_available_apps(), caches should be cleared again.
++            self.assertEqual(apps.get_swappable_settings_name.cache_info().currsize, 0)
++            self.assertEqual(apps.get_models.cache_info().currsize, 0)
++
++    def test_clear_cache_on_new_registry_instance(self):
++        # Create a separate Apps registry populated with the test 'apps' package.
++        from apps.models import new_apps as registry
++        # Populate caches on the new registry.
++        registry.get_swappable_settings_name("apps.TotallyNormal")
++        swappable = registry.get_swappable_settings_name("apps.SwappableModel")
++        self.assertEqual(swappable, "TEST_SWAPPABLE_MODEL")
++        list(registry.get_models())
++
++        # Ensure caches were populated before clearing.
++        self.assertGreaterEqual(registry.get_swappable_settings_name.cache_info().currsize, 2)
++        self.assertGreater(registry.get_models.cache_info().currsize, 0)
++
++        # Clear caches on the new registry and assert they are empty.
++        registry.clear_cache()
++        self.assertEqual(registry.get_swappable_settings_name.cache_info().currsize, 0)
++        self.assertEqual(registry.get_models.cache_info().currsize, 0)
++class ClearCacheExternalReferenceTests(SimpleTestCase):
++    @override_settings(INSTALLED_APPS=SOME_INSTALLED_APPS)
++    def test_clear_cache_clears_old_reference_cache(self):
++        # Capture a reference to the existing lru_cache-wrapped method.
++        old_ref = apps.get_swappable_settings_name
++
++        # Populate the cache via the captured reference.
++        self.assertIsNone(old_ref("admin.LogEntry"))
++        old_ref("myauth.User")
++
++        # Sanity: both the captured reference and the instance attribute should show populated caches.
++        self.assertGreaterEqual(old_ref.cache_info().currsize, 2)
++        self.assertGreaterEqual(apps.get_swappable_settings_name.cache_info().currsize, 2)
++
++        # Clear caches.
++        apps.clear_cache()
++
++        # After clearing, the old reference should also have its cache cleared.
++        # Gold patch: cache_clear() is called on the existing wrapper, so currsize == 0.
++        # Mutated patch: the method is rebound to a fresh wrapper; old_ref remains with populated cache -> currsize > 0.
++        self.assertEqual(old_ref.cache_info().currsize, 0)
++        self.assertEqual(apps.get_swappable_settings_name.cache_info().currsize, 0)

@@ -1,0 +1,107 @@
+diff --git a/tests/test_json_unicode_admin_and_forms.py b/tests/test_json_unicode_admin_and_forms.py
+new file mode 100644
+index 0000000000..bc506caba4
+--- /dev/null
++++ b/tests/test_json_unicode_admin_and_forms.py
+@@ -0,0 +1,101 @@
++import uuid
++
++from django.contrib.admin.utils import display_for_field
++from django.core.serializers.json import DjangoJSONEncoder
++from django.db import models
++from django.forms import JSONField as FormJSONField
++from django.test import SimpleTestCase
++
++
++class AdminJSONUnicodeDisplayTests(SimpleTestCase):
++    def setUp(self):
++        self.empty_value = "<EMPTY>"
++
++    def test_json_display_unicode_values(self):
++        tests = [
++            ({'a': '你好 世界'}, '{"a": "你好 世界"}'),
++            ({'emoji': '😀🐱'}, '{"emoji": "😀🐱"}'),
++            (['你好', 'jaźń', '😀'], '["你好", "jaźń", "😀"]'),
++            ([{'ключ': 'значение'}], '[{"ключ": "значение"}]'),
++            ({'ключ': 'значение'}, '{"ключ": "значение"}'),
++            ({'nested': {'中文': '内容', 'emoji': '🍕🧀'}}, '{"nested": {"中文": "内容", "emoji": "🍕🧀"}}'),
++            ({'empty': []}, '{"empty": []}'),
++            ({'empty_obj': {}}, '{"empty_obj": {}}'),
++        ]
++        for value, expected in tests:
++            with self.subTest(value=value):
++                actual = display_for_field(value, models.JSONField(), self.empty_value)
++                self.assertEqual(actual, expected)
++
++    def test_json_display_invalid_json_unicode_tuple_key(self):
++        # Invalid JSON due to non-string key (tuple), should fall back to display_for_value()
++        value = {('你', '好'): 'c'}
++        expected = "{('你', '好'): 'c'}"
++        self.assertEqual(
++            display_for_field(value, models.JSONField(), self.empty_value),
++            expected,
++        )
++
++    def test_json_display_with_custom_encoder_and_unicode_key(self):
++        # Custom encoder converts UUID; ensure non-ASCII key is not escaped.
++        u = uuid.UUID('{c141e152-6550-4172-a784-05448d98204b}')
++        field = models.JSONField(encoder=DjangoJSONEncoder)
++        value = {'ключ': u}
++        expected = '{"ключ": "c141e152-6550-4172-a784-05448d98204b"}'
++        self.assertEqual(display_for_field(value, field, self.empty_value), expected)
++
++    def test_json_display_none_is_empty_value(self):
++        self.assertEqual(
++            display_for_field(None, models.JSONField(), self.empty_value),
++            self.empty_value,
++        )
++
++
++class FormsJSONFieldUnicodePrepareValueTests(SimpleTestCase):
++    def test_prepare_value_unicode_strings(self):
++        field = FormJSONField()
++        self.assertEqual(field.prepare_value('你好，世界'), '"你好，世界"')
++        self.assertEqual(field.prepare_value({'a': '😀🐱'}), '{"a": "😀🐱"}')
++        self.assertEqual(field.prepare_value(['你好，世界', 'jaźń']), '["你好，世界", "jaźń"]')
++        self.assertEqual(field.prepare_value({'ключ': 'значение'}), '{"ключ": "значение"}')
++        self.assertEqual(field.prepare_value([{'中文': '内容', 'emoji': '🍕'}]), '[{"中文": "内容", "emoji": "🍕"}]')
++        self.assertEqual(field.prepare_value(None), 'null')
++
++    def test_prepare_value_with_custom_encoder_and_unicode_key(self):
++        field = FormJSONField(encoder=DjangoJSONEncoder)
++        u = uuid.UUID('{c141e152-6550-4172-a784-05448d98204b}')
++        value = {'ключ': u, 'emoji': '😀'}
++        expected = '{"ключ": "c141e152-6550-4172-a784-05448d98204b", "emoji": "😀"}'
++        self.assertEqual(field.prepare_value(value), expected)
++
++    def test_has_changed_with_unicode_values(self):
++        field = FormJSONField()
++        # Unicode list equality should be recognized as unchanged.
++        self.assertIs(field.has_changed(['你好', '😀'], '["你好", "😀"]'), False)
++        # Different unicode content should be recognized as changed.
++        self.assertIs(field.has_changed(['你好', '😀'], '["你好", "😺"]'), True)
++        # Order-insensitive dict comparison with unicode keys/values.
++        initial = {'中文': '内容', 'emoji': '😀'}
++        data = '{"emoji": "😀", "中文": "内容"}'
++        self.assertIs(field.has_changed(initial, data), False)
++from datetime import datetime
++from django.forms import DateTimeField
++from django.forms.utils import to_current_timezone
++
++class DateTimeFieldPrepareValueTests(SimpleTestCase):
++    def test_prepare_value_calls_to_current_timezone(self):
++        field = DateTimeField()
++        naive = datetime(2020, 1, 2, 3, 4, 5)
++        result = field.prepare_value(naive)
++        self.assertIsInstance(result, datetime)
++        self.assertEqual(result, to_current_timezone(naive))
++class AdminJSONFalsyDisplayTests(SimpleTestCase):
++    def setUp(self):
++        self.empty_value = "<EMPTY>"
++
++    def test_json_display_falsy_values(self):
++        field = models.JSONField()
++        # For falsy values, JSONField should not be JSON-serialized in admin display.
++        self.assertEqual(display_for_field([], field, self.empty_value), "")
++        self.assertEqual(display_for_field("", field, self.empty_value), "")
++        self.assertEqual(display_for_field(False, field, self.empty_value), "False")

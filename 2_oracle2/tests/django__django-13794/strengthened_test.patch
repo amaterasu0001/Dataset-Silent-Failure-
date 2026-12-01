@@ -1,0 +1,105 @@
+diff --git a/tests/template_tests/filter_tests/test_add.py b/tests/template_tests/filter_tests/test_add.py
+index 0fcc661f4a..741585e93e 100644
+--- a/tests/template_tests/filter_tests/test_add.py
++++ b/tests/template_tests/filter_tests/test_add.py
+@@ -2,13 +2,14 @@ from datetime import date, timedelta
+ 
+ from django.template.defaultfilters import add
+ from django.test import SimpleTestCase
++from django.utils.translation import gettext_lazy
+ 
+ from ..utils import setup
+ 
+ 
+ class AddTests(SimpleTestCase):
+     """
+-    Tests for #11687 and #16676
++    Tests for #11687 and #16676 and lazy operand handling.
+     """
+ 
+     @setup({'add01': '{{ i|add:"5" }}'})
+@@ -46,6 +47,84 @@ class AddTests(SimpleTestCase):
+         output = self.engine.render_to_string('add07', {'d': date(2000, 1, 1), 't': timedelta(10)})
+         self.assertEqual(output, 'Jan. 11, 2000')
+ 
++    # Lazy string arguments / operands.
++
++    @setup({'add08': '{{ s1|add:lazy_s2 }}'})
++    def test_add08_lazy_argument(self):
++        """
++        Non-lazy string on the left, lazy string on the right.
++        """
++        output = self.engine.render_to_string(
++            'add08',
++            {'s1': 'string', 'lazy_s2': gettext_lazy('lazy')},
++        )
++        self.assertEqual(output, 'stringlazy')
++
++    @setup({'add09': '{{ lazy_s1|add:lazy_s2 }}'})
++    def test_add09_both_lazy(self):
++        """
++        Lazy string on both sides.
++        """
++        output = self.engine.render_to_string(
++            'add09',
++            {'lazy_s1': gettext_lazy('string'), 'lazy_s2': gettext_lazy('lazy')},
++        )
++        self.assertEqual(output, 'stringlazy')
++
++    @setup({'add10': '{{ lazy_s1|add:s2 }}'})
++    def test_add10_lazy_left_concrete_right(self):
++        """
++        Lazy string on the left, concrete string on the right.
++        """
++        output = self.engine.render_to_string(
++            'add10',
++            {'lazy_s1': gettext_lazy('string'), 's2': 'lazy'},
++        )
++        self.assertEqual(output, 'stringlazy')
++
++    @setup({'add11': '{{ lazy_s1|add:lazy_empty }}'})
++    def test_add11_lazy_empty_string(self):
++        """
++        Concatenation with a lazy empty string should behave like normal empty string.
++        """
++        output = self.engine.render_to_string(
++            'add11',
++            {'lazy_s1': gettext_lazy('string'), 'lazy_empty': gettext_lazy('')},
++        )
++        self.assertEqual(output, 'string')
++
++    @setup({'add12': '{{ s1|add:lazy_non_str }}'})
++    def test_add12_lazy_non_string_argument(self):
++        """
++        If the right-hand side is a non-string object, add filter should still
++        fail gracefully to an empty string, even if it implements __str__.
++        """
++        class Dummy:
++            def __str__(self):
++                return 'dummy'
++
++        context = {
++            's1': 'string',
++            'lazy_non_str': Dummy(),
++        }
++        output = self.engine.render_to_string('add12', context)
++        self.assertEqual(output, '')
++
++
++
++    @setup({'add13': '{{ lazy_s1|add:num }}'})
++    def test_add13_lazy_left_non_string_number(self):
++        """
++        A lazy string on the left and a non-string (e.g., int) on the right
++        should not be coerced to string concatenation. The add filter should
++        fail gracefully and return an empty string.
++        This ensures lazy __add__ doesn't coerce mixed types to strings.
++        """
++        output = self.engine.render_to_string(
++            'add13',
++            {'lazy_s1': gettext_lazy('string'), 'num': 5},
++        )
++        self.assertEqual(output, '')
+ 
+ class FunctionTests(SimpleTestCase):
+ 

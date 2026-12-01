@@ -1,0 +1,139 @@
+diff --git a/tests/model_fields/test_field_hash_immutability.py b/tests/model_fields/test_field_hash_immutability.py
+new file mode 100644
+index 0000000000..dc0d912167
+--- /dev/null
++++ b/tests/model_fields/test_field_hash_immutability.py
+@@ -0,0 +1,133 @@
++from django.db import models
++from django.test import SimpleTestCase
++import copy
++import pickle
++
++
++class FieldHashImmutabilityTests(SimpleTestCase):
++    def test_hash_immutability_on_assignment_and_dict_membership(self):
++        f = models.CharField(max_length=200)
++        pre_hash = hash(f)
++        d = {f: 1}
++
++        class Book(models.Model):
++            title = f
++
++            class Meta:
++                app_label = 'model_fields'
++
++        self.assertEqual(pre_hash, hash(f))
++        self.assertIn(f, d)
++        self.assertEqual(d[f], 1)
++
++    def test_set_membership_stable_on_assignment(self):
++        f = models.IntegerField()
++        pre_hash = hash(f)
++        s = {f}
++
++        class MyModel(models.Model):
++            rank = f
++
++            class Meta:
++                app_label = 'model_fields'
++
++        self.assertEqual(pre_hash, hash(f))
++        self.assertIn(f, s)
++        self.assertEqual(len(s), 1)
++
++    def test_deepcopy_preserves_equality_and_hash_unattached(self):
++        f = models.IntegerField()
++        f_copy = copy.deepcopy(f)
++        self.assertEqual(hash(f), hash(f_copy))
++        self.assertEqual(f, f_copy)
++        d = {f: 42}
++        # Equal objects with equal hash should be retrievable via dict.
++        self.assertEqual(d[f_copy], 42)
++
++    def test_pickle_roundtrip_preserves_equality_and_hash_unattached(self):
++        f = models.IntegerField()
++        f2 = pickle.loads(pickle.dumps(f))
++        self.assertEqual(hash(f), hash(f2))
++        self.assertEqual(f, f2)
++        d = {f: 99}
++        self.assertEqual(d[f2], 99)
++
++    def test_pickle_roundtrip_attached_field_returns_canonical_instance(self):
++        f = models.CharField(max_length=10)
++
++        class HashFoo(models.Model):
++            name = f
++
++            class Meta:
++                app_label = 'model_fields'
++
++        canonical = HashFoo._meta.get_field('name')
++        # The field used to define the model should be the same canonical instance.
++        self.assertIs(canonical, f)
++        f2 = pickle.loads(pickle.dumps(f))
++        # Pickling attached fields should return the canonical field instance.
++        self.assertIs(f2, canonical)
++        self.assertEqual(hash(f), hash(f2))
++        s = {f}
++        self.assertIn(f2, s)
++        self.assertEqual(len(s), 1)
++
++    def test_distinct_fields_are_not_equal_and_can_coexist_in_sets(self):
++        f1 = models.IntegerField()
++        f2 = models.IntegerField()
++        # Distinct fields should not be equal, regardless of hash implementation.
++        self.assertNotEqual(f1, f2)
++        s = {f1, f2}
++        self.assertEqual(len(s), 2)
++
++        class HashBar(models.Model):
++            a = f1
++            b = f2
++
++            class Meta:
++                app_label = 'model_fields'
++
++        # After assignment, they remain distinct.
++        self.assertNotEqual(f1, f2)
++        s2 = {f1, f2}
++        self.assertEqual(len(s2), 2)
++
++    def test_hash_immutability_when_name_is_set_by_assignment(self):
++        f = models.IntegerField()
++        pre_hash = hash(f)
++
++        class Baz(models.Model):
++            rank = f
++
++            class Meta:
++                app_label = 'model_fields'
++
++        # Name is set during assignment, ensure hash remains unchanged.
++        self.assertEqual(f.name, 'rank')
++        self.assertEqual(pre_hash, hash(f))
++
++class FieldHashDiversityTests(SimpleTestCase):
++    def test_distinct_unattached_fields_have_distinct_hashes(self):
++        f1 = models.IntegerField()
++        f2 = models.CharField(max_length=10)
++        # Distinct fields should generally have distinct hashes.
++        self.assertNotEqual(hash(f1), hash(f2))
++
++    def test_distinct_attached_fields_preserve_distinct_hashes(self):
++        f1 = models.IntegerField()
++        f2 = models.IntegerField()
++        h1 = hash(f1)
++        h2 = hash(f2)
++        self.assertNotEqual(h1, h2)
++
++        class HashQux(models.Model):
++            a = f1
++            b = f2
++
++            class Meta:
++                app_label = 'model_fields'
++
++        # After assignment, hash values should remain unchanged and distinct.
++        self.assertEqual(hash(f1), h1)
++        self.assertEqual(hash(f2), h2)
++        self.assertNotEqual(hash(f1), hash(f2))

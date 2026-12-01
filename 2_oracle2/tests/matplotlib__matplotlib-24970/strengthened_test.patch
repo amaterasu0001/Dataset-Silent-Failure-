@@ -1,0 +1,182 @@
+diff --git a/lib/matplotlib/tests/test_colors_numpy124_warnings.py b/lib/matplotlib/tests/test_colors_numpy124_warnings.py
+new file mode 100644
+index 0000000000..18ca2cb96e
+--- /dev/null
++++ b/lib/matplotlib/tests/test_colors_numpy124_warnings.py
+@@ -0,0 +1,176 @@
++import warnings
++from contextlib import contextmanager
++
++import numpy as np
++import matplotlib as mpl
++import pytest
++from numpy.testing import assert_array_equal
++
++
++@contextmanager
++def no_deprecation_warnings():
++    # Treat DeprecationWarnings as errors to catch the NumPy 1.24 warning.
++    with warnings.catch_warnings():
++        warnings.simplefilter("error", category=DeprecationWarning)
++        yield
++
++
++def test_empty_unsigned_arrays_no_deprecation():
++    cm = mpl.colormaps["viridis"]
++    for dtype in (np.uint8, np.uint16, np.uint32, np.uint64):
++        arr = np.empty((0,), dtype=dtype)
++        with no_deprecation_warnings():
++            out = cm(arr)
++        assert out.shape == (0, 4)
++        with no_deprecation_warnings():
++            out_b = cm(arr, bytes=True)
++        assert out_b.shape == (0, 4)
++
++
++@pytest.mark.parametrize("vals", [
++    np.array([0, 1, 100, 255], dtype=np.uint8),
++    np.array([0], dtype=np.uint8),
++])
++def test_uint8_matches_int_and_no_deprecation(vals):
++    cm = mpl.colormaps["viridis"]
++    with no_deprecation_warnings():
++        out_u8 = cm(vals)
++    with no_deprecation_warnings():
++        out_int = cm(vals.astype(int))
++    assert_array_equal(out_u8, out_int)
++
++    with no_deprecation_warnings():
++        out_u8_b = cm(vals, bytes=True)
++    with no_deprecation_warnings():
++        out_int_b = cm(vals.astype(int), bytes=True)
++    assert_array_equal(out_u8_b, out_int_b)
++
++
++def test_over_under_bad_indices_no_deprecation_and_consistency():
++    cm = mpl.colormaps["viridis"]
++    N = cm.N
++
++    # Over-range: value equal to N should map to over index consistently.
++    arr_over_u16 = np.array([N], dtype=np.uint16)
++    arr_over_int = np.array([N], dtype=int)
++    with no_deprecation_warnings():
++        over_u16 = cm(arr_over_u16)
++    with no_deprecation_warnings():
++        over_int = cm(arr_over_int)
++    assert_array_equal(over_u16, over_int)
++
++    # Under-range: negative values for signed types should be consistent.
++    arr_under_i16 = np.array([-1], dtype=np.int16)
++    arr_under_int = np.array([-1], dtype=int)
++    with no_deprecation_warnings():
++        under_i16 = cm(arr_under_i16)
++    with no_deprecation_warnings():
++        under_int = cm(arr_under_int)
++    assert_array_equal(under_i16, under_int)
++
++    # Bad (masked) values should be handled consistently across dtypes.
++    arr_bad_u8 = np.ma.array(np.array([0], dtype=np.uint8), mask=[True])
++    arr_bad_int = np.ma.array(np.array([0], dtype=int), mask=[True])
++    with no_deprecation_warnings():
++        bad_u8 = cm(arr_bad_u8)
++    with no_deprecation_warnings():
++        bad_int = cm(arr_bad_int)
++    assert_array_equal(bad_u8, bad_int)
++
++
++def test_scalar_uint8_no_deprecation_and_equal():
++    cm = mpl.colormaps["viridis"]
++    with no_deprecation_warnings():
++        a = cm(np.uint8(0))
++    with no_deprecation_warnings():
++        b = cm(0)
++    # Scalars return tuples; compare via array conversion for convenience.
++    assert_array_equal(np.array(a), np.array(b))
++import matplotlib.colors as mcolors
++
++
++def test_non_native_endian_float_processing():
++    cm = mpl.colormaps["viridis"]
++    vals = np.array([-0.1, 0.0, 0.5, 1.0, 1.1], dtype=np.float32)
++    # Create a non-native-endian dtype to exercise byteswap and float handling.
++    nn_dt = vals.dtype.newbyteorder('>' if np.little_endian else '<')
++    non_native = vals.astype(nn_dt, copy=False)
++    assert not non_native.dtype.isnative
++    with no_deprecation_warnings():
++        rgba_non_native = cm(non_native)
++    with no_deprecation_warnings():
++        rgba_native = cm(vals)
++    assert_array_equal(rgba_non_native, rgba_native)
++    # Also test bytes=True variant
++    with no_deprecation_warnings():
++        rgba_non_native_b = cm(non_native, bytes=True)
++    with no_deprecation_warnings():
++        rgba_native_b = cm(vals, bytes=True)
++    assert_array_equal(rgba_non_native_b, rgba_native_b)
++
++
++def test_alpha_shape_validation_raises():
++    cm = mpl.colormaps["viridis"]
++    X = np.array([0.1, 0.2, 0.3], dtype=float)
++    bad_alpha = np.array([0.5, 0.6], dtype=float)  # shape mismatch
++    with pytest.raises(ValueError):
++        cm(X, alpha=bad_alpha)
++
++
++def test_alpha_assignment_scalar_and_array():
++    cm = mpl.colormaps["viridis"]
++    X = np.array([0.1, 0.2, 0.3], dtype=float)
++
++    # Scalar alpha: last channel should be set to scalar.
++    base = cm(X)
++    out = cm(X, alpha=0.3)
++    assert_array_equal(out[..., :3], base[..., :3])
++    assert_array_equal(out[..., -1], np.full(X.shape, 0.3))
++
++    # Array alpha with bytes=True: alpha scaled to 255 and assigned.
++    alpha_arr = np.array([0.1, 0.5, 1.0], dtype=float)
++    out_b = cm(X, alpha=alpha_arr, bytes=True)
++    assert out_b.dtype == np.uint8
++    expected_alpha_b = np.array(alpha_arr * 255, dtype=np.uint8)
++    assert_array_equal(out_b[..., -1], expected_alpha_b)
++
++
++def test_bad_color_zero_ignores_alpha_masked_array():
++    # Create a colormap with bad color exactly zeros.
++    colors = [(1.0, 0.0, 0.0, 1.0), (0.0, 1.0, 0.0, 1.0)]
++    lcm = mcolors.ListedColormap(colors, name="test_bad_zero")
++    lcm.set_bad((0, 0, 0, 0))
++    X = np.ma.array(np.array([0.0, 1.0], dtype=float), mask=[True, False])
++    alpha = np.array([0.7, 0.7], dtype=float)
++    out = lcm(X, alpha=alpha)
++    # Masked entry should be forced to zeros regardless of alpha.
++    assert_array_equal(out[0], np.array([0.0, 0.0, 0.0, 0.0]))
++    # Unmasked entry should use provided alpha.
++    assert out[1, -1] == pytest.approx(0.7)
++
++
++def test_bad_color_zero_ignores_alpha_scalar_masked():
++    colors = [(1.0, 0.0, 0.0, 1.0), (0.0, 1.0, 0.0, 1.0)]
++    lcm = mcolors.ListedColormap(colors, name="test_bad_zero_scalar")
++    lcm.set_bad((0, 0, 0, 0))
++    X = np.ma.array(np.float32(0.5), mask=True)
++    out = lcm(X, alpha=0.8)
++    # For scalar masked input, entire rgba should be set to zeros.
++    assert tuple(out) == (0.0, 0.0, 0.0, 0.0)
++def test_float_values_above_one_map_to_over():
++    # Build a small ListedColormap with a distinct over color to detect misclassification.
++    cm_colors = [(0.0, 0.0, 1.0, 1.0), (0.0, 1.0, 0.0, 1.0)]  # 2 colors
++    lcm = mcolors.ListedColormap(cm_colors, name="test_over_clip")
++    over = (1.0, 0.0, 0.5, 1.0)  # distinct over color
++    lcm.set_over(over)
++
++    # Exactly 1.0 should map to the last in-range color, not the over color.
++    with no_deprecation_warnings():
++        out_edge = lcm(np.array([1.0], dtype=float))
++    assert_array_equal(out_edge[0], np.array(cm_colors[-1]))
++
++    # Values strictly greater than 1.0 must be classified as over-range.
++    X_over = np.array([1.0000001, 1.1, 2.0], dtype=float)
++    with no_deprecation_warnings():
++        out_over = lcm(X_over)
++    assert_array_equal(out_over, np.array([over, over, over]))

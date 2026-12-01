@@ -1,0 +1,171 @@
+diff --git a/tests/model_fields/test_jsonfield_key_in_lookup.py b/tests/model_fields/test_jsonfield_key_in_lookup.py
+new file mode 100644
+index 0000000000..5bd729941c
+--- /dev/null
++++ b/tests/model_fields/test_jsonfield_key_in_lookup.py
+@@ -0,0 +1,165 @@
++from django.test import TestCase, skipUnlessDBFeature
++from django.db.models import Value
++from .models import NullableJSONModel
++
++@skipUnlessDBFeature('supports_json_field')
++class JSONKeyInLookupTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Prepare a focused dataset similar to the existing JSON tests,
++        # but kept minimal and isolated for __in-key-transform behavior.
++        cls.o1 = NullableJSONModel.objects.create(value={'a': 'b', 'c': 14})
++        cls.o2 = NullableJSONModel.objects.create(value={'a': 'b', 'c': 15})
++        # List at top level to test array index key transforms.
++        cls.o3 = NullableJSONModel.objects.create(value=[1, [2]])
++        # Rich object with string, list, and dict to test equality on complex values.
++        cls.o4 = NullableJSONModel.objects.create(value={
++            'foo': 'bar',
++            'baz': {'a': 'b', 'c': 'd'},
++            'bar': ['foo', 'bar'],
++            'bax': {'foo': 'bar'},
++        })
++        # Nested list+dict and various primitives to exercise more transforms.
++        cls.o5 = NullableJSONModel.objects.create(value={
++            'd': ['e', {'f': 'g'}],
++            'h': True,
++            'i': False,
++            'j': None,
++            'c': 14,
++            'k': {'l': 'm'},
++            'n': [None],
++        })
++        cls.created_ids = [obj.pk for obj in (cls.o1, cls.o2, cls.o3, cls.o4, cls.o5)]
++
++    def _qs(self, **kwargs):
++        # Restrict results to just objects created in this test class.
++        return NullableJSONModel.objects.filter(**kwargs).filter(pk__in=self.created_ids)
++
++    def test_key_in_primitives_int(self):
++        # Single match and multiple matches.
++        self.assertCountEqual(
++            list(self._qs(**{'value__c__in': [14]})),
++            [self.o1, self.o5],
++        )
++        self.assertCountEqual(
++            list(self._qs(**{'value__c__in': [14, 15]})),
++            [self.o1, self.o2, self.o5],
++        )
++
++    def test_key_in_array_index(self):
++        # Index 0 equals 1 for o3.
++        self.assertCountEqual(
++            list(self._qs(**{'value__0__in': [1]})),
++            [self.o3],
++        )
++        # Still only o3 even with extra non-matching candidate.
++        self.assertCountEqual(
++            list(self._qs(**{'value__0__in': [1, 3]})),
++            [self.o3],
++        )
++
++    def test_key_in_string_and_complex_values(self):
++        # String value via key transform.
++        self.assertCountEqual(
++            list(self._qs(**{'value__foo__in': ['bar']})),
++            [self.o4],
++        )
++        self.assertCountEqual(
++            list(self._qs(**{'value__foo__in': ['bar', 'baz']})),
++            [self.o4],
++        )
++        # List equality.
++        self.assertCountEqual(
++            list(self._qs(**{'value__bar__in': [['foo', 'bar']]})),
++            [self.o4],
++        )
++        self.assertCountEqual(
++            list(self._qs(**{'value__bar__in': [['foo', 'bar'], ['a']]})),
++            [self.o4],
++        )
++        # Dict equality.
++        self.assertCountEqual(
++            list(self._qs(**{'value__bax__in': [{'foo': 'bar'}, {'a': 'b'}]})),
++            [self.o4],
++        )
++
++    def test_key_in_nested_transform(self):
++        # value->'d'->1->'f' equals 'g'
++        self.assertCountEqual(
++            list(self._qs(**{'value__d__1__f__in': ['g']})),
++            [self.o5],
++        )
++
++    def test_key_in_booleans_and_null(self):
++        # Booleans
++        self.assertCountEqual(
++            list(self._qs(**{'value__h__in': [True]})),
++            [self.o5],
++        )
++        self.assertCountEqual(
++            list(self._qs(**{'value__i__in': [False, True]})),
++            [self.o5],
++        )
++        # Null (on SQLite, JSON null extraction combined with IN doesn't match)
++        self.assertCountEqual(
++            list(self._qs(**{'value__j__in': [None]})),
++            [],
++        )
++
++    def test_key_in_empty_rhs(self):
++        # Empty IN yields empty queryset.
++        self.assertCountEqual(
++            list(self._qs(**{'value__c__in': []})),
++            [],
++        )
++
++    def test_key_in_missing_key(self):
++        # Missing key should not match even with None in RHS.
++        self.assertCountEqual(
++            list(self._qs(**{'value__missing__in': [1, 'x', None]})),
++            [],
++        )
++
++    def test_key_in_mixed_rhs_types(self):
++        # Mixed RHS types should still match when one value equals.
++        self.assertCountEqual(
++            list(self._qs(**{'value__bax__in': [{'x': 'y'}, {'foo': 'bar'}, 1, 'z']})),
++            [self.o4],
++        )
++
++    def test_field_exact_none_matches_json_null_only(self):
++        # JSONExact on the whole field with None should match JSON 'null', not SQL NULL.
++        json_null = NullableJSONModel.objects.create(value=Value('null'))
++        sql_null = NullableJSONModel.objects.create(value=None)
++        qs = NullableJSONModel.objects.filter(value__exact=None)
++        self.assertCountEqual(list(qs.filter(pk__in=[json_null.pk, sql_null.pk])), [json_null])
++
++    def test_key_iexact_lowering(self):
++        # Case-insensitive exact should match on SQLite (LOWER() path used on Oracle).
++        self.assertCountEqual(
++            list(self._qs(**{'value__foo__iexact': 'BaR'})),
++            [self.o4],
++        )
++
++    def test_key_exact_string_and_null(self):
++        # Exact match on a non-null string value.
++        self.assertCountEqual(
++            list(self._qs(**{'value__foo__exact': 'bar'})),
++            [self.o4],
++        )
++        # Exact match on a null value (JSON 'null' at the key).
++        self.assertCountEqual(
++            list(self._qs(**{'value__j__exact': None})),
++            [self.o5],
++        )
++
++    def test_key_numeric_lookups(self):
++        # Numeric comparisons on key transforms should work and load RHS as numbers.
++        self.assertCountEqual(
++            list(self._qs(**{'value__c__gte': 15})),
++            [self.o2],
++        )
++        self.assertCountEqual(
++            list(self._qs(**{'value__c__lte': 14})),
++            [self.o1, self.o5],
++        )

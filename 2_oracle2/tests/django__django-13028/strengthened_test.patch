@@ -1,0 +1,232 @@
+diff --git a/tests/filterable_rhs/__init__.py b/tests/filterable_rhs/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/tests/queries/test_filterable_rhs.py b/tests/queries/test_filterable_rhs.py
+new file mode 100644
+index 0000000000..b1af10e827
+--- /dev/null
++++ b/tests/queries/test_filterable_rhs.py
+@@ -0,0 +1,223 @@
++from django.db import connection, models
++from django.db.models.expressions import Expression
++from django.db.utils import NotSupportedError
++from django.test import TransactionTestCase
++from django.test.utils import isolate_apps
++
++
++@isolate_apps('filterable_rhs')
++class FilterableRhsTests(TransactionTestCase):
++    available_apps = []
++    def test_fk_rhs_instance_with_filterable_field_false(self):
++        class Child(models.Model):
++            name = models.CharField(max_length=50)
++            # This field name collides with the attribute Django checks on expressions.
++            filterable = models.BooleanField(default=True)
++
++            class Meta:
++                app_label = 'filterable_rhs'
++
++        class Parent(models.Model):
++            name = models.CharField(max_length=50)
++            child = models.ForeignKey(Child, on_delete=models.CASCADE)
++
++            class Meta:
++                app_label = 'filterable_rhs'
++
++        # Create database tables.
++        with connection.schema_editor() as editor:
++            editor.create_model(Child)
++            editor.create_model(Parent)
++        try:
++            # Create instances where the RHS has filterable=False.
++            c1 = Child.objects.create(name='c1', filterable=True)
++            c2 = Child.objects.create(name='c2', filterable=False)
++            p1 = Parent.objects.create(name='p1', child=c2)
++            p2 = Parent.objects.create(name='p2', child=c1)
++
++            # Direct equality filter with RHS instance having filterable=False should work.
++            self.assertQuerysetEqual(
++                Parent.objects.filter(child=c2),
++                [repr(p1)],
++                transform=repr, ordered=False,
++            )
++            # IN lookup with RHS instance having filterable=False should work.
++            self.assertQuerysetEqual(
++                Parent.objects.filter(child__in=[c2]),
++                [repr(p1)],
++                transform=repr, ordered=False,
++            )
++            # Combined Q conditions should work without raising.
++            from django.db.models import Q
++
++            self.assertQuerysetEqual(
++                Parent.objects.filter(Q(child=c2) | Q(name='nope')),
++                [repr(p1)],
++                transform=repr, ordered=False,
++            )
++            # Exclude should also work.
++            self.assertQuerysetEqual(
++                Parent.objects.exclude(child=c2),
++                [repr(p2)],
++                transform=repr, ordered=False,
++            )
++            # Update using such a filter should not error and should affect one row.
++            self.assertEqual(Parent.objects.filter(child=c2).update(name='p1u'), 1)
++            self.assertEqual(Parent.objects.get(pk=p1.pk).name, 'p1u')
++        finally:
++            # Clean up tables.
++            with connection.schema_editor() as editor:
++                editor.delete_model(Parent)
++                editor.delete_model(Child)
++
++    def test_expression_with_filterable_false_disallowed_in_filter(self):
++        class Dummy(models.Model):
++            val = models.IntegerField()
++
++            class Meta:
++                app_label = 'filterable_rhs'
++
++        class BannedExpr(Expression):
++            # True expressions with filterable=False must remain disallowed.
++            filterable = False
++
++            def resolve_expression(
++                self,
++                query=None,
++                allow_joins=True,
++                reuse=None,
++                summarize=False,
++                for_save=False,
++            ):
++                return self
++
++            def as_sql(self, compiler, connection, template=None, **extra_context):
++                # Return a constant; exact value doesn't matter since it's disallowed.
++                return '%s', [1]
++
++        class AllowedExpr(Expression):
++            # Expressions with filterable=True should be allowed.
++            filterable = True
++
++            def resolve_expression(
++                self,
++                query=None,
++                allow_joins=True,
++                reuse=None,
++                summarize=False,
++                for_save=False,
++            ):
++                return self
++
++            def as_sql(self, compiler, connection, template=None, **extra_context):
++                # Target PK 1.
++                return '%s', [1]
++
++        with connection.schema_editor() as editor:
++            editor.create_model(Dummy)
++        try:
++            obj = Dummy.objects.create(val=1)
++
++            # Using a disallowed expression in a filter should raise NotSupportedError.
++            with self.assertRaises(NotSupportedError):
++                list(Dummy.objects.filter(id=BannedExpr()))
++
++            # Allowed expression should work and return the matching row.
++            self.assertEqual(list(Dummy.objects.filter(id=AllowedExpr())), [obj])
++            class PlainObj:
++                filterable = False
++                def __int__(self):
++                    return 1
++            # Plain objects with 'filterable = False' and no 'resolve_expression' should be allowed.
++            self.assertEqual(list(Dummy.objects.filter(val=PlainObj())), [obj])
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(Dummy)
++
++
++    def test_parent_expression_with_nonfilterable_child_disallowed(self):
++        class Dummy(models.Model):
++            val = models.IntegerField()
++
++            class Meta:
++                app_label = 'filterable_rhs'
++
++        class BannedExpr(Expression):
++            filterable = False
++            def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++                return self
++            def as_sql(self, compiler, connection, template=None, **extra_context):
++                return '%s', [1]
++
++        class AllowedExpr(Expression):
++            filterable = True
++            def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++                return self
++            def as_sql(self, compiler, connection, template=None, **extra_context):
++                return '%s', [1]
++
++        class WrapperExpr(Expression):
++            # Parent expression is filterable=True but contains child expressions.
++            filterable = True
++            def __init__(self, child):
++                self.child = child
++            def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++                # Return self to be treated as a real SQL expression.
++                return self
++            def get_source_expressions(self):
++                # Expose children so check_filterable recurses into them.
++                return [self.child]
++            def as_sql(self, compiler, connection, template=None, **extra_context):
++                # Delegate to child to produce a constant.
++                return self.child.as_sql(compiler, connection, template=template, **extra_context)
++
++        with connection.schema_editor() as editor:
++            editor.create_model(Dummy)
++        try:
++            obj = Dummy.objects.create(val=1)
++            # Using a wrapper whose child is non-filterable must raise.
++            with self.assertRaises(NotSupportedError):
++                list(Dummy.objects.filter(id=WrapperExpr(BannedExpr())))
++            # Using a wrapper with a filterable child should work.
++            self.assertEqual(list(Dummy.objects.filter(id=WrapperExpr(AllowedExpr()))), [obj])
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(Dummy)
++    def test_expression_with_filterable_falsy_values_disallowed(self):
++        class Dummy(models.Model):
++            val = models.IntegerField()
++
++            class Meta:
++                app_label = 'filterable_rhs'
++
++        class FalsyZeroExpr(Expression):
++            # Falsy but not exactly False.
++            filterable = 0
++            def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++                return self
++            def as_sql(self, compiler, connection, template=None, **extra_context):
++                return '%s', [1]
++
++        class FalsyNoneExpr(Expression):
++            # Falsy but not exactly False.
++            filterable = None
++            def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++                return self
++            def as_sql(self, compiler, connection, template=None, **extra_context):
++                return '%s', [1]
++
++        with connection.schema_editor() as editor:
++            editor.create_model(Dummy)
++        try:
++            obj = Dummy.objects.create(val=1)
++            # Both expressions implement resolve_expression and have falsy filterable values.
++            # They must be disallowed and raise NotSupportedError.
++            with self.assertRaises(NotSupportedError):
++                list(Dummy.objects.filter(id=FalsyZeroExpr()))
++            with self.assertRaises(NotSupportedError):
++                list(Dummy.objects.filter(id=FalsyNoneExpr()))
++            # Sanity check: direct filter still returns the row.
++            self.assertEqual(list(Dummy.objects.filter(id=1)), [obj])
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(Dummy)

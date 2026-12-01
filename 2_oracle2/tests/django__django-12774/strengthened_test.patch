@@ -1,0 +1,123 @@
+diff --git a/tests/lookup/test_in_bulk_unique_constraints.py b/tests/lookup/test_in_bulk_unique_constraints.py
+new file mode 100644
+index 0000000000..994b94b285
+--- /dev/null
++++ b/tests/lookup/test_in_bulk_unique_constraints.py
+@@ -0,0 +1,117 @@
++from django.db import models
++from django.db.models import Q
++from django.test import TestCase
++from django.test.utils import isolate_apps
++
++
++class InBulkUniqueConstraintTests(TestCase):
++    @isolate_apps('no_models')
++    def test_accept_single_field_total_unique_constraint_with_empty_list(self):
++        class Item(models.Model):
++            sku = models.CharField(max_length=32)
++            name = models.CharField(max_length=64)
++
++            class Meta:
++                app_label = 'no_models'
++                constraints = [
++                    models.UniqueConstraint(fields=['sku'], name='item_sku_unique_total'),
++                ]
++
++        # Should not raise and should return {} for empty list (no DB queries executed).
++        self.assertEqual(Item.objects.in_bulk([], field_name='sku'), {})
++
++    @isolate_apps('no_models')
++    def test_accept_unique_foreign_key_field_via_unique_constraint_with_empty_list(self):
++        class Author(models.Model):
++            name = models.CharField(max_length=64)
++
++            class Meta:
++                app_label = 'no_models'
++
++        class Book(models.Model):
++            author = models.ForeignKey(Author, models.CASCADE)
++            title = models.CharField(max_length=64)
++
++            class Meta:
++                app_label = 'no_models'
++                constraints = [
++                    models.UniqueConstraint(fields=['author'], name='unique_author_per_book_total'),
++                ]
++
++        # Should not raise and should return {} for empty list.
++        self.assertEqual(Book.objects.in_bulk([], field_name='author'), {})
++
++    @isolate_apps('no_models')
++    def test_accept_unique_true_field_with_empty_list(self):
++        class ModelU(models.Model):
++            slug = models.SlugField(unique=True)
++            title = models.CharField(max_length=50)
++
++            class Meta:
++                app_label = 'no_models'
++
++        # unique=True should allow in_bulk() without raising.
++        self.assertEqual(ModelU.objects.in_bulk([], field_name='slug'), {})
++
++    @isolate_apps('no_models')
++    def test_accept_default_pk_field_with_empty_list(self):
++        class ModelPk(models.Model):
++            name = models.CharField(max_length=50)
++
++            class Meta:
++                app_label = 'no_models'
++
++        # Using default field_name='pk' should always be allowed.
++        self.assertEqual(ModelPk.objects.in_bulk([]), {})
++
++    @isolate_apps('no_models')
++    def test_reject_partial_and_composite_unique_constraints(self):
++        class Product(models.Model):
++            ean = models.CharField(max_length=100)
++            brand = models.CharField(max_length=100)
++            name = models.CharField(max_length=80)
++            is_active = models.BooleanField(default=True)
++
++            class Meta:
++                app_label = 'no_models'
++                constraints = [
++                    models.UniqueConstraint(
++                        fields=['ean'],
++                        name='partial_ean_unique',
++                        condition=Q(is_active=True),
++                    ),
++                    models.UniqueConstraint(
++                        fields=['brand', 'name'],
++                        name='brand_name_composite_unique',
++                    ),
++                ]
++
++        # Only assert that ValueError is raised (don't depend on exact message).
++        with self.assertRaises(ValueError):
++            Product.objects.in_bulk(field_name='ean')
++        with self.assertRaises(ValueError):
++            Product.objects.in_bulk(field_name='brand')
++
++    @isolate_apps('no_models')
++    def test_reject_plain_non_unique_field(self):
++        class ModelX(models.Model):
++            a = models.IntegerField()
++            b = models.IntegerField()
++
++            class Meta:
++                app_label = 'no_models'
++
++        with self.assertRaises(ValueError):
++            ModelX.objects.in_bulk(field_name='a')
++    @isolate_apps('no_models')
++    def test_reject_indexed_nullable_nonunique_field(self):
++        class IndexedNullable(models.Model):
++            token = models.CharField(max_length=64, db_index=True, null=True)
++            name = models.CharField(max_length=64)
++
++            class Meta:
++                app_label = 'no_models'
++
++        # db_index + null does not imply uniqueness; in_bulk() must reject this.
++        with self.assertRaises(ValueError):
++            IndexedNullable.objects.in_bulk([], field_name='token')

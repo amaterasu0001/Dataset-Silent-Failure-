@@ -1,0 +1,182 @@
+diff --git a/tests/aggregation/test_random_group_by.py b/tests/aggregation/test_random_group_by.py
+new file mode 100644
+index 0000000000..8b279324e8
+--- /dev/null
++++ b/tests/aggregation/test_random_group_by.py
+@@ -0,0 +1,176 @@
++from django.test import TestCase
++from django.db.models import Count
++from django.db.models.functions import Random
++
++# Reuse the dataset from the main aggregation tests by subclassing its TestCase.
++# This avoids duplicating large data setup and keeps expectations consistent.
++from .tests import AggregateTestCase
++from .models import Author
++
++
++class RandomOrderByAggregationTests(AggregateTestCase):
++    def test_random_ordering_does_not_break_group_by(self):
++        # Random() is not included in the GROUP BY when used for ordering (order_by('?')).
++        authors = Author.objects.annotate(contact_count=Count('book')).order_by('?')
++        self.assertQuerysetEqual(authors, [
++            ('Adrian Holovaty', 1),
++            ('Jacob Kaplan-Moss', 1),
++            ('Brad Dayley', 1),
++            ('James Bennett', 1),
++            ('Jeffrey Forcier', 1),
++            ('Paul Bissex', 1),
++            ('Wesley J. Chun', 1),
++            ('Stuart Russell', 1),
++            ('Peter Norvig', 2),
++        ], lambda a: (a.name, a.contact_count), ordered=False)
++
++    def test_random_function_ordering_does_not_break_group_by(self):
++        # Using the Random() function directly in order_by also should not change grouping.
++        authors = Author.objects.annotate(book_count=Count('book')).order_by(Random())
++        self.assertQuerysetEqual(authors, [
++            ('Adrian Holovaty', 1),
++            ('Jacob Kaplan-Moss', 1),
++            ('Brad Dayley', 1),
++            ('James Bennett', 1),
++            ('Jeffrey Forcier', 1),
++            ('Paul Bissex', 1),
++            ('Wesley J. Chun', 1),
++            ('Stuart Russell', 1),
++            ('Peter Norvig', 2),
++        ], lambda a: (a.name, a.book_count), ordered=False)
++
++    def test_random_with_related_field_ordering_breaks_grouping_only_due_to_related_field(self):
++        # Ordering by a related field ('book') breaks grouping, resulting in multiple rows
++        # (one per author-book relation) and the aggregate becomes 1 per row. Adding '?'
++        # should not introduce any additional grouping changes beyond that.
++        # Baseline: order by related field only.
++        authors_related = Author.objects.annotate(rc=Count('book')).order_by('book')
++        related_rows = list(authors_related.values_list('name', 'rc'))
++        # Expect 10 rows: 8 authors with 1 book each, and Peter Norvig with 2 books.
++        self.assertEqual(len(related_rows), 10)
++        # Every row's count should be 1 due to grouping by the related field.
++        self.assertTrue(all(rc == 1 for _, rc in related_rows))
++        # Peter Norvig should appear twice.
++        self.assertEqual(sum(1 for name, _ in related_rows if name == 'Peter Norvig'), 2)
++
++        # With random ordering added, behavior should be identical regarding grouping.
++        authors_random_related = Author.objects.annotate(rc=Count('book')).order_by('?', 'book')
++        random_related_rows = list(authors_random_related.values_list('name', 'rc'))
++        self.assertEqual(len(random_related_rows), 10)
++        self.assertTrue(all(rc == 1 for _, rc in random_related_rows))
++        self.assertEqual(sum(1 for name, _ in random_related_rows if name == 'Peter Norvig'), 2)
++
++    def test_values_aggregation_with_random_ordering(self):
++        # Using values() with aggregation and random ordering should return one row per group.
++        qs = Author.objects.values('id', 'name').annotate(book_count=Count('book')).order_by('?')
++        results = list(qs)
++        self.assertEqual(len(results), 9)
++        # Verify expected counts by name (unordered).
++        expected = {
++            'Adrian Holovaty': 1,
++            'Jacob Kaplan-Moss': 1,
++            'Brad Dayley': 1,
++            'James Bennett': 1,
++            'Jeffrey Forcier': 1,
++            'Paul Bissex': 1,
++            'Wesley J. Chun': 1,
++            'Stuart Russell': 1,
++            'Peter Norvig': 2,
++        }
++        self.assertEqual({r['name']: r['book_count'] for r in results}, expected)
++
++
++    def test_random_ordering_uses_random_function_in_sql(self):
++        # Ensure that ordering by Random() compiles to a proper random function
++        # in the SQL ORDER BY clause (e.g., RANDOM/RAND) and not a constant.
++        qs = Author.objects.annotate(book_count=Count('book')).order_by(Random())
++        sql = str(qs.values('id', 'book_count').query)
++        upper_sql = sql.upper()
++        # The ORDER BY clause should include a random function, not a constant literal.
++        self.assertNotIn("'X'", upper_sql, msg="ORDER BY should not use a constant literal.")
++        self.assertTrue(
++            ("ORDER BY" in upper_sql) and ("RANDOM" in upper_sql or "RAND" in upper_sql),
++            msg="ORDER BY should include a RANDOM/RAND function."
++        )
++    def test_random_annotation_with_alias_not_in_group_by(self):
++        # Random() used as an annotation with an alias and selected via values()
++        # must not contribute to the GROUP BY clause.
++        qs = Author.objects.annotate(book_count=Count('book'), random=Random()).values('id', 'name', 'book_count', 'random').order_by('name')
++        sql = str(qs.query).upper()
++        # Extract GROUP BY segment from SQL.
++        self.assertIn('GROUP BY', sql)
++        group_seg = sql.split('GROUP BY', 1)[1]
++        # Truncate at common clause boundaries to isolate GROUP BY list.
++        for stop in (' ORDER BY ', ' HAVING ', ' LIMIT ', ' OFFSET '):
++            if stop in group_seg:
++                group_seg = group_seg.split(stop, 1)[0]
++                break
++        # Random functions must not appear in GROUP BY.
++        self.assertNotIn('RANDOM(', group_seg, msg='Random() must not appear in GROUP BY.')
++        self.assertNotIn('RAND(', group_seg, msg='RAND() must not appear in GROUP BY.')
++    def test_random_annotation_with_alias_not_in_group_by(self):
++        # Random() used as an annotation with an alias and selected via values()
++        # must not contribute to the GROUP BY clause.
++        qs = Author.objects.annotate(book_count=Count('book'), random=Random()).values('id', 'name', 'book_count', 'random').order_by('name')
++        sql = str(qs.query).upper()
++        # Extract GROUP BY segment from SQL.
++        self.assertIn('GROUP BY', sql)
++        group_seg = sql.split('GROUP BY', 1)[1]
++        # Truncate at common clause boundaries to isolate GROUP BY list.
++        for stop in (' ORDER BY ', ' HAVING ', ' LIMIT ', ' OFFSET '):
++            if stop in group_seg:
++                group_seg = group_seg.split(stop, 1)[0]
++                break
++        # Random functions must not appear in GROUP BY.
++        self.assertNotIn('RANDOM(', group_seg, msg='Random() must not appear in GROUP BY.')
++        self.assertNotIn('RAND(', group_seg, msg='RAND() must not appear in GROUP BY.')
++    def test_random_alias_order_by_does_not_break_group_by(self):
++        # Using an annotated alias for Random() in ORDER BY must not alter GROUP BY.
++        authors = Author.objects.annotate(book_count=Count('book'), rnd=Random()).order_by('rnd')
++        self.assertQuerysetEqual(authors, [
++            ('Adrian Holovaty', 1),
++            ('Jacob Kaplan-Moss', 1),
++            ('Brad Dayley', 1),
++            ('James Bennett', 1),
++            ('Jeffrey Forcier', 1),
++            ('Paul Bissex', 1),
++            ('Wesley J. Chun', 1),
++            ('Stuart Russell', 1),
++            ('Peter Norvig', 2),
++        ], lambda a: (a.name, a.book_count), ordered=False)
++    def test_random_annotation_selected_and_ordered_does_not_break_grouping(self):
++        # Annotate Random() with an alias, select it, and order by it alongside aggregation.
++        # GROUP BY must remain based on author fields only; Random should not affect grouping.
++        qs = Author.objects.annotate(book_count=Count('book'), rnd=Random()).values('id', 'name', 'book_count', 'rnd').order_by('rnd')
++        results = list(qs)
++        # Expect one row per author group: 9 authors in fixture.
++        self.assertEqual(len(results), 9)
++        expected = {
++            'Adrian Holovaty': 1,
++            'Jacob Kaplan-Moss': 1,
++            'Brad Dayley': 1,
++            'James Bennett': 1,
++            'Jeffrey Forcier': 1,
++            'Paul Bissex': 1,
++            'Wesley J. Chun': 1,
++            'Stuart Russell': 1,
++            'Peter Norvig': 2,
++        }
++        self.assertEqual({r['name']: r['book_count'] for r in results}, expected)
++    def test_random_annotation_alias_set_group_by_allows_aliases_not_in_group_by(self):
++        # Force set_group_by with allow_aliases=True to ensure alias is non-None.
++        qs = Author.objects.annotate(book_count=Count('book'), rnd=Random())
++        # Explicitly compute GROUP BY with aliases allowed, so get_group_by_cols(alias=...) is used.
++        qs.query.set_group_by(allow_aliases=True)
++        sql = str(qs.query).upper()
++        # Extract GROUP BY segment.
++        self.assertIn('GROUP BY', sql)
++        group_seg = sql.split('GROUP BY', 1)[1]
++        # Truncate at common clause boundaries to isolate GROUP BY list.
++        for stop in (' ORDER BY ', ' HAVING ', ' LIMIT ', ' OFFSET '):
++            if stop in group_seg:
++                group_seg = group_seg.split(stop, 1)[0]
++                break
++        # Random functions must not appear in GROUP BY.
++        self.assertNotIn('RANDOM(', group_seg, msg='Random() must not appear in GROUP BY when alias is allowed.')
++        self.assertNotIn('RAND(', group_seg, msg='RAND() must not appear in GROUP BY when alias is allowed.')

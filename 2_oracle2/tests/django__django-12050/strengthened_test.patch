@@ -1,0 +1,128 @@
+diff --git a/tests/queries/test_iterable_lookup_value.py b/tests/queries/test_iterable_lookup_value.py
+new file mode 100644
+index 0000000000..0ac0377e0f
+--- /dev/null
++++ b/tests/queries/test_iterable_lookup_value.py
+@@ -0,0 +1,122 @@
++from django.test import SimpleTestCase
++from django.db.models.sql.query import Query
++from django.db.models import Q, F, Value
++from django.db.models.lookups import Exact
++
++from .models import Item
++
++
++class IterableLookupValueTests(SimpleTestCase):
++    def assert_exact_rhs_str(self, value):
++        query = Query(Item)
++        where = query.build_where(Q(name=value))
++        # Should produce a single Exact lookup for name=value.
++        self.assertEqual(len(where.children), 1)
++        name_exact = where.children[0]
++        self.assertIsInstance(name_exact, Exact)
++        # RHS should be the string form of the original iterable, preserving its type.
++        self.assertEqual(name_exact.rhs, str(value))
++
++    def test_list(self):
++        self.assert_exact_rhs_str(['a', 'b'])
++
++    def test_tuple(self):
++        self.assert_exact_rhs_str(('a', 'b'))
++
++    def test_empty_list(self):
++        self.assert_exact_rhs_str([])
++
++    def test_empty_tuple(self):
++        self.assert_exact_rhs_str(())
++
++    def test_nested_list(self):
++        self.assert_exact_rhs_str([['a', 'b'], 'c'])
++
++    def test_nested_tuple(self):
++        self.assert_exact_rhs_str((('a', 'b'), 'c'))
++
++    def test_mixed_list_tuple(self):
++        self.assert_exact_rhs_str(['x', ('y', 'z')])
++
++    def test_mixed_tuple_list(self):
++        self.assert_exact_rhs_str(('x', ['y', 'z']))
++
++    def test_deeply_nested(self):
++        self.assert_exact_rhs_str([['a', ('b', ['c', ()])], 'd'])
++
++    def test_list_with_ints(self):
++        self.assert_exact_rhs_str([1, 2, 3])
++
++    def test_tuple_with_none_and_strings(self):
++        self.assert_exact_rhs_str((None, 'alpha', 'beta'))
++
++    def test_iterable_with_F_expressions_list(self):
++        query = Query(Item)
++        input_value = ['literal', F('created'), F('modified')]
++        where = query.build_where(Q(name=input_value))
++        self.assertEqual(len(where.children), 1)
++        name_exact = where.children[0]
++        self.assertIsInstance(name_exact, Exact)
++        rhs = name_exact.rhs
++        # List type preserved via brackets in string representation.
++        self.assertTrue(rhs.startswith('[') and rhs.endswith(']'))
++        # Contains the literal element and resolved field references.
++        self.assertIn("'literal'", rhs)
++        self.assertIn('queries.Item.created', rhs)
++        self.assertIn('queries.Item.modified', rhs)
++        # Order preserved: literal, then created, then modified.
++        self.assertLess(rhs.find('literal'), rhs.find('queries.Item.created'))
++        self.assertLess(rhs.find('queries.Item.created'), rhs.find('queries.Item.modified'))
++        # Resolved expressions should be represented as columns (either SimpleCol or Col).
++        self.assertRegex(rhs, r'(?:SimpleCol\(|Col\()')
++
++    def test_iterable_with_F_expressions_tuple(self):
++        query = Query(Item)
++        input_value = ('literal', F('created'))
++        where = query.build_where(Q(name=input_value))
++        self.assertEqual(len(where.children), 1)
++        name_exact = where.children[0]
++        self.assertIsInstance(name_exact, Exact)
++        rhs = name_exact.rhs
++        # Tuple type preserved via parentheses in string representation.
++        self.assertTrue(rhs.startswith('(') and rhs.endswith(')'))
++        self.assertIn("'literal'", rhs)
++        self.assertIn('queries.Item.created', rhs)
++        # Order preserved: literal, then created.
++        self.assertLess(rhs.find('literal'), rhs.find('queries.Item.created'))
++        # Resolved expressions should be represented as columns (either SimpleCol or Col).
++        self.assertRegex(rhs, r'(?:SimpleCol\(|Col\()')
++
++    def test_iterable_with_Value_expressions_list(self):
++        # Elements with resolve_expression (non-F) inside a list should be resolved,
++        # preserving list type and element order while producing a sensible RHS string.
++        query = Query(Item)
++        input_value = ['literal', Value('created'), Value('modified')]
++        where = query.build_where(Q(name=input_value))
++        self.assertEqual(len(where.children), 1)
++        name_exact = where.children[0]
++        self.assertIsInstance(name_exact, Exact)
++        rhs = name_exact.rhs
++        self.assertTrue(rhs.startswith('[') and rhs.endswith(']'))
++        # Should not contain field references (distinguish from F expressions).
++        self.assertNotIn('queries.Item', rhs)
++        # Should contain tokens for the literal values in order.
++        self.assertIn('literal', rhs)
++        self.assertIn('created', rhs)
++        self.assertIn('modified', rhs)
++        self.assertLess(rhs.find('literal'), rhs.find('created'))
++        self.assertLess(rhs.find('created'), rhs.find('modified'))
++
++    def test_iterable_with_Value_expressions_tuple(self):
++        query = Query(Item)
++        input_value = ('literal', Value('created'))
++        where = query.build_where(Q(name=input_value))
++        self.assertEqual(len(where.children), 1)
++        name_exact = where.children[0]
++        self.assertIsInstance(name_exact, Exact)
++        rhs = name_exact.rhs
++        self.assertTrue(rhs.startswith('(') and rhs.endswith(')'))
++        self.assertNotIn('queries.Item', rhs)
++        self.assertIn('literal', rhs)
++        self.assertIn('created', rhs)
++        self.assertLess(rhs.find('literal'), rhs.find('created'))

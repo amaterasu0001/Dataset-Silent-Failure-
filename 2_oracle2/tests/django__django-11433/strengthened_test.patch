@@ -1,0 +1,240 @@
+diff --git a/tests/model_forms/models.py b/tests/model_forms/models.py
+index 5a80243574..8374426a46 100644
+--- a/tests/model_forms/models.py
++++ b/tests/model_forms/models.py
+@@ -460,3 +460,5 @@ class Award(models.Model):
+ 
+ class NullableUniqueCharFieldModel(models.Model):
+     codename = models.CharField(max_length=50, blank=True, null=True, unique=True)
++class PublicationNoChoicesDefault(models.Model):
++    name = models.CharField(max_length=10, default='xyz')
+diff --git a/tests/model_forms/test_cleaned_defaults.py b/tests/model_forms/test_cleaned_defaults.py
+new file mode 100644
+index 0000000000..445fd19dd1
+--- /dev/null
++++ b/tests/model_forms/test_cleaned_defaults.py
+@@ -0,0 +1,224 @@
++from django import forms
++from django.test import TestCase
++from .models import PublicationDefaults, PublicationNoChoicesDefault
++from django.core.files.uploadedfile import SimpleUploadedFile
++import datetime
++from django.core.files.uploadedfile import SimpleUploadedFile
++
++
++class CleanedDataOverridesDefaultsTests(TestCase):
++    def test_charfield_default_overwritten_on_non_empty_cleaned_data(self):
++        class PubForm(forms.ModelForm):
++            mode = forms.CharField(max_length=255, required=False)
++            mocked_value = None
++
++            def clean(self):
++                self.cleaned_data['mode'] = self.mocked_value
++                return self.cleaned_data
++
++            class Meta:
++                model = PublicationDefaults
++                fields = ('mode',)
++
++        # Non-empty cleaned_data should overwrite the model default.
++        pub_form = PubForm({})
++        pub_form.mocked_value = 'de'
++        pub = pub_form.save(commit=False)
++        self.assertEqual(pub.mode, 'de')
++
++        default_mode = PublicationDefaults._meta.get_field('mode').get_default()
++        for empty_value in pub_form.fields['mode'].empty_values:
++            with self.subTest(empty_value=empty_value):
++                pub_form = PubForm({})
++                pub_form.mocked_value = empty_value
++                pub = pub_form.save(commit=False)
++                self.assertEqual(pub.mode, default_mode)
++
++    def test_integerfield_default_overwritten_on_non_empty_cleaned_data(self):
++        class PubForm(forms.ModelForm):
++            category = forms.IntegerField(required=False)
++            mocked_value = None
++
++            def clean(self):
++                self.cleaned_data['category'] = self.mocked_value
++                return self.cleaned_data
++
++            class Meta:
++                model = PublicationDefaults
++                fields = ('category',)
++
++        # Non-empty cleaned_data should overwrite the model default (default_category=3).
++        pub_form = PubForm({})
++        pub_form.mocked_value = 1
++        pub = pub_form.save(commit=False)
++        self.assertEqual(pub.category, 1)
++
++        # Empty cleaned_data values should result in default being used.
++        default_category = PublicationDefaults._meta.get_field('category').get_default()
++        for empty_value in pub_form.fields['category'].empty_values:
++            with self.subTest(empty_value=empty_value):
++                pub_form = PubForm({})
++                pub_form.mocked_value = empty_value
++                pub = pub_form.save(commit=False)
++                self.assertEqual(pub.category, default_category)
++
++    def test_booleanfield_default_overwritten_on_non_empty_cleaned_data(self):
++        class PubForm(forms.ModelForm):
++            # BooleanField uses CheckboxInput; ensure behavior matches the "except for checkbox inputs" note.
++            active = forms.BooleanField(required=False)
++            mocked_value = None
++
++            def clean(self):
++                self.cleaned_data['active'] = self.mocked_value
++                return self.cleaned_data
++
++            class Meta:
++                model = PublicationDefaults
++                fields = ('active',)
++
++        # Default is True; non-empty cleaned_data False should overwrite default.
++        pub_form = PubForm({})
++        pub_form.mocked_value = False
++        pub = pub_form.save(commit=False)
++        self.assertFalse(pub.active)
++
++        # Non-empty cleaned_data True should also be set (equal to default, but verifies assignment occurs).
++        pub_form = PubForm({})
++        pub_form.mocked_value = True
++        pub = pub_form.save(commit=False)
++        self.assertTrue(pub.active)
++
++    def test_datefield_default_overwritten_and_preserved_on_empty(self):
++        class PubForm(forms.ModelForm):
++            date_published = forms.DateField(required=False)
++            mocked_value = None
++
++            def clean(self):
++                self.cleaned_data['date_published'] = self.mocked_value
++                return self.cleaned_data
++
++            class Meta:
++                model = PublicationDefaults
++                fields = ('date_published',)
++
++        # Non-empty cleaned_data should overwrite the model default.
++        specific_date = datetime.date(1999, 12, 31)
++        pub_form = PubForm({})
++        pub_form.mocked_value = specific_date
++        pub = pub_form.save(commit=False)
++        self.assertEqual(pub.date_published, specific_date)
++
++        # Empty cleaned_data values should result in default being used.
++        default_date = PublicationDefaults._meta.get_field('date_published').get_default()
++        for empty_value in pub_form.fields['date_published'].empty_values:
++            with self.subTest(empty_value=empty_value):
++                pub_form = PubForm({})
++                pub_form.mocked_value = empty_value
++                pub = pub_form.save(commit=False)
++                self.assertEqual(pub.date_published, default_date)
++
++    def test_datetimefield_default_overwritten_and_preserved_on_empty(self):
++        class PubForm(forms.ModelForm):
++            datetime_published = forms.DateTimeField(required=False)
++            mocked_value = None
++
++            def clean(self):
++                self.cleaned_data['datetime_published'] = self.mocked_value
++                return self.cleaned_data
++
++            class Meta:
++                model = PublicationDefaults
++                fields = ('datetime_published',)
++
++        # Non-empty cleaned_data should overwrite the model default.
++        specific_dt = datetime.datetime(1999, 12, 31, 23, 59, 59)
++        pub_form = PubForm({})
++        pub_form.mocked_value = specific_dt
++        pub = pub_form.save(commit=False)
++        self.assertEqual(pub.datetime_published, specific_dt)
++
++        # Empty cleaned_data values should result in default being used.
++        default_dt = PublicationDefaults._meta.get_field('datetime_published').get_default()
++        for empty_value in pub_form.fields['datetime_published'].empty_values:
++            with self.subTest(empty_value=empty_value):
++                pub_form = PubForm({})
++                pub_form.mocked_value = empty_value
++                pub = pub_form.save(commit=False)
++                self.assertEqual(pub.datetime_published, default_dt)
++class AdditionalCoverageTests(TestCase):
++    def test_default_retained_on_filefield_when_cleaned_data_empty_and_omitted(self):
++        class PubForm(forms.ModelForm):
++            file = forms.FileField(required=False)
++            mocked_value = None
++            def clean(self):
++                self.cleaned_data['file'] = self.mocked_value
++                return self.cleaned_data
++            class Meta:
++                model = PublicationDefaults
++                fields = ('file',)
++        pub_form = PubForm({})
++        pub_form.mocked_value = None
++        pub = pub_form.save(commit=False)
++        self.assertEqual(pub.file.name, PublicationDefaults._meta.get_field('file').get_default())
++
++    def test_filefield_overwritten_on_non_empty_cleaned_data(self):
++        class PubForm(forms.ModelForm):
++            file = forms.FileField(required=False)
++            mocked_value = None
++            def clean(self):
++                self.cleaned_data['file'] = self.mocked_value
++                return self.cleaned_data
++            class Meta:
++                model = PublicationDefaults
++                fields = ('file',)
++        upload = SimpleUploadedFile('my.txt', b'content')
++        pub_form = PubForm({})
++        pub_form.mocked_value = upload
++        pub = pub_form.save(commit=False)
++        # Name should be assigned from uploaded file.
++        self.assertEqual(pub.file.name, 'my.txt')
++
++    def test_value_present_in_post_data_does_not_trigger_default_on_empty(self):
++        class PubForm(forms.ModelForm):
++            mode = forms.CharField(max_length=2, required=False)
++            class Meta:
++                model = PublicationDefaults
++                fields = ('mode',)
++        pub_form = PubForm({'mode': ''})
++        pub = pub_form.save(commit=False)
++        self.assertEqual(pub.mode, '')
++
++
++class WhitespaceOverrideNoChoicesTests(TestCase):
++    def test_charfield_without_choices_whitespace_overwrites_default_when_omitted(self):
++        class NameForm(forms.ModelForm):
++            name = forms.CharField(max_length=10, required=False)
++            mocked_value = None
++            def clean(self):
++                self.cleaned_data['name'] = self.mocked_value
++                return self.cleaned_data
++            class Meta:
++                model = PublicationNoChoicesDefault
++                fields = ('name',)
++        form = NameForm({})
++        form.mocked_value = '   '
++        obj = form.save(commit=False)
++        # Whitespace-only cleaned_data should overwrite the model default.
++        self.assertEqual(obj.name, '   ')
++
++class ZeroStringOverridesDefaultTests(TestCase):
++    def test_charfield_default_overwritten_by_zero_string_cleaned_data(self):
++        class NameForm(forms.ModelForm):
++            name = forms.CharField(max_length=10, required=False)
++            mocked_value = None
++            def clean(self):
++                self.cleaned_data['name'] = self.mocked_value
++                return self.cleaned_data
++            class Meta:
++                model = PublicationNoChoicesDefault
++                fields = ('name',)
++        # Field omitted from POST data; cleaned_data='0' should overwrite model default.
++        form = NameForm({})
++        form.mocked_value = '0'
++        obj = form.save(commit=False)
++        assert obj.name == '0'

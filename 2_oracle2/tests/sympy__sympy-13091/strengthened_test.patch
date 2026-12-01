@@ -1,0 +1,295 @@
+diff --git a/sympy/core/tests/test_rich_comparisons_custom.py b/sympy/core/tests/test_rich_comparisons_custom.py
+new file mode 100644
+index 000000000..777e048f6
+--- /dev/null
++++ b/sympy/core/tests/test_rich_comparisons_custom.py
+@@ -0,0 +1,289 @@
++from sympy import Basic, Integer, Float, Rational, Number, oo, zoo, nan, pi
++from sympy.utilities.pytest import raises
++
++def test_basic_with_unknown_type_symmetric_equality_and_inequality():
++    class Foo(object):
++        # unaware of Basic; equality is unknown
++        def __eq__(self, other):
++            return NotImplemented
++        def __ne__(self, other):
++            return NotImplemented
++
++    b = Basic()
++    foo = Foo()
++
++    # Both sides should see equality as False (NotImplemented from both -> False)
++    assert not (b == foo)
++    assert not (foo == b)
++
++    # Inequality should be True symmetrically
++    assert b != foo
++    assert foo != b
++
++def test_basic_delegates_to_other_when_other_knows_basic():
++    class KnowsBasic(object):
++        def __eq__(self, other):
++            if isinstance(other, Basic):
++                return True
++            return NotImplemented
++        def __ne__(self, other):
++            return not self == other
++
++    b = Basic()
++    k = KnowsBasic()
++
++    # Since Basic.__eq__ returns NotImplemented on unknowns, it should delegate to KnowsBasic.__eq__
++    assert b == k
++    assert k == b
++    assert not (b != k)
++    assert not (k != b)
++
++def test_numbers_with_unknown_type_equality_and_ordering():
++    class Foo(object):
++        # Unknown to sympy Numbers; also doesn't know Numbers
++        def __eq__(self, other):
++            return NotImplemented
++        def __ne__(self, other):
++            return NotImplemented
++
++    ni, nf, nr = Integer(2), Float(2.0), Rational(1, 2)
++    foo = Foo()
++
++    for n in (ni, nf, nr, oo, -oo, zoo, nan):
++        # Equality should be False and symmetric via NotImplemented on both sides
++        assert not (n == foo)
++        assert not (foo == n)
++        assert n != foo
++        assert foo != n
++
++        # All ordering comparisons should raise TypeError for both operand orders
++        raises(TypeError, lambda: n < foo)
++        raises(TypeError, lambda: foo < n)
++        raises(TypeError, lambda: n <= foo)
++        raises(TypeError, lambda: foo <= n)
++        raises(TypeError, lambda: n > foo)
++        raises(TypeError, lambda: foo > n)
++        raises(TypeError, lambda: n >= foo)
++        raises(TypeError, lambda: foo >= n)
++
++def test_numbers_delegation_when_other_knows_numbers():
++    class KnowsNumber(object):
++        def __eq__(self, other):
++            # Equal to any finite Number; not equal to infinities or nans
++            if other in (oo, -oo, zoo, nan):
++                return False
++            if isinstance(other, Number):
++                return True
++            return NotImplemented
++        def __ne__(self, other):
++            return not self == other
++
++    ni, nf, nr = Integer(3), Float(1.5), Rational(7, 5)
++    k = KnowsNumber()
++
++    # Finite numbers compare equal in both directions
++    for n in (ni, nf, nr):
++        assert n == k
++        assert k == n
++        assert not (n != k)
++        assert not (k != n)
++
++    # Infinities and nan compare unequal
++    for n in (oo, -oo, zoo, nan):
++        assert not (n == k)
++        assert not (k == n)
++        assert n != k
++        assert k != n
++
++    # Ordering comparisons should still raise TypeError since custom class doesn't define ordering
++    for n in (ni, nf, nr, oo, -oo, zoo, nan):
++        raises(TypeError, lambda: n < k)
++        raises(TypeError, lambda: k < n)
++        raises(TypeError, lambda: n <= k)
++        raises(TypeError, lambda: k <= n)
++        raises(TypeError, lambda: n > k)
++        raises(TypeError, lambda: k > n)
++        raises(TypeError, lambda: n >= k)
++        raises(TypeError, lambda: k >= n)
++
++def test_both_sides_return_notimplemented_leads_to_false_equality_true_inequality():
++    class NI(object):
++        def __eq__(self, other):
++            return NotImplemented
++        def __ne__(self, other):
++            # Proper __ne__ should delegate to equality, not invert NotImplemented directly
++            return not self == other
++
++    a, b = NI(), NI()
++    assert not (a == b)
++    assert a != b
++
++def test_numbersymbol_relations_symmetry_and_direction():
++    # Choose rationals straddling pi
++    low_r = Rational(3, 1)          # 3 < pi
++    high_r = Rational(22, 7)        # 22/7 > pi (approx 3.142857)
++    f_close = Float('3.14159')      # < pi
++    f_high  = Float('3.1415927')    # > pi
++    # Symmetric checks for rationals
++    for r in (low_r, high_r):
++        assert (r == pi) == (pi == r)
++        assert (r != pi) == (pi != r)
++        assert (r < pi) == (pi > r)
++        assert (r <= pi) == (pi >= r)
++        assert (r > pi) == (pi < r)
++        assert (r >= pi) == (pi <= r)
++    # And for floats
++    for f in (f_close, f_high):
++        assert (f == pi) == (pi == f)
++        assert (f != pi) == (pi != f)
++        assert (f < pi) == (pi > f)
++        assert (f <= pi) == (pi >= f)
++        assert (f > pi) == (pi < f)
++        assert (f >= pi) == (pi <= f)
++
++
++def test_geometry_entity_point_inequality_and_equality():
++    from sympy.geometry import Point
++    p1 = Point(0, 0)
++    p2 = Point(1, 0)
++    p3 = Point(0, 0)
++    # inequality (Entity.__ne__ uses not self == other)
++    assert p1 != p2
++    assert not (p1 != p3)
++    # equality sanity
++    assert p1 == p3
++    assert not (p1 == p2)
++
++def test_tensor_array_equality_and_inequality():
++    from sympy.tensor.array import Array
++    a1 = Array([1, 2, 3], (3,))
++    a2 = Array([1, 2, 3], (3,))
++    a3 = Array([1, 2, 4], (3,))
++    assert a1 == a2
++    assert not (a1 != a2)
++    assert a1 != a3
++    assert not (a1 == a3)
++
++def test_domains_equality_and_inequality():
++    from sympy.polys.domains import QQ, ZZ
++    assert QQ != ZZ
++    assert not (QQ == ZZ)
++    assert QQ == QQ
++    assert not (QQ != QQ)
++
++def test_monomials_equality_and_inequality():
++    from sympy.polys.monomials import Monomial
++    from sympy import symbols
++    x, y = symbols('x y')
++    m1 = Monomial((1, 0), (x, y))
++    m2 = Monomial((1, 0), (x, y))
++    m3 = Monomial((0, 1), (x, y))
++    assert m1 == m2
++    assert not (m1 != m2)
++    assert m1 != m3
++    assert not (m1 == m3)
++
++def test_polytools_poly_ne_and_eq_function():
++    from sympy import Poly, symbols
++    x = symbols('x')
++    p1 = Poly(x**2 + 1, x)
++    p2 = Poly(x**2 + 1, x)
++    p3 = Poly(x**2, x)
++    # __ne__ implemented as not f == g
++    assert not (p1 != p2)
++    assert p1 != p3
++    # eq(strict=False) uses f == g
++    assert p1.eq(p2)
++    assert not p1.eq(p3)
++
++def test_rings_polyelement_inequality():
++    from sympy.polys.rings import ring
++    from sympy.polys.domains import ZZ
++    R, x = ring('x', ZZ)
++    p1 = x
++    p2 = R.one
++    assert p1 != p2
++    assert not (p1 == p2)
++    # also equality with itself
++    assert p1 == p1
++    assert not (p1 != p1)
++
++def test_numbers_float_vs_rational_relations_evalf_and_rational_relations():
++    # Float comparisons with Rational should evalf the Rational
++    f = Float('1.25')
++    r = Rational(5, 4)  # 1.25
++    # equality check
++    assert (f == r) == (r == f)
++    assert (f != r) == (r != f)
++    # relational ops both directions to trigger evalf and rational paths
++    assert (f <= r) == (r >= f)
++    assert (f >= r) == (r <= f)
++    # Using slightly different values to ensure strict inequality
++    f2 = Float('1.3')
++    r2 = Rational(13, 10)  # 1.3
++    # cross comparisons
++    assert (f2 < r2) == (r2 > f2)
++    assert (f2 <= r2) == (r2 >= f2)
++    assert (f2 > r) == (r < f2)
++    assert (f2 >= r) == (r <= f2)
++
++
++def test_rational_vs_rational_relations_trigger_internal_paths():
++    from sympy import Rational
++    r1 = Rational(2, 3)
++    r2 = Rational(3, 4)
++    # Exercise all relational directions
++    assert (r1 < r2) == (r2 > r1)
++    assert (r1 <= r2) == (r2 >= r1)
++    assert (r1 > r2) == (r2 < r1)
++    assert (r1 >= r2) == (r2 <= r1)
++    # Equal rationals
++    r3 = Rational(6, 9)  # equals 2/3
++    assert (r1 == r3) and not (r1 != r3)
++    assert not (r1 < r3) and not (r1 > r3)
++    assert (r1 <= r3) and (r1 >= r3)
++
++def test_rational_lhs_vs_float_relations():
++    from sympy import Rational, Float
++    r = Rational(3, 4)  # 0.75
++    f_small = Float('0.5')
++    f_equal = Float('0.75')
++    f_large = Float('1.0')
++    # r compared to Floats should work for all relations
++    assert r > f_small
++    assert r >= f_small
++    assert not (r < f_small)
++    assert not (r <= f_small)
++    assert r == f_equal
++    assert not (r != f_equal)
++    assert r < f_large
++    assert r <= f_large
++    assert not (r > f_large)
++    assert not (r >= f_large)
++
++
++def test_polyclasses_relational_ops_unify():
++    from sympy import Poly, symbols
++    from sympy.core.relational import StrictLessThan, LessThan, StrictGreaterThan, GreaterThan
++    x = symbols('x')
++    p1 = Poly(x, x)
++    p2 = Poly(x**2, x)
++    # Ensure relational ops produce Relational instances without evaluating truth
++    r_lt = (p1 < p2)
++    r_le = (p1 <= p2)
++    r_gt = (p2 > p1)
++    r_ge = (p2 >= p1)
++    assert isinstance(r_lt, StrictLessThan)
++    assert isinstance(r_le, LessThan)
++    assert isinstance(r_gt, StrictGreaterThan)
++    assert isinstance(r_ge, GreaterThan)
++    # Reflexive comparisons also yield relational instances
++    rr_lt = (p1 < p1)
++    rr_le = (p1 <= p1)
++    rr_gt = (p1 > p1)
++    rr_ge = (p1 >= p1)
++    assert isinstance(rr_lt, StrictLessThan)
++    assert isinstance(rr_le, LessThan)
++    assert isinstance(rr_gt, StrictGreaterThan)
++    assert isinstance(rr_ge, GreaterThan)
++

@@ -1,0 +1,160 @@
+diff --git a/sympy/utilities/tests/test_codegen_unused_array_args.py b/sympy/utilities/tests/test_codegen_unused_array_args.py
+new file mode 100644
+index 000000000..a85aa9055
+--- /dev/null
++++ b/sympy/utilities/tests/test_codegen_unused_array_args.py
+@@ -0,0 +1,154 @@
++from sympy import MatrixSymbol, symbols, S
++from sympy.utilities.codegen import CCodeGen, codegen
++
++def _gen_src(name, expr, args):
++    gen = CCodeGen()
++    res = codegen((name, expr), code_gen=gen, header=False, empty=False, argument_sequence=args)
++    return res[0][1]
++
++def test_ccode_unused_matrixsymbol_vector_arg():
++    x = MatrixSymbol('x', 2, 1)
++    source = _gen_src("test_vec_unused", S.One, (x,))
++    # Ensure function exists and x appears as pointer-typed argument
++    assert "test_vec_unused(" in source
++    assert "double *x" in source
++
++def test_ccode_unused_matrixsymbol_matrix_arg():
++    A = MatrixSymbol('A', 3, 4)
++    source = _gen_src("test_mat_unused", S.One, (A,))
++    assert "test_mat_unused(" in source
++    assert "double *A" in source
++
++def test_ccode_mixed_used_and_unused_array_args():
++    x = MatrixSymbol('x', 2, 1)
++    y = MatrixSymbol('y', 2, 1)
++    expr = x[0, 0]  # depends only on x, y is unused
++    source = _gen_src("test_mixed", expr, (x, y))
++    assert "test_mixed(" in source
++    assert "double *x" in source
++    assert "double *y" in source
++
++def test_ccode_multiple_unused_array_args_order_and_types():
++    v = MatrixSymbol('v', 5, 1)
++    w = MatrixSymbol('w', 1, 7)
++    M = MatrixSymbol('M', 2, 2)
++    source = _gen_src("test_multi_unused", S.One, (v, w, M))
++    assert "test_multi_unused(" in source
++    # Verify all appear and are pointer-typed (order-agnostic)
++    for name in ("v", "w", "M"):
++        assert f"double *{name}" in source
++
++def test_ccode_scalar_and_unused_array_args_mix():
++    a = symbols('a')
++    x = MatrixSymbol('x', 3, 1)
++    expr = a + 2
++    source = _gen_src("test_scalar_array_mix", expr, (a, x))
++    assert "test_scalar_array_mix(" in source
++    assert "double a" in source
++    assert "double *x" in source
++
++def test_ccode_cse_with_list_of_equalities_and_unused_array_arg():
++    # Two outputs share a common subexpression; include an unused array arg
++    from sympy import Eq
++    a, b = symbols('a b')
++    A = MatrixSymbol('A', 2, 2)
++    out1, out2 = symbols('out1 out2')
++    # Create a common subexpression a+b+a to trigger CSE
++    exprs = [Eq(out1, a + b + a), Eq(out2, a + b + a)]
++    gen = CCodeGen()
++    (fname, code), (hname, header) = codegen(
++        ('fun_cse', exprs), code_gen=gen, header=False, empty=False,
++        argument_sequence=(a, b, A, out1, out2))
++    # Presence checks, order-agnostic
++    assert "fun_cse(" in code
++    assert "double a" in code
++    assert "double b" in code
++    assert "double *A" in code  # unused array arg must be pointer-typed
++    assert "double *out1" in code
++    assert "double *out2" in code
++def test_ccode_list_of_equalities_cse_path_and_unused_array_arg():
++    from sympy import Eq
++    a, b = symbols('a b')
++    A = MatrixSymbol('A', 2, 2)
++    out1, out2 = symbols('out1 out2')
++    exprs = [Eq(out1, a*b + a*b), Eq(out2, a*b + a*b)]
++    gen = CCodeGen()
++    (fname, code), (hname, header) = codegen(
++        ('fun_cse2', exprs), code_gen=gen, header=False, empty=False,
++        argument_sequence=(a, b, A, out1, out2))
++    assert "fun_cse2(" in code
++    assert "double a" in code
++    assert "double b" in code
++    assert "double *A" in code
++    assert "double *out1" in code
++    assert "double *out2" in code
++def test_ccode_indexed_assignment_dimensions_and_pointers():
++    # Exercise Idx-based dimensions and pointer typing for Indexed arrays
++    from sympy import Eq, symbols
++    from sympy.tensor import IndexedBase, Idx
++    n = symbols('n', integer=True)
++    x = IndexedBase('x')
++    y = IndexedBase('y')
++    i = Idx('i', n)
++    (f_c, code), (f_h, interface) = codegen(('copy_vec2', Eq(y[i], x[i])), "C99", "file", header=False, empty=False)
++    assert "copy_vec2(" in code
++    assert "double *x" in code
++    assert "double *y" in code
++    # Dimension parameter should also be present
++    assert "int n" in code
++
++def test_ccode_list_equalities_cse_generates_output_args():
++    # CSE over a list of Equalities should work and produce output arguments
++    from sympy import Eq
++    a, b = symbols('a b')
++    out1, out2 = symbols('out1 out2')
++    exprs = [Eq(out1, a + b + a), Eq(out2, a + b + a)]
++    gen = CCodeGen()
++    (f_c, code), (f_h, interface) = codegen(('fun_cse_list', exprs), code_gen=gen, header=False, empty=False)
++    assert "fun_cse_list(" in code
++    assert "double a" in code and "double b" in code
++    assert "double *out1" in code and "double *out2" in code
++
++def test_ccode_single_equality_cse():
++    # CSE on a single Equality path should be exercised
++    from sympy import Eq
++    a, b = symbols('a b')
++    out = symbols('out')
++    expr = Eq(out, a + b + a)
++    gen = CCodeGen()
++    (f_c, code), _ = codegen(('fun_cse_eq', expr), code_gen=gen, header=False, empty=False)
++    assert "fun_cse_eq(" in code
++    assert "double a" in code and "double b" in code
++    assert "double *out" in code
++
++def test_ccode_matrix_expression_output_placeholder():
++    # Matrix-valued expression should generate an auto-named output argument with dimensions
++    from sympy import ImmutableMatrix
++    a, b = symbols('a b')
++    M = ImmutableMatrix([[a, b], [b, a]])
++    gen = CCodeGen()
++    (f_c, code), _ = codegen(('fun_mat_expr', M), code_gen=gen, header=False, empty=False)
++    assert "fun_mat_expr(" in code
++    # The autogenerated name begins with out_
++    assert "double *out_" in code
++
++def test_ccode_scalar_expr_cse_path():
++    # Non-Equality scalar expression path with CSE
++    a, b = symbols('a b')
++    expr = a + b + a
++    gen = CCodeGen()
++    (f_c, code), _ = codegen(('fun_scalar_cse', expr), code_gen=gen, header=False, empty=False)
++    assert "fun_scalar_cse(" in code
++    assert "double a" in code and "double b" in code
++
++
++def test_ccode_matrixsymbol_lhs_output_dims_and_pointers():
++    # MatrixSymbol on LHS of Equality should create an output argument with dimensions
++    from sympy import Eq
++    M = MatrixSymbol('M', 2, 3)
++    X = MatrixSymbol('X', 2, 3)
++    (f_c, code), (f_h, header) = codegen(('assign_M', Eq(M, X)), code_gen=CCodeGen(), header=False, empty=False)
++    assert "assign_M(" in code
++    # Both M (output) and X (input) should be pointer-typed
++    assert "double *M" in code
++    assert "double *X" in code

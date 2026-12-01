@@ -1,0 +1,183 @@
+diff --git a/sympy/sets/tests/test_imageset_intersect_reals_extra.py b/sympy/sets/tests/test_imageset_intersect_reals_extra.py
+new file mode 100644
+index 0000000000..2f0e4bd8ec
+--- /dev/null
++++ b/sympy/sets/tests/test_imageset_intersect_reals_extra.py
+@@ -0,0 +1,177 @@
++from sympy import S, I, Lambda, FiniteSet, Intersection, Intersection
++from sympy.sets.fancysets import ImageSet
++from sympy.abc import n
++
++def test_imageset_intersect_reals_membership_bug():
++    # Original bug reproduction and correct behavior
++    S1 = ImageSet(Lambda(n, n + (n - 1)*(n + 1)*I), S.Integers)
++    assert (2 in S1) is False
++    inter = S1.intersect(S.Reals)
++    # It used to incorrectly claim 2 ∈ S1 ∩ Reals; correct is False
++    assert (2 in inter) is False
++    # Resulting real images should be from n = -1, 1 giving values -1, 1
++    assert inter == FiniteSet(-1, 1)
++
++def test_imageset_intersect_reals_linear_variants_and_domains():
++    # Linear factor combinations and different domains
++    im = (n - 1)*(n + S.Half)
++    # Integers domain: only n=1 satisfies im=0
++    iset = ImageSet(Lambda(n, n + im*I), S.Integers).intersect(S.Reals)
++    assert iset == FiniteSet(1)
++    # Naturals0 domain with extra factor (n+1)
++    iset2 = ImageSet(Lambda(n, n + im*(n + 1)*I), S.Naturals0).intersect(S.Reals)
++    assert iset2 == FiniteSet(1)
++
++def test_imageset_intersect_reals_nonlinear_im_condition_membership():
++    # Nonlinear imaginary part should fall back to a ConditionSet for indices
++    im = (n - 1)*(n + S.Half)
++    inter = ImageSet(Lambda(n, n/2 + im.expand()*I), S.Integers).intersect(S.Reals)
++    # We don't overfit to a specific structural representation; check membership instead.
++    # The only integer root from im=0 is n=1 -> image value 1/2 should be in the set.
++    assert (S.Half in inter) is True
++    # A non-solution value should not be in the set
++    assert (S(3)/2 in inter) is False
++
++def test_imageset_intersect_reals_denominators_and_cancellation():
++    # Denominator removal from full expression should exclude invalid indices
++    im = (n - 1)*(n + S.Half)
++    # Here im*(n+1) gives integer roots at n=1 and n=-1
++    # Real part has a tricky denominator n/(1/n - 1) that simplifies to -n**2/(n-1)
++    inter = ImageSet(Lambda(n, n/(1/n - 1) + im*(n + 1)*I), S.Integers).intersect(S.Reals)
++    # n=1 should be excluded (division by zero), n=-1 gives value 1/2
++    assert inter == FiniteSet(S.Half)
++
++    # Cancellation with imaginary denominator and additional real-part denominator
++    inter2 = ImageSet(Lambda(n, n/(n - 6) + (n - 3)*(n + 1)*I/(2*n + 2)), S.Integers).intersect(S.Reals)
++    # Only n=3 is valid -> image value -1
++    assert inter2 == FiniteSet(-1)
++
++    # Additional denominator from real part removes remaining candidates -> empty
++    inter3 = ImageSet(Lambda(n, n/(n**2 - 9) + (n - 3)*(n + 1)*I/(2*n + 2)), S.Integers).intersect(S.Reals)
++    assert inter3 is S.EmptySet
++
++def test_imageset_intersect_reals_numer_does_not_create_spurious_solution():
++    # If im = (n-2)/(n-2), numer(im) = (n-2) would suggest n=2 but
++    # denominator exclusion should remove it, leaving no real images.
++    inter = ImageSet(Lambda(n, n + I*(n - 2)/(n - 2)), S.Integers).intersect(S.Reals)
++    assert inter is S.EmptySet
++from sympy import Interval, symbols, pi, Dummy
++from sympy.sets.fancysets import ComplexRegion, Range
++from sympy.sets.sets import ProductSet
++
++def test_complexregion_polar_polar_intersection_and_reals_projection():
++    # Polar-polar intersection triggers new_r_interval = Intersection(r1, r2)
++    r1 = Interval(1, 3)
++    r2 = Interval(2, 4)
++    th1 = Interval(0, 2*pi)
++    th2 = Interval(0, 2*pi)
++    cr1 = ComplexRegion(r1*th1, polar=True)
++    cr2 = ComplexRegion(r2*th2, polar=True)
++    inter = cr1.intersect(cr2)
++    assert isinstance(inter, ComplexRegion)
++    # Intersecting radii should give [2,3], angles unchanged
++    assert inter.a_interval == Interval(2, 3)
++    assert (0 in inter.b_interval) and (pi in inter.b_interval)
++
++    # Intersect polar ComplexRegion with Reals. When theta includes 0 and pi,
++    # projection should include r and -r, hitting the ImageSet(Lambda(x, -x), ...)
++    r = Interval(0, 2)
++    theta = FiniteSet(0, pi)
++    cr = ComplexRegion(r*theta, polar=True)
++    real_axis = cr.intersect(S.Reals)
++    # Should cover both positive and negative radii to reals
++    assert -2 in real_axis and 2 in real_axis and 0 in real_axis
++
++def test_range_interval_symbolic_boundary_early_return_and_numeric_trimming():
++    # Symbolic interval endpoints cause early return in Range-Interval intersection
++    x = symbols('x')
++    rng = Range(0, 10, 2)
++    res = rng.intersect(Interval(x, 5))
++    assert res == Intersection(rng, Interval(x, 5))
++    # Numeric endpoints trim to intersection with same step, then reduce to Range
++    res2 = rng.intersect(Interval(1, 8))
++    # Range of even numbers intersected with [1,8] should be {2,4,6,8}
++    assert isinstance(res2, Range)
++    assert list(res2) == [2, 4, 6, 8]
++
++def test_range_range_diophantine_alignment_reversal_and_infinite_ends():
++    # Ranges with different steps that overlap only at certain points
++    r1 = Range(0, 20, 6)   # 0,6,12,18
++    r2 = Range(3, 25, 9)   # 3,12,21
++    inter = r1.intersect(r2)
++    # Intersection should be {12}
++    assert isinstance(inter, Range) or isinstance(inter, FiniteSet)
++    if isinstance(inter, Range):
++        assert list(inter) == [12]
++    else:
++        assert inter == FiniteSet(12)
++    # Negative step reversal handling
++    r3 = Range(20, -1, -5)  # 20,15,10,5,0
++    r4 = Range(-5, 26, 10)  # -5,5,15,25
++    inter2 = r3.intersect(r4)  # 5,15
++    assert isinstance(inter2, Range)
++    assert list(inter2) == [5, 15]
++    # No-solution (diophantine) when parity prevents overlap
++    r5 = Range(0, 10, 2)   # even
++    r6 = Range(1, 10, 4)   # 1,5,9
++    inter3 = r5.intersect(r6)
++    assert inter3 is S.EmptySet
++    # Infinite starts handling:
++    # Two-sided infinite Range with step 1 intersects any Range to give the other Range
++    r_all = Range(S.NegativeInfinity, S.Infinity, 1)
++    r7 = Range(-10, 11, 3)
++    inter4 = r_all.intersect(r7)
++    assert inter4 == r7
++
++def test_imageset_interval_inverter_and_range_conversion():
++    # ImageSet over Integers with linear real function, intersect with interval
++    x = Dummy('x', integer=True)
++    iset = ImageSet(Lambda(x, 2*x + 1), S.Integers)  # odd integers
++    # Intersect with a real interval; inverter should be invert_real, get finite bounds
++    inter = iset.intersect(Interval(0, 6))
++    # Resulting FiniteSet of odd integers in [0,6]
++    assert inter == FiniteSet(1, 3, 5)
++
++def test_productset_intersection_zip_components():
++    # ProductSet intersection computed component-wise
++    A = FiniteSet(1, 2, 3)
++    B = FiniteSet('a', 'b')
++    C = FiniteSet(2, 3, 4)
++    D = FiniteSet('b', 'c')
++    ps1 = ProductSet(A, B)
++    ps2 = ProductSet(C, D)
++    inter = ps1.intersect(ps2)
++    assert isinstance(inter, ProductSet)
++    # Should be {(2,'b'), (3,'b')}
++    assert (2, 'b') in inter and (3, 'b') in inter
++    assert (1, 'a') not in inter and (4, 'c') not in inter
++
++def test_imageset_interval_inverter_complex_returns_none():
++    # Complex-valued function leads to invert_complex branch and non-FiniteSet inverses
++    inter = ImageSet(Lambda(n, n + I), S.Integers).intersect(Interval(0, 1))
++    # Depending on inverter behavior, accept unevaluated or empty
++    assert (inter is None) or (inter is S.EmptySet)
++def test_imageset_intersect_reals_noninteger_index_solutions_retained():
++    # Non-integer roots of the imaginary part should be retained when the indexing domain allows them
++    inter = ImageSet(Lambda(n, n + (n - S.Half)*I), S.Rationals).intersect(S.Reals)
++    assert inter == FiniteSet(S.Half)
++    # Two non-integer roots; both should appear in the real intersection
++    inter2 = ImageSet(Lambda(n, n + ((n - S.Half)*(n - S(3)/2))*I), S.Rationals).intersect(S.Reals)
++    assert inter2 == FiniteSet(S.Half, S(3)/2)
++    # Over real domain as well, the non-integer root should be kept
++    inter3 = ImageSet(Lambda(n, n + (n - S.Half)*I), S.Reals).intersect(S.Reals)
++    assert inter3 == FiniteSet(S.Half)
++
++
++
++
++
++def test_imageset_intersect_reals_im_zero_denominator_excludes_index():
++    # Imaginary part is zero; denominator in the original expression should exclude n=1 from base set.
++    inter = ImageSet(Lambda(n, n/(n - 1) + 0*I), S.Integers).intersect(S.Reals)
++    assert isinstance(inter, ImageSet)
++    # The base set should exclude the index n=1 that makes the denominator zero.
++    assert (1 in inter.base_sets[0]) is False
++    # A valid index like n=2 should remain.
++    assert (2 in inter.base_sets[0]) is True
++

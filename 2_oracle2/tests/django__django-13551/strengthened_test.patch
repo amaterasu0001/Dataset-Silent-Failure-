@@ -1,0 +1,146 @@
+diff --git a/tests/auth_tests/test_password_reset_token_email.py b/tests/auth_tests/test_password_reset_token_email.py
+new file mode 100644
+index 0000000000..ee7787b4da
+--- /dev/null
++++ b/tests/auth_tests/test_password_reset_token_email.py
+@@ -0,0 +1,140 @@
++from datetime import datetime, timedelta
++
++from django.conf import settings
++from django.contrib.auth.models import User
++from django.contrib.auth.tokens import PasswordResetTokenGenerator
++from django.test import TestCase
++
++# Import a custom user model that defines a non-standard EMAIL_FIELD.
++from .models.with_custom_email_field import CustomEmailField
++
++
++class PasswordResetTokenEmailBehaviorTests(TestCase):
++    def setUp(self):
++        self.generator = PasswordResetTokenGenerator()
++
++    def test_token_invalidated_when_email_changes_value_to_value(self):
++        user = User.objects.create_user('email_change_user1', 'a1@example.com', 'pw')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        user.email = 'a2@example.com'
++        user.save(update_fields=['email'])
++        self.assertIs(self.generator.check_token(user, token), False)
++
++    def test_token_invalidated_when_email_changes_empty_to_value(self):
++        # Built-in User allows blank emails (blank=True), so start with empty string.
++        user = User.objects.create_user('email_change_user2', '', 'pw')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        user.email = 'nonempty@example.com'
++        user.save(update_fields=['email'])
++        self.assertIs(self.generator.check_token(user, token), False)
++
++    def test_token_invalidated_when_email_changes_value_to_empty(self):
++        user = User.objects.create_user('email_change_user3', 'filled@example.com', 'pw')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        user.email = ''
++        user.save(update_fields=['email'])
++        self.assertIs(self.generator.check_token(user, token), False)
++
++    def test_token_not_invalidated_by_unrelated_field_change(self):
++        user = User.objects.create_user('unrelated_change', 'same@example.com', 'pw')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        # Change an unrelated field (first_name).
++        user.first_name = 'NewName'
++        user.save(update_fields=['first_name'])
++        self.assertIs(self.generator.check_token(user, token), True)
++        # Change username as well (still unrelated to token hash).
++        user.username = 'unrelated_change_renamed'
++        user.save(update_fields=['username'])  # type: ignore[call-arg]  # keep simple API usage
++        self.assertIs(self.generator.check_token(user, token), True)
++
++    def test_token_invalidated_when_last_login_changes(self):
++        user = User.objects.create_user('last_login_change', 'll@example.com', 'pw')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        # Simulate a login update that removes microseconds and tzinfo in hash logic.
++        user.last_login = datetime.now()
++        user.save(update_fields=['last_login'])
++        self.assertIs(self.generator.check_token(user, token), False)
++
++    def test_token_invalidated_when_password_changes(self):
++        user = User.objects.create_user('password_change', 'pc@example.com', 'pw')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        user.set_password('newpw')
++        user.save(update_fields=['password'])
++        self.assertIs(self.generator.check_token(user, token), False)
++
++    def test_token_may_become_valid_again_if_email_reverted(self):
++        """
++        Document current behavior: if the email is reverted to the original value,
++        the original token becomes valid again since the hash inputs match.
++        """
++        user = User.objects.create_user('email_revert', 'orig@example.com', 'pw')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        user.email = 'changed@example.com'
++        user.save(update_fields=['email'])
++        self.assertIs(self.generator.check_token(user, token), False)
++        user.email = 'orig@example.com'
++        user.save(update_fields=['email'])
++        self.assertIs(self.generator.check_token(user, token), True)
++
++    def test_token_respects_timeout_with_email_changes(self):
++        # Ensure timeout logic still applies even if email changes in the meantime.
++        user = User.objects.create_user('timeout_email_change', 't1@example.com', 'pw')
++        now = datetime.now()
++        gen_now = PasswordResetTokenGenerator()
++        # Monkeypatch the instance's _now method for deterministic behavior.
++        gen_now._now = lambda: now  # type: ignore[assignment]
++        token = gen_now.make_token(user)
++
++        # Change email before checking at exactly timeout seconds.
++        user.email = 't2@example.com'
++        user.save(update_fields=['email'])
++
++        gen_at_timeout = PasswordResetTokenGenerator()
++        gen_at_timeout._now = lambda: now + timedelta(seconds=settings.PASSWORD_RESET_TIMEOUT)  # type: ignore[assignment]
++        # Email change invalidates regardless of timeout.
++        self.assertIs(gen_at_timeout.check_token(user, token), False)
++
++
++class PasswordResetTokenCustomEmailFieldTests(TestCase):
++    def setUp(self):
++        self.generator = PasswordResetTokenGenerator()
++
++    def test_token_invalidated_when_custom_email_field_changes(self):
++        user = CustomEmailField.objects.create_user('custom_email_user', 'pw', 'a1@example.com')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        # Change the custom email field and ensure invalidation.
++        user.email_address = 'a2@example.com'
++        user.save(update_fields=['email_address'])
++        self.assertIs(self.generator.check_token(user, token), False)
++
++    def test_token_not_invalidated_by_unrelated_field_change_custom_model(self):
++        user = CustomEmailField.objects.create_user('custom_unrelated', 'pw', 'same@example.com')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        user.username = 'custom_unrelated_renamed'
++        user.save(update_fields=['username'])
++        self.assertIs(self.generator.check_token(user, token), True)
++
++    def test_token_invalidated_when_last_login_changes_custom_model(self):
++        user = CustomEmailField.objects.create_user('custom_lastlogin', 'pw', 'cl@example.com')
++        token = self.generator.make_token(user)
++        self.assertIs(self.generator.check_token(user, token), True)
++        user.last_login = datetime.now()
++        user.save(update_fields=['last_login'])
++        self.assertIs(self.generator.check_token(user, token), False)
++
++
++if __name__ == "__main__":
++    # Allow running this single module directly via Django's test runner.
++    import sys
++    from django.core.management import execute_from_command_line
++    argv = [sys.argv[0], "test", "auth_tests.test_password_reset_token_email"]
++    execute_from_command_line(argv)

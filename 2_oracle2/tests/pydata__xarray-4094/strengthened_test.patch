@@ -1,0 +1,135 @@
+diff --git a/xarray/tests/test_unstack_roundtrip_single_dim.py b/xarray/tests/test_unstack_roundtrip_single_dim.py
+new file mode 100644
+index 00000000..663219a3
+--- /dev/null
++++ b/xarray/tests/test_unstack_roundtrip_single_dim.py
+@@ -0,0 +1,129 @@
++import numpy as np
++import pandas as pd
++import pytest
++import xarray as xr
++from xarray.testing import assert_identical
++
++
++def test_roundtrip_single_dim_vars():
++    # Regression test: single-dimension variables round-trip should work (GH4049)
++    arr = xr.DataArray(np.arange(3), coords=[("x", [0, 1, 2])])
++    data = xr.Dataset({"a": arr, "b": arr})
++    stacked = data.to_stacked_array("y", sample_dims=["x"])
++    unstacked = stacked.to_unstacked_dataset("y")
++    assert_identical(unstacked, data)
++
++
++def test_roundtrip_single_dim_with_scalar_coord_and_no_y_coord_leak():
++    # Ensure scalar coords are preserved and 'y' coordinate is dropped after unstacking
++    arr = xr.DataArray(np.arange(3), dims=["x"], coords={"x": [0, 1, 2], "c": 42})
++    data = xr.Dataset({"a": arr, "b": arr})
++    stacked = data.to_stacked_array("y", sample_dims=["x"])
++    unstacked = stacked.to_unstacked_dataset("y")
++    assert_identical(unstacked, data)
++    # 'y' must not leak as a coord in the unstacked dataset
++    assert "y" not in unstacked.coords
++    # scalar coord preserved
++    assert "c" in unstacked.coords
++    assert unstacked.coords["c"].item() == 42
++
++
++def test_roundtrip_single_dim_with_level_argument():
++    # Level can be provided as index or name; both should work
++    arr = xr.DataArray(np.arange(4), dims=["x"], coords={"x": [10, 11, 12, 13]})
++    data = xr.Dataset({"a": arr, "b": arr})
++    stacked = data.to_stacked_array("feature", sample_dims=["x"])
++    unstacked0 = stacked.to_unstacked_dataset("feature", level=0)
++    # Avoid hardcoding the level name by introspecting the index
++    level_name = stacked.indexes["feature"].names[0]
++    unstacked_name = stacked.to_unstacked_dataset("feature", level=level_name)
++    assert_identical(unstacked0, data)
++    assert_identical(unstacked_name, data)
++
++
++def test_to_unstacked_dataset_raises_when_dim_not_stacked():
++    # If the target dim is not a MultiIndex, raise ValueError
++    arr = xr.DataArray(np.arange(6).reshape(3, 2), dims=["x", "y"], coords={"x": [0, 1, 2], "y": [0, 1]})
++    with pytest.raises(ValueError):
++        arr.to_unstacked_dataset("y")
++
++
++def test_roundtrip_single_dim_indexing_one_sample():
++    # After isel on sample dim, unstacking should return 0-D variables that match isel of original data
++    arr = xr.DataArray(np.arange(3), coords=[("x", [0, 1, 2])])
++    data = xr.Dataset({"a": arr, "b": arr})
++    stacked = data.to_stacked_array("y", sample_dims=["x"])
++    # Select one sample along 'x' so resulting DataArray has only 'y' dim
++    x0_unstacked = stacked.isel(x=0).to_unstacked_dataset("y")
++    d0 = data.isel(x=0)
++    assert_identical(x0_unstacked, d0)
++
++
++def test_roundtrip_single_dim_dtype_upcast():
++    # When stacking variables with different dtypes, the stacked array will upcast.
++    # Unstacked variables inherit the stacked dtype; values must be preserved.
++    arr_int = xr.DataArray(np.arange(3, dtype=np.int64), coords=[("x", [0, 1, 2])])
++    arr_float = xr.DataArray(np.arange(3, dtype=np.float64), coords=[("x", [0, 1, 2])])
++    data = xr.Dataset({"a": arr_int, "b": arr_float})
++    stacked = data.to_stacked_array("y", sample_dims=["x"])
++    unstacked = stacked.to_unstacked_dataset("y")
++
++    # Values preserved (allowing dtype casting)
++    assert np.array_equal(unstacked["a"].values, data["a"].values.astype(unstacked["a"].dtype))
++    assert np.array_equal(unstacked["b"].values, data["b"].values.astype(unstacked["b"].dtype))
++
++    # Both variables should have the same dtype as the stacked array; it should be a floating dtype
++    assert unstacked["a"].dtype == stacked.dtype
++    assert unstacked["b"].dtype == stacked.dtype
++    assert np.issubdtype(stacked.dtype, np.floating)
++
++
++def test_roundtrip_mixed_dimensionality_single_and_two_dim():
++    # Mixed dimensionality: one variable 2D, one variable 1D; sample_dim is the common 1D
++    arr2d = xr.DataArray(
++        np.arange(6).reshape(3, 2),
++        dims=["x", "w"],
++        coords={"x": [0, 1, 2], "w": [10, 11]},
++    )
++    arr1d = xr.DataArray(np.arange(3), dims=["x"], coords={"x": [0, 1, 2]})
++    data = xr.Dataset({"a": arr2d, "b": arr1d})
++    stacked = data.to_stacked_array("y", sample_dims=["x"])
++    unstacked = stacked.to_unstacked_dataset("y")
++    assert_identical(unstacked, data)
++
++
++def test_roundtrip_single_dim_with_different_new_dim_name():
++    arr = xr.DataArray(np.arange(5), dims=["x"], coords={"x": [0, 1, 2, 3, 4]})
++    data = xr.Dataset({"foo": arr, "bar": arr})
++    stacked = data.to_stacked_array("stacked_dim", sample_dims=["x"])
++    unstacked = stacked.to_unstacked_dataset("stacked_dim")
++    assert_identical(unstacked, data)
++
++def test_to_unstacked_dataset_respects_nonzero_level_argument():
++    # Create variables that share an extra non-sample dim so the stacked index has multiple levels
++    arr2d = xr.DataArray(
++        np.arange(6).reshape(3, 2),
++        dims=["x", "w"],
++        coords={"x": [0, 1, 2], "w": ["u", "v"]},
++    )
++    data = xr.Dataset({"a": arr2d, "b": arr2d})
++    stacked = data.to_stacked_array("feature", sample_dims=["x"])
++
++    # Ensure the stacked coord is a MultiIndex with the expected level names
++    mi = stacked.indexes["feature"]
++    assert isinstance(mi, pd.MultiIndex)
++    assert mi.nlevels == 2
++    assert set(mi.names) == {"variable", "w"}
++
++    # Unstack using the second level ('w'); variables should be named by 'w' values
++    ds_by_w = stacked.to_unstacked_dataset("feature", level="w")
++    assert set(ds_by_w.data_vars) == {"u", "v"}
++
++    # Each variable should have remaining dims: sample dim and the remaining level ('variable')
++    assert set(ds_by_w["u"].dims) == {"x", "variable"}
++    assert list(ds_by_w["u"]["variable"].values) == ["a", "b"]
++    # And values should match the original data for each w slice
++    np.testing.assert_array_equal(ds_by_w["u"].sel(variable="a").values, data["a"].sel(w="u").values)
++    np.testing.assert_array_equal(ds_by_w["u"].sel(variable="b").values, data["b"].sel(w="u").values)
++    np.testing.assert_array_equal(ds_by_w["v"].sel(variable="a").values, data["a"].sel(w="v").values)
++    np.testing.assert_array_equal(ds_by_w["v"].sel(variable="b").values, data["b"].sel(w="v").values)

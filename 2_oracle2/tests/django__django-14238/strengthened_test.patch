@@ -1,0 +1,247 @@
+diff --git a/tests/model_fields/test_autofield.py b/tests/model_fields/test_autofield.py
+index 646cd2ab0a..25ae8516f3 100644
+--- a/tests/model_fields/test_autofield.py
++++ b/tests/model_fields/test_autofield.py
+@@ -3,7 +3,9 @@ from django.test import SimpleTestCase
+ 
+ from .models import AutoModel, BigAutoModel, SmallAutoModel
+ from .test_integerfield import (
+-    BigIntegerFieldTests, IntegerFieldTests, SmallIntegerFieldTests,
++    BigIntegerFieldTests,
++    IntegerFieldTests,
++    SmallIntegerFieldTests,
+ )
+ 
+ 
+@@ -23,13 +25,75 @@ class SmallAutoFieldTests(SmallIntegerFieldTests):
+ 
+ 
+ class AutoFieldInheritanceTests(SimpleTestCase):
+-
+     def test_isinstance_of_autofield(self):
++        # Basic isinstance() behavior on the concrete built-in classes.
+         for field in (models.BigAutoField, models.SmallAutoField):
+             with self.subTest(field.__name__):
+                 self.assertIsInstance(field(), models.AutoField)
+ 
+-    def test_issubclass_of_autofield(self):
++    def test_issubclass_of_autofield_builtin(self):
++        # Built-in BigAutoField/SmallAutoField must be recognized as subclasses.
+         for field in (models.BigAutoField, models.SmallAutoField):
+             with self.subTest(field.__name__):
+                 self.assertTrue(issubclass(field, models.AutoField))
++
++    def test_issubclass_of_autofield_direct_subclasses(self):
++        # Direct subclasses of BigAutoField/SmallAutoField must also be
++        # recognized as subclasses of AutoField.
++        class MyBigAutoField(models.BigAutoField):
++            pass
++
++        class MySmallAutoField(models.SmallAutoField):
++            pass
++
++        for field in (MyBigAutoField, MySmallAutoField):
++            with self.subTest(field.__name__):
++                self.assertTrue(issubclass(field, models.AutoField))
++                # And isinstance() on an instance must work as well.
++                self.assertIsInstance(field(), models.AutoField)
++
++    def test_issubclass_of_autofield_indirect_subclasses(self):
++        # Indirect subclasses (multiple levels of inheritance) should still
++        # be considered subclasses of AutoField.
++        class MyBigAutoField(models.BigAutoField):
++            pass
++
++        class MySubBigAutoField(MyBigAutoField):
++            pass
++
++        class MySmallAutoField(models.SmallAutoField):
++            pass
++
++        class MySubSmallAutoField(MySmallAutoField):
++            pass
++
++        tests = [
++            MyBigAutoField,
++            MySubBigAutoField,
++            MySmallAutoField,
++            MySubSmallAutoField,
++        ]
++        for field in tests:
++            with self.subTest(field.__name__):
++                self.assertTrue(issubclass(field, models.AutoField))
++                self.assertIsInstance(field(), models.AutoField)
++
++    def test_issubclass_of_autofield_dynamic_type(self):
++        # Dynamically-created subclasses of BigAutoField/SmallAutoField should
++        # also be recognized via issubclass().
++        DynamicBig = type("DynamicBig", (models.BigAutoField,), {})
++        DynamicSmall = type("DynamicSmall", (models.SmallAutoField,), {})
++
++        for field in (DynamicBig, DynamicSmall):
++            with self.subTest(field.__name__):
++                self.assertTrue(issubclass(field, models.AutoField))
++                self.assertIsInstance(field(), models.AutoField)
++
++    def test_non_autofield_not_considered_subclass(self):
++        # A field that doesn't ultimately inherit from AutoField must not be
++        # reported as a subclass of AutoField.
++        class NotAutoField(models.IntegerField):
++            pass
++
++        self.assertFalse(issubclass(NotAutoField, models.AutoField))
++        self.assertNotIsInstance(NotAutoField(), models.AutoField)
+diff --git a/tests/model_options/test_default_pk.py b/tests/model_options/test_default_pk.py
+index b678848916..e7477b12b2 100644
+--- a/tests/model_options/test_default_pk.py
++++ b/tests/model_options/test_default_pk.py
+@@ -4,6 +4,28 @@ from django.test import SimpleTestCase, override_settings
+ from django.test.utils import isolate_apps
+ 
+ 
++# Custom AutoField subclasses used in DEFAULT_AUTO_FIELD tests.
++class MyBigAutoField(models.BigAutoField):
++    pass
++
++
++class MySmallAutoField(models.SmallAutoField):
++    pass
++
++
++class MySubBigAutoField(MyBigAutoField):
++    pass
++
++
++class MySubSmallAutoField(MySmallAutoField):
++    pass
++
++
++# A custom field that does NOT subclass AutoField, used to assert proper error.
++class NotAutoField(models.IntegerField):
++    pass
++
++
+ @isolate_apps('model_options')
+ class TestDefaultPK(SimpleTestCase):
+     @override_settings(DEFAULT_AUTO_FIELD='django.db.models.NonexistentAutoField')
+@@ -99,3 +121,120 @@ class TestDefaultPK(SimpleTestCase):
+ 
+         m2m_pk = M2MModel._meta.get_field('m2m').remote_field.through._meta.pk
+         self.assertIsInstance(m2m_pk, models.SmallAutoField)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='model_options.test_default_pk.MyBigAutoField'
++    )
++    def test_default_auto_field_setting_bigautofield_subclass(self):
++        # Direct subclass of BigAutoField set via DEFAULT_AUTO_FIELD.
++        class Model(models.Model):
++            pass
++
++        self.assertIsInstance(Model._meta.pk, MyBigAutoField)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='model_options.test_default_pk.MySmallAutoField'
++    )
++    def test_default_auto_field_setting_smallautofield_subclass(self):
++        # Direct subclass of SmallAutoField set via DEFAULT_AUTO_FIELD.
++        class Model(models.Model):
++            pass
++
++        self.assertIsInstance(Model._meta.pk, MySmallAutoField)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='model_options.test_default_pk.MySubBigAutoField'
++    )
++    def test_default_auto_field_setting_bigautofield_indirect_subclass(self):
++        # Indirect (multi-level) subclass of BigAutoField.
++        class Model(models.Model):
++            pass
++
++        self.assertIsInstance(Model._meta.pk, MySubBigAutoField)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='model_options.test_default_pk.MySubSmallAutoField'
++    )
++    def test_default_auto_field_setting_smallautofield_indirect_subclass(self):
++        # Indirect (multi-level) subclass of SmallAutoField.
++        class Model(models.Model):
++            pass
++
++        self.assertIsInstance(Model._meta.pk, MySubSmallAutoField)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='django.db.models.fields.AutoField'
++    )
++    def test_default_auto_field_setting_base_autofield(self):
++        # Sanity check: pointing directly at AutoField still works.
++        class Model(models.Model):
++            pass
++
++        self.assertIsInstance(Model._meta.pk, models.AutoField)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='django.db.models.fields.BigAutoField'
++    )
++    def test_default_auto_field_setting_builtin_bigautofield(self):
++        # Built-in BigAutoField should obviously be accepted.
++        class Model(models.Model):
++            pass
++
++        self.assertIsInstance(Model._meta.pk, models.BigAutoField)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='django.db.models.fields.SmallAutoField'
++    )
++    def test_default_auto_field_setting_builtin_smallautofield(self):
++        # Built-in SmallAutoField should obviously be accepted.
++        class Model(models.Model):
++            pass
++
++        self.assertIsInstance(Model._meta.pk, models.SmallAutoField)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='model_options.test_default_pk.DynamicBigAutoField'
++    )
++    def test_default_auto_field_setting_dynamic_bigautofield(self):
++        # A dynamically created subclass of BigAutoField should be accepted.
++        DynamicBig = type(
++            'DynamicBigAutoField',
++            (models.BigAutoField,),
++            {},
++        )
++
++        class Model(models.Model):
++            # Use the dynamic class directly as the primary key field.
++            id = DynamicBig(primary_key=True)
++
++        self.assertIsInstance(Model._meta.pk, DynamicBig)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='model_options.test_default_pk.DynamicSmallAutoField'
++    )
++    def test_default_auto_field_setting_dynamic_smallautofield(self):
++        # A dynamically created subclass of SmallAutoField should be accepted.
++        DynamicSmall = type(
++            'DynamicSmallAutoField',
++            (models.SmallAutoField,),
++            {},
++        )
++
++        class Model(models.Model):
++            id = DynamicSmall(primary_key=True)
++
++        self.assertIsInstance(Model._meta.pk, DynamicSmall)
++
++    @override_settings(
++        DEFAULT_AUTO_FIELD='model_options.test_default_pk.NotAutoField'
++    )
++    def test_default_auto_field_setting_invalid_custom_non_auto_subclass(self):
++        # A custom field that doesn't subclass AutoField (directly or via
++        # Big/SmallAutoField) must still be rejected.
++        msg = (
++            "Primary key 'model_options.test_default_pk.NotAutoField' "
++            "referred by DEFAULT_AUTO_FIELD must subclass AutoField."
++        )
++        with self.assertRaisesMessage(ValueError, msg):
++            class Model(models.Model):
++                pass

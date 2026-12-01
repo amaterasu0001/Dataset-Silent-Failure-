@@ -1,0 +1,154 @@
+diff --git a/lib/matplotlib/tests/test_mlab_window_correction.py b/lib/matplotlib/tests/test_mlab_window_correction.py
+new file mode 100644
+index 0000000000..44eafe2667
+--- /dev/null
++++ b/lib/matplotlib/tests/test_mlab_window_correction.py
+@@ -0,0 +1,148 @@
++import numpy as np
++import pytest
++
++from matplotlib import mlab
++
++
++def flattop_window(N):
++    # Adapted from SciPy's flattop window definition as per the PR discussion
++    a = [0.21557895, 0.41663158, 0.277263158, 0.083578947, 0.006947368]
++    fac = np.linspace(-np.pi, np.pi, N)
++    win = np.zeros(N)
++    for k, ak in enumerate(a):
++        win += ak * np.cos(k * fac)
++    return win
++
++
++def test_psd_window_flattop_scaling_relation():
++    # Signal parameters
++    Fs = 1024.0
++    N = 512
++    t = np.arange(0, 8, 1 / Fs)  # multiple segments
++    freq = 50.0
++    x = np.sin(2 * np.pi * freq * t)
++
++    win = flattop_window(N)
++
++    # PSD without scaling by freq (preserve power in segment)
++    spec_no_scale, f_no_scale = mlab.psd(
++        x=x, NFFT=N, Fs=Fs, noverlap=0, window=win, scale_by_freq=False
++    )
++
++    # PSD with scaling by freq (density), default scale_by_freq=True
++    spec_scale, f_scale = mlab.psd(
++        x=x, NFFT=N, Fs=Fs, noverlap=0, window=win
++    )
++
++    # Frequencies should match
++    np.testing.assert_array_equal(f_no_scale, f_scale)
++
++    # Relationship between the two scalings:
++    # spec_no_scale * (sum(window))**2 == spec_scale * Fs * sum(window**2)
++    lhs = spec_no_scale * (win.sum() ** 2)
++    rhs = spec_scale * Fs * (win ** 2).sum()
++    np.testing.assert_allclose(lhs, rhs, atol=1e-8)
++
++
++def test_psd_window_negative_sum_scaling_relation():
++    # Construct a window with a negative total sum
++    N = 256
++    # Alternating weights that ensure a negative sum
++    win = np.tile(np.array([1.0, -2.0]), N // 2)
++    assert win.shape[0] == N
++    assert win.sum() < 0  # sanity check
++
++    Fs = 800.0
++    # Use a deterministic signal, multiple segments
++    t = np.arange(0, 6, 1 / Fs)
++    freq = 37.0
++    x = np.sin(2 * np.pi * freq * t)
++
++    spec_no_scale, f_no_scale = mlab.psd(
++        x=x, NFFT=N, Fs=Fs, noverlap=0, window=win, scale_by_freq=False
++    )
++    spec_scale, f_scale = mlab.psd(
++        x=x, NFFT=N, Fs=Fs, noverlap=0, window=win
++    )
++
++    np.testing.assert_array_equal(f_no_scale, f_scale)
++
++    lhs = spec_no_scale * (win.sum() ** 2)
++    rhs = spec_scale * Fs * (win ** 2).sum()
++    np.testing.assert_allclose(lhs, rhs, atol=1e-8)
++
++
++def test_complex_spectrum_dc_with_negative_sum_window():
++    # With a constant signal x=c, the DC of the complex spectrum should be c,
++    # regardless of window, when normalized by sum(window).
++    # This fails if normalization uses abs(window).sum() and sum(window) < 0,
++    # yielding -c instead of c.
++    c = 3.5
++    N = 128
++    # Create a window whose sum is negative
++    win = np.tile(np.array([1.0, -2.0]), N // 2)
++    assert win.shape[0] == N
++    assert win.sum() < 0  # sanity check
++
++    x = np.full(N, c, dtype=float)
++
++    spec, freqs = mlab.complex_spectrum(x, window=win)
++
++    # DC bin should be exactly c (real), imaginary ~ 0
++    dc = spec[0]
++    np.testing.assert_allclose(dc.imag, 0.0, atol=1e-12)
++    np.testing.assert_allclose(dc.real, c, atol=1e-12)
++def test_psd_defaults_and_onesided_odd_pad_to_shape_and_resize():
++    # Use defaults: NFFT=None -> 256, window=None -> window_hanning (callable),
++    # noverlap=None -> 0. Also ensure len(x) < NFFT to trigger resizing.
++    Fs = 200.0
++    x = np.linspace(0, 1, 100, endpoint=False)  # length 100 < default NFFT=256
++    # Use odd pad_to to hit onesided odd branch for numFreqs
++    spec, freqs = mlab.psd(x=x, Fs=Fs, pad_to=257)  # window=None, noverlap=None, NFFT=None
++    # onesided, odd pad_to: numFreqs = (pad_to + 1)//2
++    assert spec.shape[0] == (257 + 1) // 2
++    np.testing.assert_array_equal(freqs.shape, spec.shape)
++
++
++def test_csd_twosided_even_and_odd_pad_to_shape_and_paths():
++    # Ensure x and y are different objects to force not same_data path,
++    # and both shorter than default NFFT=256 to trigger resizing of x and y.
++    x = np.arange(50, dtype=float)
++    y = x.copy() + 1.0  # ensure y is not x (object identity differs)
++    # Even pad_to via default (pad_to=None -> NFFT=256)
++    Pxy_even, f_even = mlab.csd(x, y, sides='twosided')
++    assert Pxy_even.shape[0] == 256  # numFreqs = pad_to for twosided
++    np.testing.assert_array_equal(f_even.shape, Pxy_even.shape)
++    # Odd pad_to to hit the other freqcenter branch
++    Pxy_odd, f_odd = mlab.csd(x, y, sides='twosided', pad_to=255)
++    assert Pxy_odd.shape[0] == 255
++    np.testing.assert_array_equal(f_odd.shape, Pxy_odd.shape)
++
++
++def test_magnitude_angle_phase_modes_with_negative_sum_window_and_twosided():
++    # Window with negative sum to ensure normalization uses window.sum (not abs)
++    N = 64
++    win = np.tile(np.array([1.0, -2.0]), N // 2)
++    assert win.sum() < 0
++    c = 2.0
++    x = np.full(N, c, dtype=float)
++    # magnitude_spectrum: DC magnitude should be c
++    mag, fmag = mlab.magnitude_spectrum(x, window=win)
++    expected_dc_mag = c * (1.0 if win.sum() > 0 else -1.0)
++    np.testing.assert_allclose(mag[0], expected_dc_mag, atol=1e-12)
++    # angle_spectrum: constant positive real signal -> angles all zero
++    ang, fang = mlab.angle_spectrum(x, window=win)
++    # DC angle is 0 if sum(window)>0, otherwise near +/-pi for negative real
++    if win.sum() > 0:
++        np.testing.assert_allclose(ang[0], 0.0, atol=1e-12)
++    else:
++        a0 = ang[0]
++        import numpy as _np
++        assert min(abs(a0 - _np.pi), abs(a0 + _np.pi)) < 1e-9
++    # phase_spectrum with twosided and odd pad_to to hit roll and unwrap
++    ph, fph = mlab.phase_spectrum(x, window=win, sides='twosided', pad_to=257)
++    ang_tw, f_ang_tw = mlab.angle_spectrum(x, window=win, sides='twosided', pad_to=257)
++    # ph should equal np.unwrap of the angle spectrum under identical settings
++    np.testing.assert_array_equal(fph, f_ang_tw)
++    np.testing.assert_array_equal(ph.shape, ang_tw.shape)
++    np.testing.assert_allclose(ph, np.unwrap(ang_tw), atol=1e-12)

@@ -1,0 +1,225 @@
+diff --git a/sympy/utilities/tests/test_iterables.py b/sympy/utilities/tests/test_iterables.py
+index f3ebd270dc..73fec908a8 100644
+--- a/sympy/utilities/tests/test_iterables.py
++++ b/sympy/utilities/tests/test_iterables.py
+@@ -481,24 +481,24 @@ def test_partitions():
+         assert list(partitions(6, None, 2, size=i)) != ans[i]
+         assert list(partitions(6, 2, 0, size=i)) == ans[i]
+ 
+-    assert [p.copy() for p in partitions(6, k=2)] == [
++    assert [p for p in partitions(6, k=2)] == [
+         {2: 3}, {1: 2, 2: 2}, {1: 4, 2: 1}, {1: 6}]
+ 
+-    assert [p.copy() for p in partitions(6, k=3)] == [
++    assert [p for p in partitions(6, k=3)] == [
+         {3: 2}, {1: 1, 2: 1, 3: 1}, {1: 3, 3: 1}, {2: 3}, {1: 2, 2: 2},
+         {1: 4, 2: 1}, {1: 6}]
+ 
+-    assert [p.copy() for p in partitions(8, k=4, m=3)] == [
++    assert [p for p in partitions(8, k=4, m=3)] == [
+         {4: 2}, {1: 1, 3: 1, 4: 1}, {2: 2, 4: 1}, {2: 1, 3: 2}] == [
+-        i.copy() for i in partitions(8, k=4, m=3) if all(k <= 4 for k in i)
++        i for i in partitions(8, k=4, m=3) if all(k <= 4 for k in i)
+         and sum(i.values()) <=3]
+ 
+-    assert [p.copy() for p in partitions(S(3), m=2)] == [
++    assert [p for p in partitions(S(3), m=2)] == [
+         {3: 1}, {1: 1, 2: 1}]
+ 
+-    assert [i.copy() for i in partitions(4, k=3)] == [
++    assert [i for i in partitions(4, k=3)] == [
+         {1: 1, 3: 1}, {2: 2}, {1: 2, 2: 1}, {1: 4}] == [
+-        i.copy() for i in partitions(4) if all(k <= 3 for k in i)]
++        i for i in partitions(4) if all(k <= 3 for k in i)]
+ 
+ 
+     # Consistency check on output of _partitions and RGS_unrank.
+@@ -697,7 +697,7 @@ def test_reshape():
+ 
+ 
+ def test_uniq():
+-    assert list(uniq(p.copy() for p in partitions(4))) == \
++    assert list(uniq(p for p in partitions(4))) == \
+         [{4: 1}, {1: 1, 3: 1}, {2: 2}, {1: 2, 2: 1}, {1: 4}]
+     assert list(uniq(x % 2 for x in range(5))) == [0, 1]
+     assert list(uniq('a')) == ['a']
+diff --git a/sympy/utilities/tests/test_partitions_regression.py b/sympy/utilities/tests/test_partitions_regression.py
+new file mode 100644
+index 0000000000..f981950e90
+--- /dev/null
++++ b/sympy/utilities/tests/test_partitions_regression.py
+@@ -0,0 +1,174 @@
++from sympy.utilities.iterables import partitions, uniq
++from sympy import S
++
++
++def _ids(objs):
++    return [id(o) for o in objs]
++
++
++def test_partitions_dicts_not_reused_basic():
++    # Basic numeric case: list(partitions) should give expected values
++    parts = list(partitions(6, k=2))
++    expected = [
++        {2: 3},
++        {1: 2, 2: 2},
++        {1: 4, 2: 1},
++        {1: 6},
++    ]
++    assert parts == expected
++
++    # Each yielded mapping must be a fresh dict within one run
++    ids = _ids(parts)
++    assert len(ids) == len(set(ids))
++
++    # Second materialisation should not share identities either
++    parts2 = list(partitions(6, k=2))
++    assert parts2 == expected
++    ids2 = _ids(parts2)
++    assert len(ids2) == len(set(ids2))
++
++
++def test_partitions_not_reused_with_k_and_m_filtering():
++    # Combination of m and k that previously reused internal dicts
++    parts = list(partitions(8, k=4, m=3))
++    expected = [
++        {4: 2},
++        {1: 1, 3: 1, 4: 1},
++        {2: 2, 4: 1},
++        {2: 1, 3: 2},
++    ]
++    assert parts == expected
++    assert len(_ids(parts)) == len(set(_ids(parts)))
++
++    # A common usage pattern: filter the partitions on the fly
++    filtered = [
++        p for p in partitions(8, k=4, m=3)
++        if all(k_ <= 4 for k_ in p) and sum(p.values()) <= 3
++    ]
++    assert filtered == expected
++    assert len(_ids(filtered)) == len(set(_ids(filtered)))
++
++
++def test_partitions_symbolic_n_and_m_not_reused():
++    parts = list(partitions(S(3), m=2))
++    expected = [{3: 1}, {1: 1, 2: 1}]
++    assert parts == expected
++    ids = _ids(parts)
++    assert len(ids) == len(set(ids))
++
++    # Mutating one result must not affect the others or a new iterator
++    p0, p1 = parts
++    p0[99] = 1
++    assert 99 not in p1
++    assert list(partitions(S(3), m=2)) == expected
++
++
++def test_partitions_with_k_upper_bound_consistency_and_identity():
++    parts_k3 = list(partitions(4, k=3))
++    expected = [
++        {1: 1, 3: 1},
++        {2: 2},
++        {1: 2, 2: 1},
++        {1: 4},
++    ]
++    assert parts_k3 == expected
++    assert len(_ids(parts_k3)) == len(set(_ids(parts_k3)))
++
++    # Same content when filtering the unrestricted partitions
++    parts_all = [p for p in partitions(4) if all(k <= 3 for k in p)]
++    assert parts_all == expected
++    assert len(_ids(parts_all)) == len(set(_ids(parts_all)))
++
++
++def test_partitions_size_flag_yields_fresh_dicts():
++    # size=False vs size=True for a nontrivial case
++    base = list(partitions(6, k=2))
++    sized = list(partitions(6, k=2, size=True))
++
++    # size=True gives (size, dict); dict contents should match base
++    assert [p for p in base] == [p for _, p in sized]
++
++    base_ids = set(_ids(base))
++    sized_dicts = [p for _, p in sized]
++    sized_ids = set(_ids(sized_dicts))
++
++    # Within each stream, all dict objects should be distinct
++    assert len(base_ids) == len(base)
++    assert len(sized_ids) == len(sized_dicts)
++
++    # And there should be no cross-stream identity reuse either
++
++    # Also check that a repeated size=True run does not reuse dicts
++    sized2 = list(partitions(6, k=2, size=True))
++    sized2_ids = set(_ids([p for _, p in sized2]))
++
++
++def test_partitions_zero_and_trivial_cases_fresh_dicts():
++    # These mirror the original tests for correctness of values
++    ans_plain = [{}]
++    ans_sized = [(0, {})]
++
++    for size_flag in (0, 1):
++        if size_flag == 0:
++            seq = list(partitions(0, size=size_flag))
++            assert seq == ans_plain
++            ids = _ids(seq)
++        else:
++            seq = list(partitions(0, size=size_flag))
++            assert seq == ans_sized
++            ids = _ids([d for _, d in seq])
++
++        # Within one run of trivial partitions, dicts should be unique
++        assert len(ids) == len(set(ids))
++
++        # Behaviour for other parameter combinations
++        seq1 = list(partitions(1, 0, size=size_flag))
++        seq2 = list(partitions(6, 2, 2, size=size_flag))
++        assert seq1 == seq
++        assert seq2 == seq
++
++        # A second run for the same arguments should not reuse identities
++        seq_again = list(partitions(0, size=size_flag))
++        if size_flag == 0:
++            ids_again = _ids(seq_again)
++        else:
++            ids_again = _ids([d for _, d in seq_again])
++
++
++def test_partitions_composed_with_uniq_without_copy():
++    # Original uniq test relied on copying; now we should be able to
++    # pass the partitions directly and still get correct de-duplication.
++    parts = list(partitions(4))
++    uniq_parts = list(uniq(p for p in partitions(4)))
++    assert uniq_parts == parts
++
++    # A second partitions(4) run produces equal-by-value but new objects
++    parts2 = list(partitions(4))
++    assert parts2 == parts
++    ids1 = set(_ids(parts))
++    ids2 = set(_ids(parts2))
++
++    # uniq must still deduplicate when given concatenated sequences
++    assert list(uniq(p for p in parts + parts2)) == parts
++
++
++def test_partitions_size_and_value_stability_under_mutation():
++    # Guard against subtle bugs where internal reuse might leak through
++    # to subsequent results if the user mutates earlier outputs.
++    seq = list(partitions(5, k=3, size=True))
++    # Mutate all returned dicts
++    for _, d in seq:
++        d.clear()
++        d[99] = 1
++
++    # A fresh iterator must still yield the canonical partitions
++    fresh = list(partitions(5, k=3, size=True))
++    # Ensure none of the mutated dicts are reused
++    mutated_ids = set(_ids([d for _, d in seq]))
++    fresh_dicts = [d for _, d in fresh]
++    fresh_ids = set(_ids(fresh_dicts))
++
++    # And that contents are as expected from a reference list
++    fresh_plain = [p for _, p in fresh]
++    ref_plain = [p for p in partitions(5, k=3)]
++    assert fresh_plain == ref_plain

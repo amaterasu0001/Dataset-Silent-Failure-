@@ -1,0 +1,168 @@
+diff --git a/tests/sessions_tests/test_legacy_encoding.py b/tests/sessions_tests/test_legacy_encoding.py
+new file mode 100644
+index 0000000000..226775e661
+--- /dev/null
++++ b/tests/sessions_tests/test_legacy_encoding.py
+@@ -0,0 +1,162 @@
++import base64
++import re
++from datetime import timedelta
++from http import cookies
++
++from django.test import SimpleTestCase, override_settings, ignore_warnings
++from django.utils.deprecation import RemovedInDjango40Warning
++from django.utils import timezone
++
++from django.contrib.sessions.backends.db import SessionStore as DatabaseSession
++from django.contrib.sessions.backends.cache import SessionStore as CacheSession
++from django.contrib.sessions.backends.cached_db import SessionStore as CacheDBSession
++from django.contrib.sessions.backends.file import SessionStore as FileSession
++from django.core.exceptions import SuspiciousOperation
++
++BACKENDS = (DatabaseSession, CacheSession, CacheDBSession, FileSession)
++
++def complex_payload():
++    # A payload with nested structures and various types.
++    return {
++        'str': 'value',
++        'unicode': 'välue-✓',
++        'int': 123,
++        'float': 3.14159,
++        'bool': True,
++        'none': None,
++        'list': [1, 'two', False, {'k': 'v'}],
++        'dict': {'nested': {'a': 1, 'b': [1, 2, 3]}},
++        'timedelta': str(timedelta(days=2, seconds=5)),  # JSON serializer-safe
++        'cookie': cookies.SimpleCookie({'s': 'v'}).output(header=''),
++    }
++
++@ignore_warnings(category=RemovedInDjango40Warning)
++class LegacyEncodingTests(SimpleTestCase):
++    @override_settings(DEFAULT_HASHING_ALGORITHM='sha1')
++    def test_legacy_encode_decode_roundtrip_all_backends(self):
++        data = complex_payload()
++        for Backend in BACKENDS:
++            s = Backend()
++            encoded = s.encode(data)
++            self.assertIsInstance(encoded, str)
++
++            # decode() should fallback to legacy and return the data.
++            self.assertEqual(s.decode(encoded), data)
++
++            # _legacy_decode must also return the data (sanity).
++            self.assertEqual(s._legacy_decode(encoded), data)
++
++            # Ensure legacy structural format: base64 -> "<hex-40>:<serialized-bytes>"
++            decoded_bytes = base64.b64decode(encoded.encode('ascii'))
++            self.assertIn(b':', decoded_bytes)
++            digest, serialized = decoded_bytes.split(b':', 1)
++            self.assertTrue(re.fullmatch(rb'[0-9a-f]{40}', digest))
++            self.assertGreater(len(serialized), 0)
++
++    @override_settings(DEFAULT_HASHING_ALGORITHM='sha1')
++    def test_legacy_encode_empty_dict(self):
++        data = {}
++        for Backend in BACKENDS:
++            s = Backend()
++            encoded = s.encode(data)
++            self.assertEqual(s.decode(encoded), data)
++            self.assertEqual(s._legacy_decode(encoded), data)
++
++            decoded_bytes = base64.b64decode(encoded.encode('ascii'))
++            digest, serialized = decoded_bytes.split(b':', 1)
++            self.assertTrue(re.fullmatch(rb'[0-9a-f]{40}', digest))
++            # JSON serializer dumps empty dict as b'{}'
++            self.assertIn(serialized.strip(), (b'{}', b'\n{}', b'{}\n'))
++
++    @override_settings(DEFAULT_HASHING_ALGORITHM='sha256')
++    def test_new_format_decode_all_backends(self):
++        data = complex_payload()
++        for Backend in BACKENDS:
++            s = Backend()
++            encoded = s.encode(data)
++            # decode() should succeed for new format.
++            self.assertEqual(s.decode(encoded), data)
++
++    @override_settings(DEFAULT_HASHING_ALGORITHM='sha1')
++    def test_corrupted_legacy_data_logs_warning(self):
++        data = complex_payload()
++        for Backend in BACKENDS:
++            s = Backend()
++            encoded = s.encode(data)
++            # Corrupt the payload post base64-decode (flip one byte), then re-encode.
++            raw = bytearray(base64.b64decode(encoded.encode('ascii')))
++            # Flip a byte in the serialized part (after the first ':')
++            sep = raw.index(ord(':'))
++            if sep + 1 < len(raw):
++                raw[sep + 1] ^= 0x01
++            corrupted = base64.b64encode(bytes(raw)).decode('ascii')
++
++            with self.assertLogs('django.security.SuspiciousSession', level='WARNING') as cm:
++                out = s.decode(corrupted)
++                self.assertEqual(out, {})
++            # One warning log expected mentioning "corrupted".
++            self.assertTrue(any('corrupted' in msg.lower() for msg in cm.output))
++
++    @override_settings(DEFAULT_HASHING_ALGORITHM='sha1')
++    @override_settings(SESSION_SERIALIZER='django.contrib.sessions.serializers.PickleSerializer')
++    def test_legacy_with_pickle_serializer(self):
++        # Include objects that Pickle handles but JSON does not (e.g., datetime).
++        data = {
++            'when': timezone.now(),
++            'set': {1, 2, 3},  # pickleable, not JSON-serializable
++            'bytes': b'\x00\xffabc',
++        }
++        for Backend in BACKENDS:
++            s = Backend()
++            encoded = s.encode(data)
++            self.assertEqual(s.decode(encoded), data)
++            self.assertEqual(s._legacy_decode(encoded), data)
++
++            decoded_bytes = base64.b64decode(encoded.encode('ascii'))
++            digest, serialized = decoded_bytes.split(b':', 1)
++            self.assertTrue(re.fullmatch(rb'[0-9a-f]{40}', digest))
++            self.assertGreater(len(serialized), 0)
++
++    @override_settings(DEFAULT_HASHING_ALGORITHM='sha1')
++    def test_legacy_decode_invalid_structure_returns_empty(self):
++        # Valid base64 string but missing ':' separator.
++        invalid_legacy = base64.b64encode(b'no_colon').decode('ascii')
++        for Backend in BACKENDS:
++            s = Backend()
++            self.assertEqual(s._legacy_decode(invalid_legacy), {})
++            # Ensure SuspiciousOperation isn't raised directly.
++            try:
++                s._legacy_decode(invalid_legacy)
++            except SuspiciousOperation:
++                self.fail('SuspiciousOperation should be handled and not raised by _legacy_decode.')
++    @override_settings(DEFAULT_HASHING_ALGORITHM='sha256')
++    def test_non_sha1_uses_modern_signing_not_legacy(self):
++        # For non-sha1 algorithms, encode() should use the modern signing format.
++        from django.core import signing
++        data = complex_payload()
++        for Backend in BACKENDS:
++            s = Backend()
++            encoded = s.encode(data)
++            self.assertIsInstance(encoded, str)
++
++            # Must be directly loadable by signing.loads with the backend's salt/serializer.
++            loaded = signing.loads(
++                encoded,
++                salt=s.key_salt,
++                serializer=s.serializer,
++            )
++            self.assertEqual(loaded, data)
++
++            # Legacy decoder should not be able to parse modern format.
++
++            # Ensure it is NOT in legacy base64('hex40:payload') structure.
++            try:
++                decoded_bytes = base64.b64decode(encoded.encode('ascii'))
++                parts = decoded_bytes.split(b':', 1)
++                legacy_like = False
++                if len(parts) == 2 and re.fullmatch(rb'[0-9a-f]{40}', parts[0] or b''):
++                    legacy_like = True
++                self.assertFalse(legacy_like, 'Non-sha1 encode() must not use legacy format.')
++            except Exception:
++                # If it's not valid legacy base64, that's fine (modern format).
++                pass

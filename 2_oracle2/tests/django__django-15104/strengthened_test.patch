@@ -1,0 +1,348 @@
+diff --git a/tests/migrations/test_autodetector_custom_relations.py b/tests/migrations/test_autodetector_custom_relations.py
+new file mode 100644
+index 0000000000..a104bada1f
+--- /dev/null
++++ b/tests/migrations/test_autodetector_custom_relations.py
+@@ -0,0 +1,342 @@
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++from django.test import TestCase
++
++
++class CustomRelationAutodetectorTests(TestCase):
++    def make_changes(self, before_models, after_models, app_label="testapp"):
++        """
++        Build before/after ProjectState instances and run the autodetector's
++        internal _detect_changes() method.
++
++        _detect_changes() is used instead of changes() to avoid the need for
++        a real MigrationGraph; this mirrors the minimal reproduction from the
++        original bug report and isolates the behavior of only_relation_agnostic_fields.
++        """
++        before = ProjectState()
++        after = ProjectState()
++        for state in before_models:
++            before.add_model(state)
++        for state in after_models:
++            after.add_model(state)
++        autodetector = MigrationAutodetector(before, after)
++        return autodetector._detect_changes()
++
++    def test_custom_fk_with_hardcoded_to_and_deleted_in_deconstruct(self):
++        """
++        Regression for a ForeignKey subclass that hardcodes its 'to'
++        argument and removes it in deconstruct(). Autodetector must not
++        raise KeyError and must create a migration for the new model.
++        """
++        class HardcodedForeignKey(models.ForeignKey):
++            def __init__(self, *args, **kwargs):
++                kwargs["to"] = "testapp.Author"
++                super().__init__(*args, **kwargs)
++
++            def deconstruct(self):
++                name, path, args, kwargs = super().deconstruct()
++                # Simulate a field that hides its 'to' kwarg completely.
++                if "to" in kwargs:
++                    del kwargs["to"]
++                return name, path, args, kwargs
++
++        author = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        book = ModelState("testapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", HardcodedForeignKey(on_delete=models.CASCADE)),
++        ])
++        changes = self.make_changes([author], [author, book])
++        self.assertIn("testapp", changes)
++        self.assertEqual(len(changes["testapp"]), 1)
++        ops = changes["testapp"][0].operations
++        self.assertEqual(len(ops), 1)
++        self.assertEqual(ops[0].__class__.__name__, "CreateModel")
++        self.assertEqual(ops[0].name, "Book")
++
++    def test_custom_fk_with_hardcoded_to_but_kept_in_deconstruct(self):
++        """
++        A ForeignKey subclass that hardcodes 'to' but keeps it in
++        deconstruct() should behave like a normal ForeignKey and the fix
++        must not change that behavior.
++        """
++        class HardcodedForeignKey(models.ForeignKey):
++            def __init__(self, *args, **kwargs):
++                kwargs["to"] = "testapp.Author"
++                super().__init__(*args, **kwargs)
++            # deconstruct() is inherited and keeps 'to' in kwargs.
++
++        author = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        book = ModelState("testapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", HardcodedForeignKey(on_delete=models.CASCADE)),
++        ])
++        changes = self.make_changes([author], [author, book])
++        self.assertIn("testapp", changes)
++        self.assertEqual(len(changes["testapp"]), 1)
++        ops = changes["testapp"][0].operations
++        self.assertEqual(len(ops), 1)
++        self.assertEqual(ops[0].__class__.__name__, "CreateModel")
++        self.assertEqual(ops[0].name, "Book")
++
++    def test_custom_onetoone_with_hardcoded_to_and_deleted_in_deconstruct(self):
++        """
++        A OneToOneField subclass that hardcodes 'to' and deletes it in
++        deconstruct() should not cause KeyError in the autodetector.
++        """
++        class HardcodedOneToOne(models.OneToOneField):
++            def __init__(self, *args, **kwargs):
++                kwargs["to"] = "testapp.Author"
++                super().__init__(*args, **kwargs)
++
++            def deconstruct(self):
++                name, path, args, kwargs = super().deconstruct()
++                kwargs.pop("to", None)
++                return name, path, args, kwargs
++
++        author = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        profile = ModelState("testapp", "AuthorProfile", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", HardcodedOneToOne(on_delete=models.CASCADE)),
++        ])
++        changes = self.make_changes([author], [author, profile])
++        self.assertIn("testapp", changes)
++        self.assertEqual(len(changes["testapp"]), 1)
++        ops = changes["testapp"][0].operations
++        self.assertEqual(len(ops), 1)
++        self.assertEqual(ops[0].__class__.__name__, "CreateModel")
++        self.assertEqual(ops[0].name, "AuthorProfile")
++
++    def test_custom_m2m_with_hardcoded_to_and_deleted_in_deconstruct(self):
++        """
++        A ManyToManyField subclass that hardcodes 'to' and deletes it in
++        deconstruct() should not cause KeyError in the autodetector.
++        """
++        class HardcodedManyToMany(models.ManyToManyField):
++            def __init__(self, *args, **kwargs):
++                kwargs["to"] = "testapp.Tag"
++                super().__init__(*args, **kwargs)
++
++            def deconstruct(self):
++                name, path, args, kwargs = super().deconstruct()
++                kwargs.pop("to", None)
++                return name, path, args, kwargs
++
++        tag = ModelState("testapp", "Tag", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        article = ModelState("testapp", "Article", [
++            ("id", models.AutoField(primary_key=True)),
++            ("tags", HardcodedManyToMany()),
++        ])
++        changes = self.make_changes([tag], [tag, article])
++        self.assertIn("testapp", changes)
++        self.assertEqual(len(changes["testapp"]), 1)
++        ops = changes["testapp"][0].operations
++        # Article plus the auto-created M2M through model may be present.
++        self.assertGreaterEqual(len(ops), 1)
++        self.assertTrue(any(getattr(op, "name", None) == "Article" and op.__class__.__name__ == "CreateModel" for op in ops))
++
++    def test_custom_fk_without_to_in_deconstruct_initially(self):
++        """
++        A ForeignKey subclass that never exposes a 'to' kwarg in deconstruct()
++        (e.g. it uses positional 'to') must also be handled safely.
++        """
++        class NoToDeconstructFK(models.ForeignKey):
++            def __init__(self, *args, **kwargs):
++                # Use positional 'to' argument only to avoid 'to' kwarg.
++                super().__init__("testapp.Author", *args, **kwargs)
++
++            def deconstruct(self):
++                name, path, args, kwargs = super().deconstruct()
++                # Ensure there is no 'to' key at all.
++                kwargs.pop("to", None)
++                return name, path, args, kwargs
++
++        author = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        comment = ModelState("testapp", "Comment", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", NoToDeconstructFK(on_delete=models.CASCADE)),
++        ])
++        changes = self.make_changes([author], [author, comment])
++        self.assertIn("testapp", changes)
++        self.assertEqual(len(changes["testapp"]), 1)
++        ops = changes["testapp"][0].operations
++        self.assertEqual(len(ops), 1)
++        self.assertEqual(ops[0].__class__.__name__, "CreateModel")
++        self.assertEqual(ops[0].name, "Comment")
++
++    def test_add_field_with_custom_fk_hardcoded_to(self):
++        """
++        Adding a field that uses a hardcoded-`to` ForeignKey whose
++        deconstruct() removes 'to' should also be handled safely when
++        diffing existing models.
++        """
++        class HardcodedForeignKey(models.ForeignKey):
++            def __init__(self, *args, **kwargs):
++                kwargs["to"] = "testapp.Author"
++                super().__init__(*args, **kwargs)
++
++            def deconstruct(self):
++                name, path, args, kwargs = super().deconstruct()
++                kwargs.pop("to", None)
++                return name, path, args, kwargs
++
++        author = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        before_book = ModelState("testapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        after_book = ModelState("testapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", HardcodedForeignKey(on_delete=models.CASCADE)),
++        ])
++        changes = self.make_changes([author, before_book], [author, after_book])
++        self.assertIn("testapp", changes)
++        self.assertEqual(len(changes["testapp"]), 1)
++        ops = changes["testapp"][0].operations
++        # Should be a single AddField on Book.
++        self.assertEqual(len(ops), 1)
++        self.assertEqual(ops[0].__class__.__name__, "AddField")
++        self.assertEqual(ops[0].model_name, "book")
++        self.assertEqual(ops[0].name, "author")
++    def test_only_relation_agnostic_fields_removes_non_string_to(self):
++        """
++        Ensure that only_relation_agnostic_fields() removes the 'to' kwarg
++        even when deconstruct() returns a non-string value for 'to'. The gold
++        patch removes 'to' unconditionally, while the mutant only removes when
++        it's a string.
++        """
++        class DeconstructNonStringToFK(models.ForeignKey):
++            def __init__(self, *args, **kwargs):
++                # Use a valid string 'to' during init to satisfy ForeignKey.
++                kwargs["to"] = "testapp.Author"
++                super().__init__(*args, **kwargs)
++
++            def deconstruct(self):
++                name, path, args, kwargs = super().deconstruct()
++                # Replace 'to' with a non-string value (a class) to simulate
++                # a custom deconstruct returning non-string 'to'.
++                class NonStringTo:
++                    pass
++                kwargs["to"] = NonStringTo
++                return name, path, args, kwargs
++
++        author = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        book = ModelState("testapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", DeconstructNonStringToFK(on_delete=models.CASCADE)),
++        ])
++
++        before = ProjectState()
++        before.add_model(author)
++        after = ProjectState()
++        after.add_model(author)
++        after.add_model(book)
++
++        autodetector = MigrationAutodetector(before, after)
++        fields_def = autodetector.only_relation_agnostic_fields(
++            after.models[("testapp", "book")].fields
++        )
++
++        # Assert that 'to' is removed from the deconstruction kwargs.
++        for path, args, kwargs in fields_def:
++            self.assertNotIn("to", kwargs)
++    def test_only_relation_agnostic_fields_preserves_to_for_unresolved_model(self):
++        """
++        When a relational field has a remote_field but its target model isn't
++        resolved (remote_field.model is None), only_relation_agnostic_fields()
++        must preserve the 'to' kwarg. The mutated patch incorrectly removes
++        'to' whenever remote_field exists.
++        """
++        class LazyForeignKey(models.ForeignKey):
++            def __init__(self, *args, **kwargs):
++                # Use a valid string 'to' for initialization.
++                super().__init__("testapp.Author", *args, **kwargs)
++                # Simulate an unresolved relation: remote_field exists but
++                # its model isn't resolved yet.
++                self.remote_field.model = None
++
++            # Keep deconstruct() unchanged so 'to' remains in kwargs.
++            # This makes the presence/absence of 'to' solely depend on
++            # only_relation_agnostic_fields() logic.
++            # deconstruct = models.ForeignKey.deconstruct
++
++        author = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        post = ModelState("testapp", "Post", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", LazyForeignKey(on_delete=models.CASCADE)),
++        ])
++
++        before = ProjectState()
++        before.add_model(author)
++        after = ProjectState()
++        after.add_model(author)
++        after.add_model(post)
++
++        autodetector = MigrationAutodetector(before, after)
++        fields_def = autodetector.only_relation_agnostic_fields(
++            after.models[("testapp", "post")].fields
++        )
++
++        # Assert that 'to' is preserved for the unresolved relation.
++        self.assertTrue(any("to" in kwargs for _, _, kwargs in fields_def))
++    def test_only_relation_agnostic_fields_preserves_to_for_unresolved_model(self):
++        """
++        Override: Use a dummy field that simulates a relational field with
++        remote_field present but remote_field.model unresolved (None). The
++        deconstruct() is custom and does not rely on Django's built-in
++        ForeignKey deconstruct logic, avoiding AttributeError.
++
++        Gold patch: should preserve 'to' because remote_field.model is falsy.
++        Mutated patch: incorrectly removes 'to' whenever remote_field exists.
++        """
++        class DummyRelField(models.Field):
++            def __init__(self, *args, **kwargs):
++                super().__init__(*args, **kwargs)
++                class Remote:
++                    model = None
++                self.remote_field = Remote()
++
++            def deconstruct(self):
++                # Return a tuple that resembles a relational field's deconstruction.
++                name = None
++                path = "django.db.models.ForeignKey"
++                args = []
++                kwargs = {"to": "testapp.Author", "on_delete": models.CASCADE}
++                return name, path, args, kwargs
++
++        author = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++        ])
++        post = ModelState("testapp", "Post", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", DummyRelField()),
++        ])
++
++        before = ProjectState()
++        before.add_model(author)
++        after = ProjectState()
++        after.add_model(author)
++        after.add_model(post)
++
++        autodetector = MigrationAutodetector(before, after)
++        fields_def = autodetector.only_relation_agnostic_fields(
++            after.models[("testapp", "post")].fields
++        )
++
++        # Assert that 'to' is preserved for the unresolved relation.
++        self.assertTrue(any("to" in kwargs for _, _, kwargs in fields_def))

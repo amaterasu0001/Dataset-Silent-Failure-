@@ -1,0 +1,288 @@
+diff --git a/tests/forms_tests/tests/test_field_deepcopy_error_messages_new.py b/tests/forms_tests/tests/test_field_deepcopy_error_messages_new.py
+new file mode 100644
+index 0000000000..770fc5741d
+--- /dev/null
++++ b/tests/forms_tests/tests/test_field_deepcopy_error_messages_new.py
+@@ -0,0 +1,282 @@
++import copy
++
++from django.forms import CharField, Form, ModelForm, ChoiceField, MultiValueField
++from django.test import SimpleTestCase, TestCase
++
++from ..models import Article
++from django.utils.functional import Promise
++from django.utils.translation import gettext_lazy
++
++
++class CustomCharField(CharField):
++    def __init__(self, **kwargs):
++        kwargs['error_messages'] = {
++            'invalid': 'Form custom error message.',
++            'required': 'This field is required.',
++        }
++        super().__init__(**kwargs)
++
++
++class FieldDeepCopyErrorMessagesTests(SimpleTestCase):
++    def test_field_deep_copy_error_messages(self):
++        # Ensure deepcopy creates a distinct error_messages dictionary.
++        field = CustomCharField()
++        field_copy = copy.deepcopy(field)
++        self.assertIsInstance(field_copy, CustomCharField)
++        self.assertIsNot(field_copy.error_messages, field.error_messages)
++
++    def test_field_deep_copy_mutations_isolated(self):
++        # Mutating the copy should not affect the original and vice versa.
++        field = CustomCharField()
++        # Capture originals to avoid reliance on specific strings.
++        original_invalid = field.error_messages['invalid']
++        original_required = field.error_messages['required']
++
++        field_copy = copy.deepcopy(field)
++
++        # Initially identical by value, but not by identity.
++        self.assertEqual(field_copy.error_messages, field.error_messages)
++        self.assertIsNot(field_copy.error_messages, field.error_messages)
++
++        # Mutate the copy's dict contents.
++        field_copy.error_messages['invalid'] = 'Copy invalid msg'
++        field_copy.error_messages['new_key'] = 'Only in copy'
++
++        # Original remains unchanged.
++        self.assertEqual(field.error_messages['invalid'], original_invalid)
++        self.assertNotIn('new_key', field.error_messages)
++
++        # Mutate the original's dict contents.
++        field.error_messages['required'] = 'Orig required msg'
++        self.assertEqual(field_copy.error_messages['required'], original_required)
++        self.assertNotEqual(field_copy.error_messages['required'], field.error_messages['required'])
++
++    def test_multiple_deepcopies_independent(self):
++        field = CustomCharField()
++        c1 = copy.deepcopy(field)
++        c2 = copy.deepcopy(field)
++        c3 = copy.deepcopy(field)
++
++        # All have equal content initially but distinct dict identities.
++        self.assertEqual(c1.error_messages, field.error_messages)
++        self.assertEqual(c2.error_messages, field.error_messages)
++        self.assertEqual(c3.error_messages, field.error_messages)
++
++        self.assertIsNot(c1.error_messages, field.error_messages)
++        self.assertIsNot(c2.error_messages, field.error_messages)
++        self.assertIsNot(c3.error_messages, field.error_messages)
++        self.assertIsNot(c1.error_messages, c2.error_messages)
++        self.assertIsNot(c2.error_messages, c3.error_messages)
++        self.assertIsNot(c1.error_messages, c3.error_messages)
++
++        # Mutations in one copy should not leak to others.
++        c1.error_messages['invalid'] = 'c1 invalid'
++        c2.error_messages['invalid'] = 'c2 invalid'
++        self.assertNotEqual(c1.error_messages['invalid'], c2.error_messages['invalid'])
++        self.assertNotEqual(c1.error_messages['invalid'], field.error_messages['invalid'])
++        self.assertNotEqual(c2.error_messages['invalid'], field.error_messages['invalid'])
++
++
++class FormInstancesDeepCopyIsolationTests(SimpleTestCase):
++    class CustomForm(Form):
++        name = CustomCharField()
++
++    def test_form_instances_isolate_error_messages(self):
++        # Each Form() call deep-copies base_fields; ensure error_messages dicts are independent.
++        f1 = self.CustomForm()
++        f2 = self.CustomForm()
++        self.assertIsNot(f1.fields['name'].error_messages, f2.fields['name'].error_messages)
++
++        # Mutate f1's error messages.
++        f1.fields['name'].error_messages['invalid'] = 'f1 invalid msg'
++        f1.fields['name'].error_messages['only_f1'] = 'unique to f1'
++
++        # f2 unaffected.
++        self.assertNotEqual(f2.fields['name'].error_messages.get('invalid'), 'f1 invalid msg')
++        self.assertNotIn('only_f1', f2.fields['name'].error_messages)
++
++        # A new instance should also not be affected by f1's mutations.
++        f3 = self.CustomForm()
++        self.assertNotEqual(f3.fields['name'].error_messages.get('invalid'), 'f1 invalid msg')
++        self.assertNotIn('only_f1', f3.fields['name'].error_messages)
++
++    def test_base_field_not_mutated_by_instance_changes(self):
++        # Ensure the class-level base field's error_messages isn't mutated by instance changes.
++        # Capture the original base field value to avoid reliance on a specific string.
++        original_base_required = self.CustomForm.base_fields['name'].error_messages['required']
++        f1 = self.CustomForm()
++        # Mutate instance.
++        f1.fields['name'].error_messages['required'] = 'instance required'
++        # The base field on the class (via base_fields) should retain the original.
++        base_required = self.CustomForm.base_fields['name'].error_messages['required']
++        self.assertEqual(base_required, original_base_required)
++        self.assertNotEqual(base_required, 'instance required')
++
++
++class ArticleForm(ModelForm):
++    class Meta:
++        model = Article
++        fields = ['content']
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        # Dynamically tweak error messages per instance. These must not leak to other instances.
++        self.fields['content'].error_messages['required'] = 'Article content is required.'
++        # Also tweak another key to check dict isolation alongside validation behavior.
++        self.fields['content'].error_messages['invalid'] = 'Invalid content message.'
++
++
++class ModelFormErrorMessagesIsolationTests(TestCase):
++    def test_modifications_do_not_leak_across_instances(self):
++        # Create first instance and customize further.
++        f1 = ArticleForm()
++        f1.fields['content'].error_messages['invalid'] = 'f1 invalid'
++        f1.fields['content'].error_messages['only_f1'] = 'unique to f1'
++
++        # Create second instance; it should have its own defaults from __init__, not f1's changes.
++        f2 = ArticleForm()
++        self.assertNotEqual(f2.fields['content'].error_messages.get('invalid'), 'f1 invalid')
++        self.assertNotIn('only_f1', f2.fields['content'].error_messages)
++        # Dict identities must differ.
++        self.assertIsNot(f1.fields['content'].error_messages, f2.fields['content'].error_messages)
++
++    def test_validation_uses_per_instance_required_message(self):
++        # f1 gets a unique required message; f2 uses the default set in __init__.
++        f1 = ArticleForm(data={})
++        f1.fields['content'].error_messages['required'] = 'f1 required'
++
++        self.assertFalse(f1.is_valid())
++        self.assertIn('content', f1.errors)
++        self.assertIn('f1 required', f1.errors['content'])
++
++        f2 = ArticleForm(data={})
++        self.assertFalse(f2.is_valid())
++        self.assertIn('content', f2.errors)
++
++        # Assert against the field's configured message rather than a hard-coded literal.
++        expected_required = f2.fields['content'].error_messages['required']
++        self.assertIn(expected_required, f2.errors['content'])
++        self.assertNotIn('f1 required', f2.errors['content'])
++
++
++class ChoiceFieldDeepCopyTests(SimpleTestCase):
++    def test_choicefield_deepcopy_with_list_choices(self):
++        # Using a list of choices should result in the list being deep-copied.
++        cf = ChoiceField(choices=[('a', 'A'), ('b', 'B')])
++        original_choices_identity = id(cf._choices)
++        cf_copy = copy.deepcopy(cf)
++        # The copy should be a different object, with a different choices list object.
++        self.assertIsNot(cf_copy, cf)
++        self.assertEqual(list(cf_copy.choices), list(cf.choices))
++        self.assertNotEqual(id(cf_copy._choices), original_choices_identity)
++        # Mutate the copy's choices; original should be unaffected.
++        cf_copy.choices.append(('c', 'C'))
++        self.assertNotEqual(list(cf_copy.choices), list(cf.choices))
++
++        # error_messages dict should be a different object due to super().__deepcopy__.
++        self.assertIsNot(cf_copy.error_messages, cf.error_messages)
++        self.assertEqual(cf_copy.error_messages, cf.error_messages)
++
++    def test_choicefield_deepcopy_with_callable_choices(self):
++        # Using callable choices wraps with CallableChoiceIterator internally.
++        def gen_choices():
++            return [('x', 'X'), ('y', 'Y')]
++
++        cf = ChoiceField(choices=gen_choices)
++        original_choices_obj = cf._choices
++        cf_copy = copy.deepcopy(cf)
++        # Choices container object should be deep-copied (different identity) but produce same values.
++        self.assertIsNot(cf_copy._choices, original_choices_obj)
++        self.assertEqual(list(iter(cf_copy._choices)), list(iter(original_choices_obj)))
++        # error_messages dict should be a different object due to super().__deepcopy__.
++        self.assertIsNot(cf_copy.error_messages, cf.error_messages)
++        self.assertEqual(cf_copy.error_messages, cf.error_messages)
++
++
++class DummyMultiValueField(MultiValueField):
++    # Minimal concrete subclass to allow instantiation; compress isn't used in deepcopy,
++    # but define it to avoid accidental usage errors if clean() is ever called.
++    def compress(self, data_list):
++        return data_list
++
++
++class MultiValueFieldDeepCopyTests(SimpleTestCase):
++    def test_multivaluefield_deepcopy_fields_and_error_messages_independent(self):
++        # Create subfields with known error_messages to check isolation.
++        f1 = CustomCharField()
++        f2 = CustomCharField()
++        # Capture originals to avoid reliance on specific strings.
++        f1_required = f1.error_messages['required']
++        f2_required = f2.error_messages['required']
++
++        mvf = DummyMultiValueField(fields=(f1, f2))
++        mvf_copy = copy.deepcopy(mvf)
++
++        # The top-level field and its error_messages dict should be deep-copied.
++        self.assertIsNot(mvf_copy, mvf)
++        self.assertIsNot(mvf_copy.error_messages, mvf.error_messages)
++        self.assertEqual(mvf_copy.error_messages, mvf.error_messages)
++
++        # The fields tuple should be a new tuple with deep-copied subfields.
++        self.assertIsInstance(mvf_copy.fields, tuple)
++        self.assertIsNot(mvf_copy.fields, mvf.fields)
++        self.assertEqual(len(mvf_copy.fields), len(mvf.fields))
++        self.assertIsNot(mvf_copy.fields[0], mvf.fields[0])
++        self.assertIsNot(mvf_copy.fields[1], mvf.fields[1])
++
++        # Subfields' error_messages dicts should also be independent.
++        self.assertIsNot(mvf_copy.fields[0].error_messages, mvf.fields[0].error_messages)
++        self.assertIsNot(mvf_copy.fields[1].error_messages, mvf.fields[1].error_messages)
++        self.assertEqual(mvf_copy.fields[0].error_messages['required'], f1_required)
++        self.assertEqual(mvf_copy.fields[1].error_messages['required'], f2_required)
++
++        # Mutate copy's subfield error_messages and ensure originals unchanged.
++        mvf_copy.fields[0].error_messages['required'] = 'mvf_copy required 0'
++        mvf_copy.fields[1].error_messages['required'] = 'mvf_copy required 1'
++        self.assertEqual(mvf.fields[0].error_messages['required'], f1_required)
++        self.assertEqual(mvf.fields[1].error_messages['required'], f2_required)
++class FieldDeepCopyLargeErrorMessagesTests(SimpleTestCase):
++    def test_deepcopy_large_error_messages_dict_independent(self):
++        # Create a field with more than 4 error message keys to ensure deepcopy isolation.
++        large_errors = {
++            'e1': 'msg1',
++            'e2': 'msg2',
++            'e3': 'msg3',
++            'e4': 'msg4',
++            'e5': 'msg5',
++        }
++        field = CharField(error_messages=large_errors)
++        field_copy = copy.deepcopy(field)
++
++        # The error_messages dict must be a distinct object.
++        self.assertIsNot(field_copy.error_messages, field.error_messages)
++        # Content should be equal initially.
++        self.assertEqual(field_copy.error_messages, field.error_messages)
++
++        # Mutations on the copy should not affect the original.
++        field_copy.error_messages['e1'] = 'copy modified'
++        self.assertEqual(field.error_messages['e1'], 'msg1')
++
++        # Mutations on the original should not affect the copy.
++        field.error_messages['e2'] = 'original modified'
++        self.assertEqual(field_copy.error_messages['e2'], 'msg2')
++
++class LazyErrorMessagesDeepCopyTests(SimpleTestCase):
++    def test_lazy_values_preserved_on_deepcopy(self):
++        # Use gettext_lazy to ensure values are lazy and should remain lazy after deepcopy.
++        lazy_invalid = gettext_lazy('lazy invalid message')
++        lazy_required = gettext_lazy('lazy required message')
++        field = CharField(error_messages={'invalid': lazy_invalid, 'required': lazy_required})
++
++        # Original values should be lazy (Promise instances).
++        self.assertIsInstance(field.error_messages['invalid'], Promise)
++        self.assertIsInstance(field.error_messages['required'], Promise)
++
++        field_copy = copy.deepcopy(field)
++
++        # The error_messages dict must be a distinct object.
++        self.assertIsNot(field_copy.error_messages, field.error_messages)
++
++        # Values must remain lazy objects in the copy, not coerced to str.
++        self.assertIsInstance(field_copy.error_messages['invalid'], Promise)
++        self.assertIsInstance(field_copy.error_messages['required'], Promise)

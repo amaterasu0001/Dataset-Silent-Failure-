@@ -1,0 +1,140 @@
+diff --git a/xarray/tests/test_multiindex_dtype_preservation.py b/xarray/tests/test_multiindex_dtype_preservation.py
+new file mode 100644
+index 00000000..70332a45
+--- /dev/null
++++ b/xarray/tests/test_multiindex_dtype_preservation.py
+@@ -0,0 +1,134 @@
++import numpy as np
++import pytest
++import xarray as xr
++
++
++@pytest.mark.parametrize("dtype", [np.int32, np.float32, np.uint32])
++def test_stack_single_level_preserves_dtype_dataset(dtype) -> None:
++    # Single coordinate stacked into a MultiIndex should preserve the level dtype
++    ds = xr.Dataset(coords={"a": ("a", np.array([0, 1, 2], dtype=dtype))})
++    stacked = ds.stack(s=("a",))
++    assert stacked["a"].values.dtype == np.dtype(dtype)
++
++
++@pytest.mark.parametrize(
++    "dtype_x,dtype_y",
++    [
++        (np.int32, np.float32),
++        (np.float32, np.int32),
++        (np.uint32, np.int32),
++    ],
++)
++def test_stack_two_levels_preserves_each_level_dtype_dataset(dtype_x, dtype_y) -> None:
++    # Two coordinates stacked into a MultiIndex should preserve each level's dtype
++    ds = xr.Dataset(
++        coords={
++            "x": ("x", np.array([0, 1], dtype=dtype_x)),
++            "y": ("y", np.array([10, 11, 12], dtype=dtype_y)),
++        }
++    )
++    stacked = ds.stack(z=("x", "y"))
++    assert stacked["x"].values.dtype == np.dtype(dtype_x)
++    assert stacked["y"].values.dtype == np.dtype(dtype_y)
++
++
++@pytest.mark.parametrize("dtype", [np.int32, np.float32])
++def test_stack_preserves_dtype_dataarray_level_coords(dtype) -> None:
++    # DataArray stack with a coordinate level should preserve dtype
++    da = xr.DataArray(
++        np.arange(6).reshape(2, 3),
++        dims=("x", "y"),
++        coords={"x": np.array([0, 1], dtype=dtype), "y": np.array([10, 11, 12], dtype=np.int64)},
++        name="v",
++    )
++    stacked = da.stack(z=("x", "y"))
++    assert stacked["x"].values.dtype == np.dtype(dtype)
++
++
++@pytest.mark.parametrize(
++    "orig_dtype,cast_dtype",
++    [
++        (np.int32, np.int64),
++        (np.float32, np.float64),
++    ],
++)
++def test_np_asarray_with_explicit_dtype_overrides(orig_dtype, cast_dtype) -> None:
++    # If np.asarray is called with an explicit dtype, it should override the preserved dtype
++    ds = xr.Dataset(coords={"a": ("a", np.array([0, 1, 2], dtype=orig_dtype))})
++    stacked = ds.stack(s=("a",))
++    level_vals = stacked["a"].values
++    # Without explicit dtype, it should be preserved:
++    assert level_vals.dtype == np.dtype(orig_dtype)
++    # With explicit dtype, it should cast:
++    cast = np.asarray(level_vals, dtype=cast_dtype)
++    assert cast.dtype == np.dtype(cast_dtype)
++
++
++if __name__ == "__main__":
++    # Allow running this test file directly for debugging
++    import pytest as _pytest
++    raise SystemExit(_pytest.main([__file__]))
++# Additional imports to exercise indexing adapter __array__ code paths
++from xarray.core.indexing import (
++    NumpyIndexingAdapter,
++    ImplicitToExplicitIndexingAdapter,
++    CopyOnWriteArray,
++    MemoryCachedArray,
++    PandasMultiIndexingAdapter,
++)
++import pandas as pd
++
++
++def test_explicitly_indexed_ndarray_mixin_array_path_uses_dtype() -> None:
++    # Covers ExplicitlyIndexedNDArrayMixin.__array__ (line ~451)
++    arr = np.array([[1, 2], [3, 4]], dtype=np.int32)
++    adapter = NumpyIndexingAdapter(arr)
++    out = np.asarray(adapter, dtype=np.float64)
++    assert isinstance(out, np.ndarray)
++    assert out.dtype == np.float64
++    # Verify content unchanged aside from dtype cast
++    assert out.shape == (2, 2)
++    assert np.allclose(out, arr)
++
++
++def test_implicit_to_explicit_indexing_adapter_array_cast() -> None:
++    # Covers ImplicitToExplicitIndexingAdapter.__array__ (line ~464)
++    arr = np.array([1, 2, 3], dtype=np.int32)
++    adapter = ImplicitToExplicitIndexingAdapter(arr)
++    out = np.asarray(adapter, dtype=np.float64)
++    assert isinstance(out, np.ndarray)
++    assert out.dtype == np.float64
++    assert np.allclose(out, arr)
++
++
++def test_copy_on_write_array_array_cast() -> None:
++    # Covers CopyOnWriteArray.__array__ (line ~628)
++    arr = np.array([1, 2, 3], dtype=np.int32)
++    cow = CopyOnWriteArray(arr)
++    out = np.asarray(cow, dtype=np.float64)
++    assert isinstance(out, np.ndarray)
++    assert out.dtype == np.float64
++    assert np.allclose(out, arr)
++
++
++def test_memory_cached_array_array_cast() -> None:
++    # Covers MemoryCachedArray.__array__ (line ~659)
++    arr = np.array([[5, 6]], dtype=np.int32)
++    mca = MemoryCachedArray(arr)
++    out = np.asarray(mca, dtype=np.float64)
++    assert isinstance(out, np.ndarray)
++    assert out.dtype == np.float64
++    assert np.allclose(out, arr)
++
++
++def test_pandas_multiindexing_adapter_super_array_when_no_level() -> None:
++    # Covers PandasMultiIndexingAdapter.__array__ else branch calling super().__array__ (line ~1541)
++    # Build a MultiIndex and create the adapter without specifying level
++    mi = pd.MultiIndex.from_product([[1, 2], ["a", "b"]], names=["x", "y"])
++    adapter = PandasMultiIndexingAdapter(mi, dtype=None, level=None)
++    # Request a specific dtype and ensure it is applied
++    out = np.asarray(adapter, dtype=np.object_)
++    assert isinstance(out, np.ndarray)
++    assert out.dtype == np.object_
++    # The resulting array should be 1D with length equal to the MultiIndex size
++    assert out.shape == (len(mi),)

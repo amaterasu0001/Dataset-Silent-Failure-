@@ -1,0 +1,196 @@
+diff --git a/sympy/sets/tests/test_conditionset_subs_extra.py b/sympy/sets/tests/test_conditionset_subs_extra.py
+new file mode 100644
+index 0000000000..4d507adbd4
+--- /dev/null
++++ b/sympy/sets/tests/test_conditionset_subs_extra.py
+@@ -0,0 +1,190 @@
++
++from sympy.sets import ConditionSet, FiniteSet, Interval, S, Contains, imageset
++from sympy import Symbol, Eq, Abs, sin, asin, pi, Lambda, Dummy, Union, Union
++
++# Additional tests focusing on substitution behavior of ConditionSet
++# especially with ImageSet bases and when the condition may simplify.
++
++def test_issue_17341_imageset_in_conditionset_subs():
++    # Reproduce the user scenario: substitution inside a ConditionSet whose base is an ImageSet
++    x = Symbol('x')
++    y = Symbol('y')
++    k = Symbol('k')
++
++    img = imageset(Lambda(k, 2*k*pi + asin(y)), S.Integers)
++    img_sub = imageset(Lambda(k, 2*k*pi + asin(S.One/3)), S.Integers)
++
++    cs = ConditionSet(x, Contains(y, Interval(-1, 1)), img)
++    # Substituting y -> 1/3 should not confuse x with y,
++    # and should perform substitution inside the ImageSet;
++    # since the condition becomes True the result should be the base set:
++    assert cs.subs(y, S.One/3).dummy_eq(img_sub)
++
++    # Also test with a different symbol to ensure no accidental sym replacement:
++    z = Symbol('z')
++    cs2 = ConditionSet(x, Contains(z, Interval(-1, 1)), img)
++    assert cs2.subs(y, S.One/3).dummy_eq(ConditionSet(x, Contains(z, Interval(-1, 1)), img_sub))
++
++
++def test_conditionset_subs_when_condition_becomes_true():
++    # If the condition becomes True after substitution, the gold patch
++    # specifies that we should not check if 'sym' belongs to 'base' (assumptions ignored)
++    # and to be consistent with __new__, the result should be the base set.
++    x = Symbol('x')
++    y = Symbol('y')
++    base = Interval(0, 1)
++    cs = ConditionSet(x, Eq(y, y), base)
++    res = cs.subs(y, x)
++    # After substitution, condition is True -> return base set
++    assert res == base
++
++
++
++def test_subs_in_condition_only_and_in_base_only():
++    x = Symbol('x')
++    y = Symbol('y')
++    # old present only in condition
++    cs1 = ConditionSet(x, x < y, Interval(0, 10))
++    cs1s = cs1.subs(y, 7)
++    assert isinstance(cs1s, ConditionSet)
++    assert cs1s.base_set == Interval(0, 10)
++    assert cs1s.condition == (x < 7)
++
++    # old present only in base
++    cs2 = ConditionSet(x, x < 5, FiniteSet(y, 9))
++    cs2s = cs2.subs(y, 3)
++    # FiniteSet base is simplified under __new__
++    assert cs2s == FiniteSet(3)
++
++    # old present both in condition and in base
++    cs3 = ConditionSet(x, Abs(y) < 2, FiniteSet(y, 0, 3))
++    cs3s = cs3.subs(y, -1)
++    # Condition becomes True so reduces to substituted base
++    assert cs3s == FiniteSet(-1, 0, 3)
++
++def test_bound_symbol_not_replaced_when_subbing_other_symbol():
++    # Ensure that replacing y doesn't mistakenly replace the bound symbol x
++    x = Symbol('x')
++    y = Symbol('y')
++    cs = ConditionSet(x, x > y, Interval(0, 10))
++    res = cs.subs(y, 1)
++    assert isinstance(res, ConditionSet)
++    assert res.sym == x
++    assert res.condition == (x > 1)
++    assert res.base_set == Interval(0, 10)
++
++
++def test_subs_with_expressions_and_numbers():
++    x = Symbol('x')
++    y = Symbol('y')
++    z = Symbol('z')
++    cs = ConditionSet(x, sin(y) > 0, Interval(0, 2*pi))
++    res1 = cs.subs(y, z)
++    assert isinstance(res1, ConditionSet)
++    assert res1.condition == (sin(z) > 0)
++
++    res2 = cs.subs(y, pi/6)
++    assert res2 == Interval(0, 2*pi)
++
++
++def test_imageset_deeper_lambda_symbol_independence():
++    # Check that substitution respects lambda-bound variable independence
++    x = Symbol('x')
++    y = Symbol('y')
++    n = Symbol('n')
++    img = imageset(Lambda(n, 2*n*pi + asin(y)), S.Integers)
++
++    # Substitute y with another symbol/expression should not collide with n
++    res = img.subs(y, x + 1)
++    img_expected = imageset(Lambda(n, 2*n*pi + asin(x + 1)), S.Integers)
++    assert res.dummy_eq(img_expected)
++
++    # Now embed in ConditionSet and substitute
++    cs = ConditionSet(x, Contains(y, Interval(-1, 1)), img)
++    cs_res = cs.subs(y, x + 1)
++    cs_expected = ConditionSet(x, Contains(x + 1, Interval(-1, 1)), img_expected)
++    # dummy_eq works only for ConditionSet vs ConditionSet; ensure fields match:
++    assert isinstance(cs_res, ConditionSet)
++    assert cs_res.sym == cs_expected.sym
++    assert cs_res.base_set.dummy_eq(cs_expected.base_set)
++    assert cs_res.condition == cs_expected.condition
++
++
++def test_no_membership_check_on_true_condition_with_assumptions():
++    # The gold patch states: Do not check membership if condition becomes True due to assumptions
++    # and still be consistent with __new__ (i.e., cond True returns base set).
++    x = Symbol('x', positive=True)
++    y = Symbol('y')
++    base = Interval(-1, 0)  # does not include positive x
++    cs = ConditionSet(x, Eq(y, y), base)
++    # Substitute y with a symbol so that Eq(y, y) -> Eq(x, x) -> True using assumptions on x
++    res = cs.subs(y, x)
++    # We should get the base set, without any membership filtering:
++    assert res == base
++
++
++
++def test_subs_affecting_base_set_and_sym_replacement_paths():
++    # Target branches in ConditionSet._eval_subs where:
++    # - base = base.subs(old, new)
++    # - base != self.base_set leading to returning ConditionSet(sym, cond, base)
++    # - base == self.base_set leading to returning ConditionSet(new, cond.subs(old, new), base)
++    # - substituting bound sym with non-Symbol leaves sym and simplifies via __new__
++    x = Symbol('x')
++    y = Symbol('y')
++    z = Symbol('z')
++
++    # Case A: Substituting a symbol that appears only in the base set (not the bound sym)
++    cs = ConditionSet(x, x < 5, FiniteSet(y, 2))
++    resA = cs.subs(y, z)
++    # Expect Union of satisfiable elements and residual ConditionSet for unknowns
++    assert resA == Union(FiniteSet(2), ConditionSet(x, x < 5, FiniteSet(z)))
++
++    # Case B: Substitute bound sym x -> z when base contains x so base changes;
++    # base != self.base_set so keep dummy symbol unchanged
++    csB = ConditionSet(x, x < y, FiniteSet(x, 1))
++    resB = csB.subs(x, z)
++    assert isinstance(resB, ConditionSet)
++    assert resB.sym == x
++    assert resB.condition == (x < y)
++    assert resB.base_set == FiniteSet(z, 1)
++
++    # Case B2: Substitute bound sym x -> z when base does NOT contain x so base unchanged;
++    # change dummy to new and substitute in condition
++    csB2 = ConditionSet(x, x < y, FiniteSet(1, 2))
++    resB2 = csB2.subs(x, z)
++    assert isinstance(resB2, ConditionSet)
++    assert resB2.sym == z
++    assert resB2.condition == (z < y)
++    assert resB2.base_set == FiniteSet(1, 2)
++
++    # Case E: Substitute bound sym with non-Symbol; base gets substituted but dummy remains,
++    # and __new__ simplifies over FiniteSet
++    csE = ConditionSet(x, x < 5, FiniteSet(x, 10))
++    resE = csE.subs(x, 3)
++    assert resE == FiniteSet(3)
++def test_conditionset_subs_when_condition_becomes_false():
++    x = Symbol('x')
++    y = Symbol('y')
++    cs = ConditionSet(x, y < 0, S.Integers)
++    res = cs.subs(y, 1)
++    assert res == S.EmptySet
++def test_inner_conditionset_dummy_preserved_on_base_change():
++    from sympy import Symbol
++    from sympy.sets import ConditionSet, FiniteSet
++    x = Symbol("x")
++    y = Symbol("y")
++    z = Symbol("z")
++    inner = ConditionSet(y, y < 5, FiniteSet(y, 1))
++    outer = ConditionSet(x, x < 10, inner)
++    res = outer.subs(y, z)
++    # Expect that the inner ConditionSet keeps its dummy symbol (y) since base changed
++    # and only base was targeted by substitution (gold behavior).
++    # The base_set simplifies to Union(FiniteSet(1), ConditionSet(y, y < 5, FiniteSet(z))).
++    from sympy.sets import ConditionSet as CS
++    from sympy.sets.sets import Union
++    assert isinstance(res.base_set, Union)
++    inners = [arg for arg in res.base_set.args if isinstance(arg, CS)]
++    assert len(inners) == 1
++    assert inners[0].sym == y
++

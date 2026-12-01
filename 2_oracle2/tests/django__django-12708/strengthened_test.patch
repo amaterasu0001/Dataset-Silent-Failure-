@@ -1,0 +1,254 @@
+diff --git a/tests/migrations/test_index_unique_interaction.py b/tests/migrations/test_index_unique_interaction.py
+new file mode 100644
+index 0000000000..f425c298ca
+--- /dev/null
++++ b/tests/migrations/test_index_unique_interaction.py
+@@ -0,0 +1,248 @@
++from django.db import connection, connections, migrations, models
++from django.test import skipUnlessDBFeature
++
++from .test_base import OperationTestBase
++
++
++class IndexUniqueInteractionTests(OperationTestBase):
++    def assertNonUniqueIndexExists(self, table, columns, value=True, using='default', index_type=None):
++        with connections[using].cursor() as cursor:
++            constraints = connections[using].introspection.get_constraints(cursor, table).values()
++            present = any(
++                c.get('index') and not c.get('unique') and
++                c.get('columns') == list(columns) and
++                (index_type is None or c.get('type') == index_type)
++                for c in constraints
++            )
++            self.assertEqual(value, present)
++
++    def assertUniqueConstraintExists(self, table, columns, value=True, using='default'):
++        with connections[using].cursor() as cursor:
++            constraints = connections[using].introspection.get_constraints(cursor, table).values()
++            present = any(c.get('unique') and c.get('columns') == list(columns) for c in constraints)
++            self.assertEqual(value, present)
++
++    @skipUnlessDBFeature('allows_multiple_constraints_on_same_fields')
++    def test_remove_index_together_with_unique_together(self):
++        """
++        Removing index_together on fields that also have unique_together should
++        remove only the non-unique index and keep the unique constraint, without error.
++        """
++        app_label = 'test_alintoremove_wunto_custom'
++        table_name = '%s_pony' % app_label
++
++        # Initial state: model with unique_together on ('pink', 'weight').
++        project_state = self.set_up_test_model(app_label, unique_together=True)
++        self.assertTableExists(table_name)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++        # Add index_together on the same fields.
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', [('pink', 'weight')])
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['pink', 'weight'])
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++        # Remove index_together.
++        project_state = new_state
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['pink', 'weight'], value=False)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++    @skipUnlessDBFeature('allows_multiple_constraints_on_same_fields')
++    def test_remove_index_together_when_both_initially_exist(self):
++        """
++        If both unique_together and index_together exist initially on the same fields,
++        removing index_together should leave the unique constraint intact.
++        """
++        app_label = 'test_alintoremove_bothinit'
++        table_name = '%s_pony' % app_label
++
++        # Initial state: both unique_together and index_together.
++        project_state = self.set_up_test_model(app_label, unique_together=True, index_together=True)
++        self.assertTableExists(table_name)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++        # index_together default for set_up_test_model is ['weight', 'pink'] (note order).
++        self.assertNonUniqueIndexExists(table_name, ['weight', 'pink'])
++
++        # Remove index_together.
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['weight', 'pink'], value=False)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++    @skipUnlessDBFeature('allows_multiple_constraints_on_same_fields')
++    def test_remove_one_of_multiple_index_together_groups(self):
++        """
++        When multiple index_together groups exist, removing the group that overlaps
++        with unique_together should only remove that non-unique index and leave the
++        others and the unique constraint intact.
++        """
++        app_label = 'test_alintoremove_multiple'
++        table_name = '%s_pony' % app_label
++
++        # Initial state: unique_together.
++        project_state = self.set_up_test_model(app_label, unique_together=True)
++        self.assertTableExists(table_name)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++        # Add two index_together groups, one overlapping unique_together and one distinct.
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', [('pink', 'weight'), ('id', 'pink')])
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['pink', 'weight'])
++        self.assertNonUniqueIndexExists(table_name, ['id', 'pink'])
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++        # Remove only the overlapping index_together, keep the other.
++        project_state = new_state
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', [('id', 'pink')])
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['pink', 'weight'], value=False)
++        self.assertNonUniqueIndexExists(table_name, ['id', 'pink'])
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++    @skipUnlessDBFeature('allows_multiple_constraints_on_same_fields')
++    def test_readd_index_together_after_removal_with_unique_together(self):
++        """
++        Re-adding index_together after removal while unique_together is present
++        should recreate the non-unique index without affecting the unique constraint.
++        """
++        app_label = 'test_readd_after_remove'
++        table_name = '%s_pony' % app_label
++
++        # Start with unique_together only.
++        project_state = self.set_up_test_model(app_label, unique_together=True)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++        self.assertNonUniqueIndexExists(table_name, ['pink', 'weight'], value=False)
++
++        # Add index_together.
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', [('pink', 'weight')])
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['pink', 'weight'])
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++        # Remove index_together.
++        project_state = new_state
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['pink', 'weight'], value=False)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++        # Re-add index_together again.
++        project_state = new_state
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', [('pink', 'weight')])
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['pink', 'weight'])
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++    @skipUnlessDBFeature('allows_multiple_constraints_on_same_fields')
++    def test_remove_distinct_index_together_with_unique_together_present(self):
++        """
++        Removing an index_together group on distinct fields should not affect the
++        unique constraint on other fields.
++        """
++        app_label = 'test_remove_distinct_index'
++        table_name = '%s_pony' % app_label
++
++        # Start with unique_together only.
++        project_state = self.set_up_test_model(app_label, unique_together=True)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++        # Add a distinct index_together ('id', 'pink').
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', [('id', 'pink')])
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['id', 'pink'])
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++
++        # Remove the distinct index_together.
++        project_state = new_state
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertNonUniqueIndexExists(table_name, ['id', 'pink'], value=False)
++        self.assertUniqueConstraintExists(table_name, ['pink', 'weight'])
++    @skipUnlessDBFeature('allows_multiple_constraints_on_same_fields')
++    def test_remove_missing_index_together_raises(self):
++        """
++        Removing index_together when the underlying non-unique index is missing
++        should raise a ValueError rather than silently succeeding.
++        """
++        app_label = 'test_remove_missing_idx'
++        table_name = '%s_pony' % app_label
++
++        # Initial state: model with index_together only.
++        project_state = self.set_up_test_model(app_label, index_together=True)
++        self.assertNonUniqueIndexExists(table_name, ['weight', 'pink'])
++
++        # Drop the underlying non-unique index manually to simulate drift.
++        with connection.cursor() as cursor:
++            constraints = connection.introspection.get_constraints(cursor, table_name)
++            for name, c in constraints.items():
++                if c.get('index') and not c.get('unique') and c.get('columns') == ['weight', 'pink']:
++                    cursor.execute('DROP INDEX %s' % connection.ops.quote_name(name))
++                    break
++        self.assertNonUniqueIndexExists(table_name, ['weight', 'pink'], value=False)
++
++        # Attempt to remove index_together should raise since index is missing.
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor, self.assertRaisesMessage(ValueError, 'Found wrong number (0)'):
++            operation.database_forwards(app_label, editor, project_state, new_state)
++    @skipUnlessDBFeature('allows_multiple_constraints_on_same_fields')
++    def test_remove_missing_index_together_raises(self):
++        """
++        Removing index_together when the underlying non-unique index is missing
++        should raise a ValueError rather than silently succeeding.
++        """
++        app_label = 'test_remove_missing_idx'
++        table_name = '%s_pony' % app_label
++
++        # Initial state: model with index_together only.
++        project_state = self.set_up_test_model(app_label, index_together=True)
++        self.assertNonUniqueIndexExists(table_name, ['weight', 'pink'])
++
++        # Drop the underlying non-unique index manually to simulate drift.
++        with connection.cursor() as cursor:
++            constraints = connection.introspection.get_constraints(cursor, table_name)
++            for name, c in constraints.items():
++                if c.get('index') and not c.get('unique') and c.get('columns') == ['weight', 'pink']:
++                    cursor.execute('DROP INDEX %s' % connection.ops.quote_name(name))
++                    break
++        self.assertNonUniqueIndexExists(table_name, ['weight', 'pink'], value=False)
++
++        # Attempt to remove index_together should raise since index is missing.
++        new_state = project_state.clone()
++        operation = migrations.AlterIndexTogether('Pony', set())
++        operation.state_forwards(app_label, new_state)
++        with connection.schema_editor() as editor, self.assertRaisesMessage(ValueError, 'Found wrong number (0)'):
++            operation.database_forwards(app_label, editor, project_state, new_state)

@@ -1,0 +1,145 @@
+diff --git a/sklearn/cluster/tests/test_k_means_njobs_determinism.py b/sklearn/cluster/tests/test_k_means_njobs_determinism.py
+new file mode 100644
+index 000000000..c90b1df81
+--- /dev/null
++++ b/sklearn/cluster/tests/test_k_means_njobs_determinism.py
+@@ -0,0 +1,139 @@
++import numpy as np
++import pytest
++from numpy.testing import assert_array_equal, assert_allclose
++
++from sklearn.cluster import KMeans
++
++
++def _run_kmeans_and_collect(X, n_jobs, **kwargs):
++    km = KMeans(n_clusters=3, random_state=0, n_jobs=n_jobs, **kwargs).fit(X)
++    return km.labels_, km.cluster_centers_, km.inertia_
++
++
++@pytest.mark.parametrize("algorithm", ["full", "elkan"])
++@pytest.mark.parametrize("init", ["k-means++", "random"])
++def test_kmeans_equal_across_n_jobs_basic(algorithm, init):
++    # Small random dataset
++    rnd = np.random.RandomState(0)
++    X = rnd.normal(size=(60, 12))
++
++    # Compare results across different n_jobs values
++    labels_1, centers_1, inertia_1 = _run_kmeans_and_collect(
++        X, n_jobs=1, algorithm=algorithm, init=init
++    )
++    labels_2, centers_2, inertia_2 = _run_kmeans_and_collect(
++        X, n_jobs=2, algorithm=algorithm, init=init
++    )
++    labels_m1, centers_m1, inertia_m1 = _run_kmeans_and_collect(
++        X, n_jobs=-1, algorithm=algorithm, init=init
++    )
++
++    # Exact equality for labels and centers, numerical closeness for inertia
++    assert_array_equal(labels_1, labels_2)
++    assert_array_equal(labels_1, labels_m1)
++    assert_allclose(centers_1, centers_2)
++    assert_allclose(centers_1, centers_m1)
++    assert_allclose(inertia_1, inertia_2)
++    assert_allclose(inertia_1, inertia_m1)
++
++
++@pytest.mark.parametrize("algorithm", ["full", "elkan"])
++def test_kmeans_equal_across_n_jobs_with_n_init(algorithm):
++    # With n_init > 1 ensure determinism across n_jobs
++    rnd = np.random.RandomState(42)
++    X = rnd.normal(size=(80, 8))
++
++    labels_1, centers_1, inertia_1 = _run_kmeans_and_collect(
++        X, n_jobs=1, algorithm=algorithm, n_init=10
++    )
++    labels_2, centers_2, inertia_2 = _run_kmeans_and_collect(
++        X, n_jobs=2, algorithm=algorithm, n_init=10
++    )
++
++    assert_array_equal(labels_1, labels_2)
++    assert_allclose(centers_1, centers_2)
++    assert_allclose(inertia_1, inertia_2)
++
++
++def test_kmeans_equal_across_n_jobs_high_dimensional():
++    # Higher dimensional dataset to stress different code paths
++    rnd = np.random.RandomState(123)
++    X = rnd.normal(size=(50, 50))
++
++    labels_1, centers_1, inertia_1 = _run_kmeans_and_collect(
++        X, n_jobs=1, algorithm="elkan", n_init=7
++    )
++    labels_2, centers_2, inertia_2 = _run_kmeans_and_collect(
++        X, n_jobs=-1, algorithm="elkan", n_init=7
++    )
++
++    assert_array_equal(labels_1, labels_2)
++    assert_allclose(centers_1, centers_2)
++    assert_allclose(inertia_1, inertia_2)
++
++
++def test_kmeans_explicit_init_forces_single_init_and_is_deterministic_across_n_jobs():
++    # Cover the path where explicit init forces n_init = 1 and emits a warning
++    rnd = np.random.RandomState(11)
++    X = rnd.normal(size=(90, 6))
++    # explicit initialization with correct shape (n_clusters, n_features)
++    init = np.vstack([X[0], X[1], X[2]])
++
++    with pytest.warns(RuntimeWarning):
++        km1 = KMeans(
++            n_clusters=3, init=init, n_init=10, algorithm="full",
++            random_state=1, n_jobs=1
++        ).fit(X)
++    with pytest.warns(RuntimeWarning):
++        km2 = KMeans(
++            n_clusters=3, init=init, n_init=10, algorithm="full",
++            random_state=1, n_jobs=2
++        ).fit(X)
++
++    # Deterministic across n_jobs despite initial n_init=10 due to forced n_init=1
++    assert_array_equal(km1.labels_, km2.labels_)
++    assert_allclose(km1.cluster_centers_, km2.cluster_centers_)
++    assert_allclose(km1.inertia_, km2.inertia_)
++
++
++def test_internal_k_means_return_without_n_iter_deterministic_across_n_jobs():
++    # Exercise k_means return path without n_iter (return_n_iter=False)
++    from sklearn.cluster.k_means_ import k_means
++
++    rnd = np.random.RandomState(13)
++    X = rnd.normal(size=(70, 5))
++
++    c1, l1, i1 = k_means(
++        X, n_clusters=3, init="k-means++", n_init=8,
++        random_state=1, n_jobs=1, return_n_iter=False, algorithm="full"
++    )
++    c2, l2, i2 = k_means(
++        X, n_clusters=3, init="k-means++", n_init=8,
++        random_state=1, n_jobs=2, return_n_iter=False, algorithm="full"
++    )
++
++    assert_array_equal(l1, l2)
++    assert_allclose(c1, c2)
++    assert_allclose(i1, i2)
++def test_kmeans_tie_breaking_consistency_across_n_jobs_on_symmetric_data():
++    # Construct a symmetric dataset where multiple random initializations
++    # can lead to identical minimal inertia but different labelings.
++    # This exposes tie-breaking differences between single-thread and parallel paths.
++    X = np.array([[-1., -1.], [-1.,  1.], [ 1., -1.], [ 1.,  1.]], dtype=np.float64)
++
++    # Use random init and force the Lloyd algorithm ('full') to mirror the code path
++    # where the single-thread tie-breaking uses strict '<' under the gold patch.
++    km1 = KMeans(
++        n_clusters=2, init="random", algorithm="full", n_init=80,
++        random_state=1, n_jobs=1
++    ).fit(X)
++    km2 = KMeans(
++        n_clusters=2, init="random", algorithm="full", n_init=80,
++        random_state=1, n_jobs=2
++    ).fit(X)
++
++    # Both configurations should deterministically select the same run among ties
++    # and therefore produce identical labels, centers, and inertia.
++    assert_array_equal(km1.labels_, km2.labels_)
++    assert_allclose(km1.cluster_centers_, km2.cluster_centers_)
++    assert_allclose(km1.inertia_, km2.inertia_)

@@ -1,0 +1,237 @@
+diff --git a/tests/delete/test_combined_fast_delete.py b/tests/delete/test_combined_fast_delete.py
+new file mode 100644
+index 0000000000..46dd24ead0
+--- /dev/null
++++ b/tests/delete/test_combined_fast_delete.py
+@@ -0,0 +1,231 @@
++from math import ceil
++
++from django.db import connection, models
++from django.test import TestCase
++from django.test.utils import CaptureQueriesContext
++from django.contrib.admin.utils import NestedObjects
++from django.db.models.deletion import Collector
++
++from .models import Origin, Referrer, SecondReferrer
++
++
++class CombinedFastDeleteTests(TestCase):
++    def test_fast_delete_combined_relationships(self):
++        # The cascading fast-delete of SecondReferrer should be combined
++        # in a single DELETE WHERE referrer_id IN (...) OR other_referrer IN (...).
++        origin = Origin.objects.create()
++        referer = Referrer.objects.create(origin=origin, unique_field=42, large_field="x")
++        # Create second-level referrers that point to the same Referrer via both fields.
++        SecondReferrer.objects.create(referrer=referer, other_referrer=referer)
++
++        # Expect a single combined delete on SecondReferrer and one delete on Referrer itself.
++        with CaptureQueriesContext(connection) as ctx:
++            referer.delete()
++        secondref_deletes = [q["sql"] for q in ctx if 'DELETE FROM "delete_secondreferrer"' in q["sql"]]
++        referrer_deletes = [q["sql"] for q in ctx if 'DELETE FROM "delete_referrer"' in q["sql"]]
++        self.assertEqual(len(secondref_deletes), 1)
++        self.assertEqual(len(referrer_deletes), 1)
++        self.assertEqual(Referrer.objects.count(), 0)
++        self.assertEqual(SecondReferrer.objects.count(), 0)
++
++    def test_fast_delete_combined_relationships_queryset_small(self):
++        # Multiple Referrers deleted in a queryset should still combine
++        # cascades into a single delete on SecondReferrer when params are small.
++        origin = Origin.objects.create()
++        refs = [
++            Referrer.objects.create(origin=origin, unique_field=i, large_field="x")
++            for i in range(1, 4)
++        ]
++        for r in refs:
++            SecondReferrer.objects.create(referrer=r, other_referrer=r)
++
++        # Expect an initial SELECT of the queryset, one combined delete for SecondReferrer,
++        # and one delete for Referrer (total 3).
++        with CaptureQueriesContext(connection) as ctx:
++            Referrer.objects.filter(pk__in=[r.pk for r in refs]).delete()
++        secondref_deletes = [q["sql"] for q in ctx if 'DELETE FROM "delete_secondreferrer"' in q["sql"]]
++        referrer_deletes = [q["sql"] for q in ctx if 'DELETE FROM "delete_referrer"' in q["sql"]]
++        self.assertEqual(len(secondref_deletes), 1)
++        self.assertGreaterEqual(len(referrer_deletes), 1)
++        self.assertEqual(Referrer.objects.count(), 0)
++        self.assertEqual(SecondReferrer.objects.count(), 0)
++
++    def test_fast_delete_combined_relationships_queryset_batched(self):
++        # Create enough Referrers so that the combined OR predicate over two fields
++        # must be batched, and the final Referrer delete may also be batched.
++        origin = Origin.objects.create()
++        # Choose N so that 2 * N likely exceeds SQLite default parameter limit (999).
++        N = 600
++        refs = [
++            Referrer.objects.create(origin=origin, unique_field=i, large_field="x")
++            for i in range(1000, 1000 + N)
++        ]
++        for r in refs:
++            SecondReferrer.objects.create(referrer=r, other_referrer=r)
++
++        # Expected batches for the combined delete on SecondReferrer OR-ed across two fields.
++        objs_stub = [None] * N
++        secondref_batch_size = max(
++            connection.ops.bulk_batch_size(["referrer", "other_referrer"], objs_stub),
++            1,
++        )
++        expected_secondref_batches = ceil(N / secondref_batch_size)
++
++        with CaptureQueriesContext(connection) as ctx:
++            Referrer.objects.filter(pk__in=[r.pk for r in refs]).delete()
++
++        # Count actual deletes issued against SecondReferrer and Referrer tables.
++        secondref_deletes = [
++            q["sql"] for q in ctx if 'DELETE FROM "delete_secondreferrer"' in q["sql"]
++        ]
++        referrer_deletes = [
++            q["sql"] for q in ctx if 'DELETE FROM "delete_referrer"' in q["sql"]
++        ]
++
++        # Assert that related deletes are combined per model into OR of fields,
++        # and the number of such deletes matches expected batching.
++        self.assertEqual(len(secondref_deletes), expected_secondref_batches)
++        # Final Referrer deletes may be batched depending on backend; ensure at least one.
++        self.assertGreaterEqual(len(referrer_deletes), 1)
++
++        self.assertEqual(Referrer.objects.count(), 0)
++        self.assertEqual(SecondReferrer.objects.count(), 0)
++
++
++class RegressionOriginalTest(TestCase):
++    def test_fast_delete_combined_relationships_original(self):
++        # Mirror of the original provided test to ensure the baseline behavior.
++        origin = Origin.objects.create()
++        referer = Referrer.objects.create(origin=origin, unique_field=42, large_field="y")
++        with CaptureQueriesContext(connection) as ctx:
++            referer.delete()
++        secondref_deletes = [q["sql"] for q in ctx if 'DELETE FROM "delete_secondreferrer"' in q["sql"]]
++        referrer_deletes = [q["sql"] for q in ctx if 'DELETE FROM "delete_referrer"' in q["sql"]]
++        self.assertEqual(len(secondref_deletes), 1)
++        self.assertEqual(len(referrer_deletes), 1)
++
++
++class CollectorBehaviorTests(TestCase):
++    def test_nestedobjects_related_objects_selects_all_fields(self):
++        # Ensure admin NestedObjects.related_objects applies select_related
++        # to all provided related fields.
++        origin = Origin.objects.create()
++        ref = Referrer.objects.create(origin=origin, unique_field=7, large_field="x")
++        # Prepare related fields from SecondReferrer to Referrer.
++        related_fields = [
++            SecondReferrer._meta.get_field("referrer"),
++            SecondReferrer._meta.get_field("other_referrer"),
++        ]
++        nested = NestedObjects(using=connection.alias)
++        qs = nested.related_objects(SecondReferrer, related_fields, [ref])
++        sel = qs.query.select_related
++        # select_related should include both related field names when a dict is used.
++        if isinstance(sel, dict):
++            self.assertIn("referrer", sel)
++            self.assertIn("other_referrer", sel)
++        else:
++            # If backend represents it differently, it must still be enabled.
++            self.assertTrue(sel)
++
++    def test_collector_add_reverse_dependency_and_parents(self):
++        # Creating a child of multi-table inheritance to hit parent collection.
++        from .models import RChild, R
++        rc = RChild.objects.create()
++        c = Collector(using=connection.alias)
++        # keep_parents defaults to False; this will traverse and collect parent.
++        c.collect([rc])
++        # Parents should also be collected.
++        self.assertIn(R, c.data)
++        self.assertIn(rc.r_ptr, c.data[R])
++        # Reverse dependency should be recorded between parent and child.
++        parent = R._meta.concrete_model
++        child = RChild._meta.concrete_model
++        deps = c.dependencies
++        self.assertTrue(
++            (parent in deps and child in deps[parent]) or (child in deps and parent in deps[child])
++        )
++
++    def test_collector_field_updates_and_only_defer(self):
++        # Deleting an R referenced by A.setnull should schedule a field update and
++        # execute the deferring branch (sub_objs.only(...)).
++        from .models import A, R, RChild
++        r = R.objects.create()
++        a = A.objects.create(
++            name="n",
++            auto=R.objects.create(),
++            auto_nullable=R.objects.create(),
++            setvalue=R.objects.create(),
++            setnull=r,
++            setdefault=R.objects.create(),
++            setdefault_none=None,
++            cascade=R.objects.create(),
++            cascade_nullable=R.objects.create(),
++            protect=None,
++            donothing=None,
++            o2o_setnull=None,
++            child=RChild.objects.create(),
++            child_setnull=RChild.objects.create(),
++        )
++        c = Collector(using=connection.alias)
++        with CaptureQueriesContext(connection) as ctx:
++            c.collect([r])
++        setnull_field = A._meta.get_field("setnull")
++        # Ensure field updates were scheduled for SET_NULL field.
++        self.assertIn(A, c.field_updates)
++        # There should be an entry keyed by (field, None) mapping to a set including 'a'.
++        found = False
++        for (field, value), objs in c.field_updates[A].items():
++            if field is setnull_field and value is None and a in objs:
++                found = True
++                break
++        self.assertTrue(found)
++        # Also ensure a SELECT was made on 'delete_a' to load related objects with .only().
++        self.assertTrue(any('FROM "delete_a"' in q['sql'] for q in ctx))
++
++    def test_collect_related_false_prevents_traversal(self):
++        # When collect_related=False, related objects shouldn't be collected.
++        origin = Origin.objects.create()
++        ref = Referrer.objects.create(origin=origin, unique_field=9, large_field="x")
++        SecondReferrer.objects.create(referrer=ref, other_referrer=ref)
++        c = Collector(using=connection.alias)
++        c.collect([ref], collect_related=False)
++        # Only Referrer should be queued, not SecondReferrer.
++        self.assertIn(Referrer, c.data)
++        self.assertNotIn(SecondReferrer, c.data)
++
++    def test_keep_parents_true_path(self):
++        # Ensure the keep_parents=True path executes and doesn't traverse parent reverse rels.
++        from .models import RChild
++        rc = RChild.objects.create()
++        c = Collector(using=connection.alias)
++        # This should execute the keep_parents block and avoid collecting parent reverse relationships.
++        c.collect([rc], keep_parents=True)
++        # The child should be collected; parent presence is backend-dependent here, but no error.
++        self.assertIn(RChild, c.data)
++
++    def test_private_fields_bulk_related_objects_called(self):
++        # Monkeypatch model's private_fields to include a dummy field object that
++        # provides bulk_related_objects to exercise that branch without schema ops.
++        class DummyPrivateField:
++            # Attributes expected by meta field iteration used in deletion utils
++            auto_created = False
++            concrete = False
++            one_to_one = False
++            one_to_many = False
++            name = 'dummy_private_field'
++            def bulk_related_objects(self, new_objs, using):
++                # Return an empty list; Collector.collect should handle it.
++                return []
++
++        # Choose an existing model and temporarily extend its private_fields.
++        model = Referrer
++        original_private_fields = list(model._meta.private_fields)
++        try:
++            model._meta.private_fields = original_private_fields + [DummyPrivateField()]
++            c = Collector(using=connection.alias)
++            # Collect should iterate private_fields and call bulk_related_objects().
++            c.collect([Referrer.objects.create(origin=Origin.objects.create(), unique_field=123, large_field="z")])
++            # No assertion needed beyond ensuring no exceptions and original private_fields unaffected later.
++            self.assertIn(Referrer, c.data)
++        finally:
++            model._meta.private_fields = original_private_fields

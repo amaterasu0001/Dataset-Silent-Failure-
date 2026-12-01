@@ -1,0 +1,165 @@
+diff --git a/tests/migrations/test_alter_field_fk_dependencies.py b/tests/migrations/test_alter_field_fk_dependencies.py
+new file mode 100644
+index 0000000000..b67edad750
+--- /dev/null
++++ b/tests/migrations/test_alter_field_fk_dependencies.py
+@@ -0,0 +1,159 @@
++from django.db import models, connection
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.loader import MigrationLoader
++from django.db.migrations.state import ModelState, ProjectState
++from django.test import TestCase
++
++class AlterFieldFKDependenciesTests(TestCase):
++    def make_project_state(self, model_states):
++        ps = ProjectState()
++        for ms in model_states:
++            ps.add_model(ms.clone())
++        return ps
++
++    def get_changes(self, before_states, after_states):
++        before = self.make_project_state(before_states)
++        after = self.make_project_state(after_states)
++        autodetector = MigrationAutodetector(before, after)
++        # Use loader graph to resolve dependencies consistently with apps having existing migrations.
++        loader = MigrationLoader(connection)
++        return autodetector._detect_changes(graph=loader.graph)
++
++    def assertNumberMigrations(self, changes, app_label, num):
++        assert app_label in changes, f"Expected app {app_label} in changes, got keys {list(changes.keys())}"
++        assert len(changes[app_label]) == num, f"Expected {num} migrations for {app_label}, got {len(changes[app_label])}"
++
++    def assertOperationTypes(self, changes, app_label, migration_index, expected_types):
++        ops = changes[app_label][migration_index].operations
++        types = [op.__class__.__name__ for op in ops]
++        assert types == expected_types, f"Expected operation types {expected_types}, got {types}"
++
++    def assertMigrationDependencies(self, changes, app_label, migration_index, expected_deps):
++        deps = changes[app_label][migration_index].dependencies
++        assert deps == expected_deps, f"Expected dependencies {expected_deps}, got {deps}"
++
++    def assertOperationAttributes(self, changes, app_label, migration_index, operation_index, **attrs):
++        op = changes[app_label][migration_index].operations[operation_index]
++        for attr, value in attrs.items():
++            got = getattr(op, attr, None)
++            assert got == value, f"Expected op attr {attr}={value}, got {got}"
++
++    # Base model states used across tests
++    author_empty = ModelState("testapp", "Author", [
++        ("id", models.AutoField(primary_key=True)),
++    ])
++
++    # Case 1: Alter IntegerField to FK referencing other app.
++    def test_alter_integer_to_fk_dependency_other_app(self):
++        book_int = ModelState("otherapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", models.IntegerField()),
++            ("title", models.CharField(max_length=200)),
++        ])
++        book_fk = ModelState("otherapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author", models.ForeignKey("testapp.Author", models.CASCADE)),
++            ("title", models.CharField(max_length=200)),
++        ])
++        changes = self.get_changes([self.author_empty, book_int], [self.author_empty, book_fk])
++        self.assertNumberMigrations(changes, "otherapp", 1)
++        self.assertOperationTypes(changes, "otherapp", 0, ["AlterField"])
++        self.assertOperationAttributes(changes, "otherapp", 0, 0, name="author")
++        # Expect dependency on testapp's first migration.
++        self.assertMigrationDependencies(changes, "otherapp", 0, [("testapp", "__first__")])
++
++    # Case 2: Alter IntegerField to FK referencing same app model (no cross-app deps).
++    def test_alter_integer_to_fk_dependency_same_app(self):
++        # Define two models in testapp; one will be the FK target.
++        target = ModelState("testapp", "Target", [
++            ("id", models.AutoField(primary_key=True)),
++            ("code", models.IntegerField()),
++        ])
++        holder_int = ModelState("testapp", "Holder", [
++            ("id", models.AutoField(primary_key=True)),
++            ("target", models.IntegerField()),
++        ])
++        holder_fk = ModelState("testapp", "Holder", [
++            ("id", models.AutoField(primary_key=True)),
++            ("target", models.ForeignKey("testapp.Target", models.CASCADE)),
++        ])
++        changes = self.get_changes([target, holder_int], [target, holder_fk])
++        # One migration for testapp with AlterField.
++        self.assertNumberMigrations(changes, "testapp", 1)
++        self.assertOperationTypes(changes, "testapp", 0, ["AlterField"])
++        self.assertOperationAttributes(changes, "testapp", 0, 0, name="target")
++        # No external dependency.
++        self.assertMigrationDependencies(changes, "testapp", 0, [])
++
++    # Case 3: Alter CharField to FK using string ref to other app model.
++    def test_alter_char_to_fk_dependency_other_app_string_ref(self):
++        publisher = ModelState("thirdapp", "Publisher", [
++            ("id", models.AutoField(primary_key=True)),
++            ("name", models.CharField(max_length=100)),
++        ])
++        book_char = ModelState("otherapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("publisher", models.CharField(max_length=100)),
++            ("title", models.CharField(max_length=200)),
++        ])
++        book_fk = ModelState("otherapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("publisher", models.ForeignKey("thirdapp.Publisher", models.CASCADE)),
++            ("title", models.CharField(max_length=200)),
++        ])
++        changes = self.get_changes([publisher, book_char], [publisher, book_fk])
++        self.assertNumberMigrations(changes, "otherapp", 1)
++        self.assertOperationTypes(changes, "otherapp", 0, ["AlterField"])
++        self.assertOperationAttributes(changes, "otherapp", 0, 0, name="publisher")
++        self.assertMigrationDependencies(changes, "otherapp", 0, [("thirdapp", "__first__")])
++
++    # Case 4: Alter IntegerField to FK with to_field pointing to non-PK field in other app.
++    def test_alter_to_fk_with_to_field_dependency_other_app(self):
++        author_with_code = ModelState("testapp", "Author", [
++            ("id", models.AutoField(primary_key=True)),
++            ("code", models.IntegerField(unique=True)),
++        ])
++        book_int = ModelState("otherapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author_code", models.IntegerField()),
++            ("title", models.CharField(max_length=200)),
++        ])
++        book_fk_to_field = ModelState("otherapp", "Book", [
++            ("id", models.AutoField(primary_key=True)),
++            ("author_code", models.ForeignKey("testapp.Author", models.CASCADE, to_field="code")),
++            ("title", models.CharField(max_length=200)),
++        ])
++        changes = self.get_changes([author_with_code, book_int], [author_with_code, book_fk_to_field])
++        self.assertNumberMigrations(changes, "otherapp", 1)
++        self.assertOperationTypes(changes, "otherapp", 0, ["AlterField"])
++        self.assertOperationAttributes(changes, "otherapp", 0, 0, name="author_code")
++        self.assertMigrationDependencies(changes, "otherapp", 0, [("testapp", "__first__")])
++
++    # Case 5: Alter UUIDField to FK referencing other app (matches PR description scenario).
++    def test_alter_uuid_to_fk_dependency_other_app(self):
++        other_target = ModelState("otherapp", "TargetUUID", [
++            ("id", models.UUIDField(primary_key=True)),
++            ("text", models.CharField(max_length=100)),
++        ])
++        app1_with_uuid = ModelState("testapp", "App1", [
++            ("id", models.UUIDField(primary_key=True)),
++            ("text", models.CharField(max_length=100)),
++            ("another_app", models.UUIDField(null=True, blank=True)),
++        ])
++        app1_with_fk = ModelState("testapp", "App1", [
++            ("id", models.UUIDField(primary_key=True)),
++            ("text", models.CharField(max_length=100)),
++            ("another_app", models.ForeignKey("otherapp.TargetUUID", models.SET_NULL, null=True, blank=True)),
++        ])
++        changes = self.get_changes([other_target, app1_with_uuid], [other_target, app1_with_fk])
++        self.assertNumberMigrations(changes, "testapp", 1)
++        self.assertOperationTypes(changes, "testapp", 0, ["AlterField"])
++        self.assertOperationAttributes(changes, "testapp", 0, 0, name="another_app")
++        self.assertMigrationDependencies(changes, "testapp", 0, [("otherapp", "__first__")])
++
++if __name__ == "__main__":
++    import sys
++    from django.conf import settings
++    module = "test_sqlite" if not settings.configured else None
++    from tests.runtests import main
++    sys.exit(main(module, [__file__]))

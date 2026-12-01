@@ -1,0 +1,183 @@
+diff --git a/tests/auth_tests/test_auth_no_queries_on_none_credentials.py b/tests/auth_tests/test_auth_no_queries_on_none_credentials.py
+new file mode 100644
+index 0000000000..7de8bd523c
+--- /dev/null
++++ b/tests/auth_tests/test_auth_no_queries_on_none_credentials.py
+@@ -0,0 +1,177 @@
++from django.contrib.auth import authenticate
++from django.contrib.auth.backends import BaseBackend
++from django.contrib.auth.models import User
++from django.test import TestCase, override_settings
++
++# Reuse the counting hasher from existing auth tests.
++from auth_tests.test_auth_backends import CountingMD5PasswordHasher
++
++
++class TokenBackend(BaseBackend):
++    """
++    A simple backend that authenticates using a 'token' credential by matching
++    it to the User.username. This backend is used to simulate credentials meant
++    for a different backend so that ModelBackend shouldn't perform any work.
++    """
++    def authenticate(self, request, token=None, **kwargs):
++        if token is None:
++            return None
++        try:
++            return User.objects.get(username=token)
++        except User.DoesNotExist:
++            return None
++
++
++@override_settings(
++    PASSWORD_HASHERS=['auth_tests.test_auth_backends.CountingMD5PasswordHasher'],
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++class ModelBackendNoneCredentialsNoQueriesTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.user = User.objects.create_user(username='test', email='test@example.com', password='test')
++
++    def setUp(self):
++        CountingMD5PasswordHasher.calls = 0
++
++    def test_no_credentials(self):
++        # No kwargs passed at all.
++        with self.assertNumQueries(0):
++            self.assertIsNone(authenticate())
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_only_username_provided(self):
++        # Password omitted.
++        with self.assertNumQueries(0):
++            self.assertIsNone(authenticate(username=self.user.username))
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_only_password_provided(self):
++        # Username omitted.
++        with self.assertNumQueries(0):
++            self.assertIsNone(authenticate(password='test'))
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_both_explicit_none(self):
++        with self.assertNumQueries(0):
++            self.assertIsNone(authenticate(username=None, password=None))
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_username_none_password_set(self):
++        with self.assertNumQueries(0):
++            self.assertIsNone(authenticate(username=None, password='test'))
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_username_set_password_none(self):
++        with self.assertNumQueries(0):
++            self.assertIsNone(authenticate(username=self.user.username, password=None))
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++
++@override_settings(
++    PASSWORD_HASHERS=['auth_tests.test_auth_backends.CountingMD5PasswordHasher'],
++    AUTHENTICATION_BACKENDS=[
++        'django.contrib.auth.backends.ModelBackend',
++        'auth_tests.test_auth_no_queries_on_none_credentials.TokenBackend',
++    ],
++)
++class ModelBackendWithOtherBackendCredentialsTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.user = User.objects.create_user(username='test2', email='test2@example.com', password='test')
++
++    def setUp(self):
++        CountingMD5PasswordHasher.calls = 0
++
++    def test_other_backend_credentials_only(self):
++        # Credentials for TokenBackend only; ModelBackend should return early.
++
++        user = authenticate(token=self.user.username)
++        self.assertEqual(user, self.user)
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_other_backend_credentials_with_username_none(self):
++
++        user = authenticate(token=self.user.username, username=None)
++        self.assertEqual(user, self.user)
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_other_backend_credentials_with_password_none(self):
++
++        user = authenticate(token=self.user.username, password=None)
++        self.assertEqual(user, self.user)
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_other_backend_invalid_token(self):
++        # Invalid token; one query attempted by TokenBackend, but no hashing.
++
++        user = authenticate(token='no_such_user')
++        self.assertIsNone(user)
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++    def test_other_backend_and_blank_password(self):
++        # Even if a blank password is provided, since it's not None, ModelBackend
++        # would try to authenticate if username were set; but username is None,
++        # so ModelBackend returns early and only TokenBackend runs.
++
++        user = authenticate(token=self.user.username, username=None, password='')
++        self.assertEqual(user, self.user)
++        self.assertEqual(CountingMD5PasswordHasher.calls, 0)
++
++from django.contrib.auth.backends import RemoteUserBackend
++
++
++class CleanCountingRemoteUserBackend(RemoteUserBackend):
++    """RemoteUserBackend that counts clean_username calls."""
++    calls = 0
++
++    def clean_username(self, username):
++        type(self).calls += 1
++        return super().clean_username(username)
++
++
++@override_settings(
++    AUTHENTICATION_BACKENDS=['auth_tests.test_auth_no_queries_on_none_credentials.CleanCountingRemoteUserBackend']
++)
++class RemoteUserBackendCleanUsernameTests(TestCase):
++    def setUp(self):
++        CleanCountingRemoteUserBackend.calls = 0
++
++    def test_clean_username_called_for_existing_user(self):
++        user = User.objects.create_user(username='remote', email='remote@example.com', password='x')
++
++        result = authenticate(remote_user='remote')
++        self.assertEqual(result, user)
++        self.assertEqual(CleanCountingRemoteUserBackend.calls, 1)
++
++    def test_clean_username_called_and_user_created_if_unknown(self):
++        # Unknown user should be created with default create_unknown_user=True.
++
++        result = authenticate(remote_user='newremote')
++        self.assertIsNotNone(result)
++        self.assertEqual(result.username, 'newremote')
++        self.assertEqual(CleanCountingRemoteUserBackend.calls, 1)
++
++@override_settings(
++    PASSWORD_HASHERS=['auth_tests.test_auth_backends.CountingMD5PasswordHasher'],
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++class ModelBackendBlankCredentialsQueriesTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.user = User.objects.create_user(username='blankuser', email='blank@example.com', password='secret')
++
++    def setUp(self):
++        CountingMD5PasswordHasher.calls = 0
++
++    def test_blank_username_with_password_triggers_query_and_hash(self):
++        # Blank username should still attempt lookup and hashing.
++        with self.assertNumQueries(1):
++            self.assertIsNone(authenticate(username='', password='anything'))
++        self.assertEqual(CountingMD5PasswordHasher.calls, 1)
++
++    def test_valid_username_with_blank_password_triggers_query_and_hash(self):
++        # Blank password should still trigger a password check for an existing user.
++        with self.assertNumQueries(1):
++            self.assertIsNone(authenticate(username=self.user.username, password=''))
++        self.assertEqual(CountingMD5PasswordHasher.calls, 1)

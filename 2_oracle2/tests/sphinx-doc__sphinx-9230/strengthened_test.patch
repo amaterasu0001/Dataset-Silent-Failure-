@@ -1,0 +1,201 @@
+diff --git a/tests/test_domain_py_param_typed_name.py b/tests/test_domain_py_param_typed_name.py
+new file mode 100644
+index 000000000..092f9e2cc
+--- /dev/null
++++ b/tests/test_domain_py_param_typed_name.py
+@@ -0,0 +1,195 @@
++import re
++
++from docutils import nodes
++
++from sphinx import addnodes
++from sphinx.testing import restructuredtext
++
++
++def _collect_param_items(doctree):
++    """Collect parameter list_items under a Parameters field, keyed by name."""
++    params = {}
++    for field in doctree.traverse(nodes.field):
++        if not field or not isinstance(field[0], nodes.field_name):
++            continue
++        if field[0].astext() != "Parameters":
++            continue
++        body = field[1]
++        if not (isinstance(body, nodes.field_body) and len(body) == 1):
++            continue
++        blist = body[0]
++        if not isinstance(blist, nodes.bullet_list):
++            continue
++        for item in blist:
++            if not isinstance(item, nodes.list_item):
++                continue
++            if not item or not isinstance(item[0], nodes.paragraph):
++                continue
++            para = item[0]
++            if not para or not isinstance(para[0], addnodes.literal_strong):
++                continue
++            name = para[0].astext()
++            params[name] = para
++    return params
++
++
++def _extract_type_text_from_paragraph(para):
++    """
++    From a parameter paragraph, extract the substring between
++    'name (' and ') --', which corresponds to the rendered type text.
++    """
++    text = para.astext()
++    m = re.search(r"\) --", text)
++    if not m:
++        return None
++    name = para[0].astext()
++    prefix = f"{name} ("
++    if not text.startswith(prefix):
++        return None
++    return text[len(prefix):m.start()]
++
++
++def test_param_typed_name_complex_types(app):
++    # Exercise various ":param type name:" combinations where the type part
++    # itself contains spaces, brackets, commas or parentheses.
++    text = (
++        ".. py:module:: example\n"
++        ".. py:class:: Class\n"
++        "\n"
++        "   :param Dict[str, str] params: blah\n"
++        "   :param dict(str, str) opc_meta: blah\n"
++        "   :param Callable[[int, str], bool] callback: blah\n"
++        "   :param List[str]   spaced_name: blah\n"
++        "   :param Dict[str, str] config.value_name: blah\n"
++    )
++    doctree = restructuredtext.parse(app, text)
++
++    # Sanity: ensure a Parameters field exists (avoid overfitting structure).
++    fields = list(doctree.traverse(nodes.field))
++    assert any(isinstance(f[0], nodes.field_name) and f[0].astext() == "Parameters"
++               for f in fields)
++
++    params = _collect_param_items(doctree)
++
++    # Final whitespace-separated token must be used as the parameter name
++    # even when the type contains spaces and punctuation.
++    expected_names = {
++        "params",
++        "opc_meta",
++        "callback",
++        "spaced_name",
++        "config.value_name",
++    }
++    assert set(params.keys()) == expected_names
++
++    # Rendered type text should be preserved as-is.
++    assert _extract_type_text_from_paragraph(params["params"]) == "Dict[str, str]"
++    assert _extract_type_text_from_paragraph(params["opc_meta"]) == "dict(str, str)"
++    assert _extract_type_text_from_paragraph(params["callback"]) == "Callable[[int, str], bool]"
++    assert _extract_type_text_from_paragraph(params["spaced_name"]) == "List[str]"
++    assert _extract_type_text_from_paragraph(params["config.value_name"]) == "Dict[str, str]"
++
++    # For Dict[str, str] params, verify we see Dict and two str components,
++    # without over-specifying node/xref structure.
++    para_params = params["params"]
++    emph_texts = [n.astext() for n in para_params.traverse(addnodes.literal_emphasis)]
++    assert emph_texts.count("Dict") == 1
++    assert emph_texts.count("str") == 2
++
++
++def test_param_typed_name_with_minimal_and_spacing_variants(app):
++    # Edge cases where type or spacing is unusual but syntax is still the
++    # well-formed ":param type name:" pattern that relies on rsplit.
++    text = (
++        ".. py:module:: example\n"
++        ".. py:class:: Class\n"
++        "\n"
++        "   :param int x: blah\n"
++        "   :param   float   y: blah\n"
++        "   :param Union[int, str] z: blah\n"
++        "   :param Mapping[str, List[int]] mapping: blah\n"
++        "   :param dict(str,str) compact: blah\n"
++        "   :param Dict[str,str] trailing_space_name: blah\n"
++    )
++    doctree = restructuredtext.parse(app, text)
++    params = _collect_param_items(doctree)
++
++    # Names come from the last whitespace-separated token.
++    expected_names = {"x", "y", "z", "mapping", "compact", "trailing_space_name"}
++    assert set(params.keys()) == expected_names
++
++    assert _extract_type_text_from_paragraph(params["x"]) == "int"
++    # Multiple spaces between type and name must not break parsing.
++    assert _extract_type_text_from_paragraph(params["y"]) == "float"
++    assert _extract_type_text_from_paragraph(params["z"]) == "Union[int, str]"
++    assert _extract_type_text_from_paragraph(params["mapping"]) == "Mapping[str, List[int]]"
++    assert _extract_type_text_from_paragraph(params["compact"]) == "dict(str,str)"
++    assert _extract_type_text_from_paragraph(params["trailing_space_name"]) == "Dict[str,str]"
++def test_type_param_unknown_and_returns_paths(app):
++    # Covers:
++    # - :type name: type (is_typefield storing types)
++    # - :param name: desc (non-typed, separate type via :type)
++    # - Unknown fields with and without args to trigger field name normalization
++    # - :returns: non-grouped entry creation
++    text = (
++        ".. py:module:: example\n"
++        ".. py:function:: func\n"
++        "\n"
++        "   :param a: alpha\n"
++        "   :type a: int\n"
++        "   :param Dict[str, int] b: beta\n"
++        "   :type b: Dict[str, int]\n"
++        "   :returns: result desc\n"
++        "   :rtype: str\n"
++        "   :foo bar baz: something\n"   # unknown with arg -> 'Foo bar baz'
++        "   :unknown: lonely\n"          # unknown without arg -> 'Unknown'
++    )
++    doctree = restructuredtext.parse(app, text)
++    # Ensure Parameters and Returns fields exist
++    fields = list(doctree.traverse(nodes.field))
++    names = [f[0].astext() for f in fields if isinstance(f[0], nodes.field_name)]
++    assert "Parameters" in names
++    assert "Returns" in names
++
++    params = _collect_param_items(doctree)
++    assert set(params.keys()) >= {"a", "b"}
++
++    # :type a: int should set type on 'a'
++    assert _extract_type_text_from_paragraph(params["a"]) == "int"
++    # :param Dict[str, int] b: ... + :type b: Dict[str, int] preserves type
++    assert _extract_type_text_from_paragraph(params["b"]) == "Dict[str, int]"
++
++    # Unknown fields should be capitalized and include arg if present
++    assert "Foo bar baz" in names
++    assert "Unknown" in names
++
++    # The Returns field should produce a paragraph body (non-grouped entry)
++    returns_fields = [f for f in fields if isinstance(f[0], nodes.field_name) and f[0].astext() == "Returns"]
++    assert returns_fields, "Returns field not found"
++    ret_body = returns_fields[0][1]
++    assert isinstance(ret_body, nodes.field_body)
++    # The 'returns' body should contain a paragraph (not a bullet list)
++    assert any(isinstance(ch, nodes.paragraph) for ch in ret_body.children)
++def test_param_typed_name_preserves_case(app):
++    # Mixed-case parameter names must be preserved when using ":param type name:" syntax.
++    text = (
++        ".. py:module:: example\n"
++        ".. py:function:: func\n"
++        "\n"
++        "   :param Dict[str, str] UserID: description\n"
++        "   :param List[int] CamelCaseParam: description\n"
++        "   :param Optional[str] lowerCase: description\n"
++    )
++    doctree = restructuredtext.parse(app, text)
++    params = _collect_param_items(doctree)
++    # Ensure names are exactly as provided (case preserved), not lowercased.
++    assert "UserID" in params
++    assert "CamelCaseParam" in params
++    assert "lowerCase" in params
++    assert "userid" not in params
++    assert "camelcaseparam" not in params
++    assert "lowercase" not in params
++    # Types should render correctly for each preserved-name parameter.
++    assert _extract_type_text_from_paragraph(params["UserID"]) == "Dict[str, str]"
++    assert _extract_type_text_from_paragraph(params["CamelCaseParam"]) == "List[int]"
++    assert _extract_type_text_from_paragraph(params["lowerCase"]) == "Optional[str]"

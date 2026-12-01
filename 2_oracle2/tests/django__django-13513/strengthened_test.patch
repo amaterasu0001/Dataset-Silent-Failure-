@@ -1,0 +1,219 @@
+diff --git a/tests/view_tests/tests/test_debug_additional.py b/tests/view_tests/tests/test_debug_additional.py
+new file mode 100644
+index 0000000000..639e8b8369
+--- /dev/null
++++ b/tests/view_tests/tests/test_debug_additional.py
+@@ -0,0 +1,213 @@
++import sys
++from django.test import SimpleTestCase
++from django.views.debug import ExceptionReporter
++
++
++class ExceptionReporterAdditionalTests(SimpleTestCase):
++    def test_innermost_exception_without_traceback(self):
++        try:
++            try:
++                raise RuntimeError('Oops')
++            except Exception as exc:
++                new_exc = RuntimeError('My context')
++                # Assign an implicit context that was never raised, so it has no traceback.
++                exc.__context__ = new_exc
++                raise
++        except Exception:
++            exc_type, exc_value, tb = sys.exc_info()
++
++        reporter = ExceptionReporter(None, exc_type, exc_value, tb)
++        frames = reporter.get_traceback_frames()
++        # Only the raised exception ('Oops') has a traceback; the context does not.
++        self.assertEqual(len(frames), 1)
++        html = reporter.get_traceback_html()
++        self.assertInHTML('<h1>RuntimeError</h1>', html)
++        self.assertIn('<pre class="exception_value">Oops</pre>', html)
++        self.assertIn('<th>Exception Type:</th>', html)
++        self.assertIn('<th>Exception Value:</th>', html)
++        self.assertIn('<h2>Traceback ', html)
++        self.assertIn('<h2>Request information</h2>', html)
++        self.assertIn('<p>Request data not supplied</p>', html)
++        self.assertIn(
++            'During handling of the above exception (My context), another exception occurred',
++            html,
++        )
++
++    def test_explicit_cause_without_traceback_shows_direct_cause_message(self):
++        try:
++            try:
++                raise RuntimeError('Outer error')
++            except Exception as exc:
++                # Assign an explicit cause that was never raised, so it has no traceback.
++                explicit_cause = RuntimeError('Direct cause')
++                exc.__cause__ = explicit_cause
++                # Per PEP 415, explicit cause suppresses context; simulate that flag.
++                exc.__suppress_context__ = True
++                # Also set an implicit context to ensure it doesn't appear due to suppression.
++                exc.__context__ = RuntimeError('Hidden context')
++                raise
++        except Exception:
++            exc_type, exc_value, tb = sys.exc_info()
++
++        reporter = ExceptionReporter(None, exc_type, exc_value, tb)
++        frames = reporter.get_traceback_frames()
++        # Only the raised exception ('Outer error') frames should be present.
++        self.assertGreaterEqual(len(frames), 1)
++        html = reporter.get_traceback_html()
++        # Explicit cause message should be present (likely twice: HTML and plain text blocks).
++        direct_cause_msg = (
++            'The above exception (Direct cause) was the direct cause of the following exception:'
++        )
++        self.assertIn(direct_cause_msg, html)
++        # Implicit context message must not be present due to suppression.
++        implicit_msg = (
++            'During handling of the above exception (Hidden context), another exception occurred'
++        )
++        self.assertNotIn(implicit_msg, html)
++
++    def test_context_suppressed_flag_hides_implicit_context(self):
++        # Simulate an exception that has an implicit context but suppresses it,
++        # similar to "raise ... from None".
++        try:
++            try:
++                raise RuntimeError('Suppressed base')
++            except Exception as exc:
++                exc.__context__ = RuntimeError('Should be hidden')
++                exc.__suppress_context__ = True
++                raise
++        except Exception:
++            exc_type, exc_value, tb = sys.exc_info()
++
++        reporter = ExceptionReporter(None, exc_type, exc_value, tb)
++        html = reporter.get_traceback_html()
++        # Ensure the implicit context message is suppressed.
++        self.assertNotIn('During handling of the above exception', html)
++        # Basic info about the top exception should still be present.
++        self.assertInHTML('<h1>RuntimeError</h1>', html)
++        self.assertIn('<pre class="exception_value">Suppressed base</pre>', html)
++
++    def test_explicit_cause_preferred_over_context_even_without_suppression(self):
++        # When both explicit cause and implicit context are present, explicit cause should be used,
++        # regardless of __suppress_context__ being False.
++        try:
++            try:
++                raise RuntimeError('Top error')
++            except Exception as exc:
++                exc.__cause__ = RuntimeError('Explicit cause')
++                exc.__suppress_context__ = False  # Explicit cause should still take precedence.
++                exc.__context__ = RuntimeError('Implicit context')
++                raise
++        except Exception:
++            exc_type, exc_value, tb = sys.exc_info()
++
++        reporter = ExceptionReporter(None, exc_type, exc_value, tb)
++        html = reporter.get_traceback_html()
++        text = reporter.get_traceback_text()
++        direct_cause_msg = (
++            'The above exception (Explicit cause) was the direct cause of the following exception:'
++        )
++        implicit_msg = (
++            'During handling of the above exception (Implicit context), another exception occurred:'
++        )
++        # Explicit cause is preferred in both HTML and text.
++        self.assertIn(direct_cause_msg, html)
++        self.assertIn(direct_cause_msg, text)
++        # Implicit context should not be mentioned when explicit cause exists.
++        self.assertNotIn(implicit_msg, html)
++        self.assertNotIn(implicit_msg, text)
++
++    def test_multiple_frames_generated_source_fallback(self):
++        # Create multiple frames and ensure source isn't available to hit the
++        # fallback that sets pre_context_lineno = lineno and exercises tb.tb_next.
++        try:
++            source = (
++                "def inner():\n"
++                "    raise RuntimeError('Gen Whoops')\n"
++                "\n"
++                "def outer():\n"
++                "    inner()\n"
++                "outer()\n"
++            )
++            namespace = {}
++            code = compile(source, 'generated_multi', 'exec')
++            exec(code, namespace)
++        except Exception:
++            exc_type, exc_value, tb = sys.exc_info()
++
++        reporter = ExceptionReporter(None, exc_type, exc_value, tb)
++        frames = reporter.get_traceback_frames()
++        # Ensure multiple frames were traversed (tb.tb_next executed).
++        self.assertGreaterEqual(len(frames), 2)
++        # Verify frames from the generated file use the 'no source available' fallback.
++        generated_frames = [f for f in frames if f['filename'] == 'generated_multi']
++        self.assertTrue(generated_frames)
++        for gf in generated_frames:
++            self.assertEqual(gf['context_line'], '<source code not available>')
++            self.assertEqual(gf['pre_context'], [])
++            self.assertEqual(gf['post_context'], [])
++            # pre_context_lineno is set based on the current lineno when source isn't available.
++            self.assertGreater(gf['pre_context_lineno'], 0)
++
++    def test_multiple_frames_generated_source_fallback(self):
++        # Create multiple frames and ensure source isn't available to hit the
++        # fallback that sets pre_context_lineno = lineno and exercises tb.tb_next.
++        try:
++            source = (
++                "def inner():\n"
++                "    raise RuntimeError('Gen Whoops')\n"
++                "\n"
++                "def outer():\n"
++                "    inner()\n"
++                "outer()\n"
++            )
++            namespace = {}
++            code = compile(source, 'generated_multi', 'exec')
++            exec(code, namespace)
++        except Exception:
++            exc_type, exc_value, tb = sys.exc_info()
++
++        reporter = ExceptionReporter(None, exc_type, exc_value, tb)
++        frames = reporter.get_traceback_frames()
++        # Ensure multiple frames were traversed (tb.tb_next executed).
++        self.assertGreaterEqual(len(frames), 2)
++        # Verify frames from the generated file use the 'no source available' fallback.
++        generated_frames = [f for f in frames if f['filename'] == 'generated_multi']
++        self.assertTrue(generated_frames)
++        for gf in generated_frames:
++            self.assertEqual(gf['context_line'], '<source code not available>')
++            self.assertEqual(gf['pre_context'], [])
++            self.assertEqual(gf['post_context'], [])
++            # pre_context_lineno should be set (positive value) when source isn't available.
++            self.assertGreater(gf['pre_context_lineno'], 0)
++class ExceptionReporterCycleTests(SimpleTestCase):
++    def test_cycle_in_exception_chain_emits_warning_even_without_tracebacks(self):
++        from django.views.debug import ExceptionCycleWarning
++        a = RuntimeError('A')
++        b = ValueError('B')
++        a.__context__ = b
++        b.__context__ = a
++        reporter = ExceptionReporter(None, type(a), a, None)
++        with self.assertWarnsMessage(
++            ExceptionCycleWarning,
++            "Cycle in the exception chain detected: exception 'A' encountered again.",
++        ):
++            reporter.get_traceback_frames()
++
++
++class ExceptionReporterExplicitFlagTests(SimpleTestCase):
++    def test_exc_cause_explicit_false_for_context_suppressed_without_cause(self):
++        try:
++            try:
++                raise RuntimeError('inner')
++            except Exception:
++                raise ValueError('outer') from None
++        except Exception:
++            exc_type, exc_value, tb = sys.exc_info()
++        reporter = ExceptionReporter(None, exc_type, exc_value, tb)
++        frames = reporter.get_traceback_frames()
++        self.assertTrue(frames)
++        for f in frames:
++            # No cause when context is suppressed
++            self.assertIsNone(f['exc_cause'])
++            # Must be falsy without explicit __cause__
++            self.assertFalse(f['exc_cause_explicit'])

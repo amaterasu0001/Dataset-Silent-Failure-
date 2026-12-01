@@ -1,0 +1,138 @@
+diff --git a/tests/files/test_file_locks_extended.py b/tests/files/test_file_locks_extended.py
+new file mode 100644
+index 0000000000..9d2ab8a876
+--- /dev/null
++++ b/tests/files/test_file_locks_extended.py
+@@ -0,0 +1,132 @@
++import os
++import sys
++import time
++import unittest
++import subprocess
++from pathlib import Path
++
++from django.core.files import locks
++
++
++@unittest.skipIf(os.name == 'nt', 'POSIX-only file lock semantics')
++class FileLocksExtendedTests(unittest.TestCase):
++    def setUp(self):
++        # Use an existing small asset from tests/files to avoid creating temp files.
++        self.file_path = Path(__file__).parent / 'test.png'
++
++    def test_exclusive_lock_conflicts_with_nonblocking(self):
++        # Acquire exclusive lock on first handle.
++        with open(self.file_path) as f1, open(self.file_path) as f2:
++            self.assertIs(locks.lock(f1, locks.LOCK_EX), True, "Exclusive lock should succeed on first handle")
++            # Non-blocking exclusive should fail while exclusive is held.
++            self.assertIs(locks.lock(f2, locks.LOCK_EX | locks.LOCK_NB), False, "Non-blocking exclusive should fail under exclusive contention")
++            # Non-blocking shared should also fail while exclusive is held.
++            self.assertIs(locks.lock(f2, locks.LOCK_SH | locks.LOCK_NB), False, "Non-blocking shared should fail under exclusive contention")
++            # Unlock should always return True.
++            self.assertIs(locks.unlock(f1), True, "Unlock should return True")
++
++    def test_shared_lock_allows_nonblocking_shared(self):
++        with open(self.file_path) as f1, open(self.file_path) as f2:
++            self.assertIs(locks.lock(f1, locks.LOCK_SH), True, "Shared lock should succeed on first handle")
++            # Non-blocking shared on second handle should succeed under shared lock.
++            self.assertIs(locks.lock(f2, locks.LOCK_SH | locks.LOCK_NB), True, "Non-blocking shared should succeed under shared contention")
++            self.assertIs(locks.unlock(f1), True, "Unlock should return True")
++            self.assertIs(locks.unlock(f2), True, "Unlock should return True")
++
++    def test_exclusive_lock_conflicts_with_nonblocking_across_process(self):
++        # Use a readiness file to signal when the child has acquired the lock.
++        ready_file = Path(self.file_path).with_name(self.file_path.name + f".ready.{os.getpid()}")
++        try:
++            # Spawn a subprocess that acquires an exclusive lock and holds it briefly.
++            cmd = [
++                sys.executable,
++                "-c",
++                (
++                    "import sys, time; "
++                    "from django.core.files import locks; "
++                    "f = open(sys.argv[1]); "
++                    "assert locks.lock(f, locks.LOCK_EX) is True; "
++                    "open(sys.argv[2], 'w').write('ready'); "
++                    "time.sleep(1.0)"
++                ),
++                str(self.file_path),
++                str(ready_file),
++            ]
++            # Run in repo root to ensure imports work the same as parent.
++            p = subprocess.Popen(cmd, cwd=str(Path(__file__).resolve().parents[2]))
++            try:
++                # Wait up to 5 seconds for the child to indicate the lock is held.
++                for _ in range(50):
++                    if ready_file.exists():
++                        break
++                    time.sleep(0.1)
++                else:
++                    self.fail("Child process didn't signal readiness to hold the lock.")
++
++                with open(self.file_path) as f2:
++                    # Non-blocking exclusive should fail due to subprocess holding EX lock.
++                    self.assertIs(locks.lock(f2, locks.LOCK_EX | locks.LOCK_NB), False, "Non-blocking exclusive should fail while another process holds EX lock")
++                    # Non-blocking shared should also fail under exclusive contention.
++                    self.assertIs(locks.lock(f2, locks.LOCK_SH | locks.LOCK_NB), False, "Non-blocking shared should fail while another process holds EX lock")
++            finally:
++                # Ensure subprocess exits.
++                p.wait(timeout=5)
++        finally:
++            # Cleanup readiness file if present.
++            try:
++                if ready_file.exists():
++                    ready_file.unlink()
++            except Exception:
++                pass
++
++        # After child releases the lock, we should be able to acquire exclusive lock.
++        with open(self.file_path) as f3:
++            self.assertIs(locks.lock(f3, locks.LOCK_EX | locks.LOCK_NB), True, "Non-blocking exclusive should succeed after contention is gone")
++            self.assertIs(locks.unlock(f3), True, "Unlock should return True")
++
++    def test_lock_with_integer_fd(self):
++        with open(self.file_path) as f1, open(self.file_path) as f2:
++            fd1 = f1.fileno()
++            self.assertIs(locks.lock(fd1, locks.LOCK_EX), True, "Lock should accept integer file descriptors")
++            # Attempt non-blocking exclusive on second handle should fail under contention.
++            self.assertIs(locks.lock(f2, locks.LOCK_EX | locks.LOCK_NB), False, "Non-blocking exclusive should fail under exclusive contention")
++            self.assertIs(locks.unlock(fd1), True, "Unlock should accept integer file descriptors and return True")
++
++    def test_unlock_when_not_locked_returns_true(self):
++        with open(self.file_path) as f:
++            # Unlocking without a prior lock should still return True.
++            self.assertIs(locks.unlock(f), True, "Unlock without prior lock should return True")
++            # Unlocking again should also return True.
++            self.assertIs(locks.unlock(f), True, "Repeated unlock should return True")
++
++    def test_lock_invalid_fd_raises_oserror(self):
++        # Invalid FD should raise OSError or ValueError depending on platform.
++        with self.assertRaises((OSError, ValueError)):
++            locks.lock(-1, locks.LOCK_EX | locks.LOCK_NB)
++
++    def test_unlock_invalid_fd_raises_oserror(self):
++        with self.assertRaises((OSError, ValueError)):
++            locks.unlock(-1)
++
++
++
++@unittest.skipIf(os.name == 'nt', 'POSIX-only file lock semantics')
++class FileLocksErrorPropagationTests(unittest.TestCase):
++    def setUp(self):
++        self.file_path = Path(__file__).parent / 'test.png'
++
++    def test_lock_unexpected_oserror_propagates(self):
++        import unittest.mock as mock
++        with open(self.file_path) as f:
++            with mock.patch.object(locks.fcntl, "flock", side_effect=OSError("unexpected")):
++                with self.assertRaises(OSError):
++                    locks.lock(f, locks.LOCK_EX | locks.LOCK_NB)
++
++    def test_unlock_unexpected_oserror_propagates(self):
++        import unittest.mock as mock
++        with open(self.file_path) as f:
++            with mock.patch.object(locks.fcntl, "flock", side_effect=OSError("unlock-error")):
++                with self.assertRaises(OSError):
++                    locks.unlock(f)
++if __name__ == "__main__":
++    unittest.main()

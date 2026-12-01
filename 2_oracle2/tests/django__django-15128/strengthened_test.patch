@@ -1,0 +1,103 @@
+diff --git a/tests/queries/test_conflicting_aliases_during_combine.py b/tests/queries/test_conflicting_aliases_during_combine.py
+new file mode 100644
+index 0000000000..62d3824b28
+--- /dev/null
++++ b/tests/queries/test_conflicting_aliases_during_combine.py
+@@ -0,0 +1,97 @@
++from django.test import TestCase
++from django.db.models import Q, Exists, OuterRef
++
++from .models import (
++    Annotation, Note, Tag, BaseUser, Task, School, Classroom,
++)
++
++class ConflictingAliasesDuringCombineTests(TestCase):
++    def test_change_aliases_asserts_on_overlapping_mappings(self):
++        from django.db.models.sql.query import Query
++        q = Query(BaseUser)
++        with self.assertRaises(AssertionError):
++            q.change_aliases({"T4": "T5", "T5": "T6"})
++    @classmethod
++    def setUpTestData(cls):
++        # Setup Tag/Annotation/Note to ensure additional joins/subqueries exist.
++        tag = Tag.objects.create(name='t')
++        cls.annotation_1 = Annotation.objects.create(name='a1', tag=tag)
++        cls.annotation_2 = Annotation.objects.create(name='a2', tag=tag)
++        note1 = Note.objects.create(note='n1', misc='m', tag=tag)
++        note2 = Note.objects.create(note='n2', misc='m', tag=tag)
++        cls.annotation_1.notes.add(note1)
++        cls.annotation_2.notes.add(note2)
++
++        # Users
++        cls.user_1 = BaseUser.objects.create()
++        cls.user_2 = BaseUser.objects.create()
++
++        # Tasks referencing both users through different reverse FKs.
++        cls.task_x = Task.objects.create(title='X', owner=cls.user_1, creator=cls.user_1)
++        cls.task_y = Task.objects.create(title='Y', owner=cls.user_2, creator=cls.user_2)
++
++        # Additional data for nested alias combine checks.
++        cls.school = School.objects.create()
++        Classroom.objects.create(school=cls.school, has_blackboard=True, name='A')
++        Classroom.objects.create(school=cls.school, has_blackboard=False, name='B')
++
++    def test_conflicting_aliases_combine_baseuser_tasks(self):
++        # Left side uses a normal reverse join to Task through owner.
++        lhs = BaseUser.objects.filter(owner__title='X')
++        # Right side uses two OR'd subqueries to the same Task table.
++        rhs = BaseUser.objects.filter(
++            Q(owner__in=Task.objects.filter(title='Y')) |
++            Q(creator__in=Task.objects.filter(title='Y'))
++        )
++        self.assertSequenceEqual(list(lhs), [self.user_1])
++        self.assertSequenceEqual(list(rhs), [self.user_2])
++        # Combining in both orders should not raise and should be commutative.
++        self.assertCountEqual(lhs | rhs, [self.user_1, self.user_2])
++        self.assertCountEqual(rhs | lhs, [self.user_1, self.user_2])
++
++    def test_conflicting_aliases_overlap_and_commutativity(self):
++        lhs = BaseUser.objects.filter(owner__title='X')
++        # RHS matches both users via two OR branches.
++        rhs = BaseUser.objects.filter(
++            Q(owner__in=Task.objects.filter(title__in=['X', 'Y'])) |
++            Q(creator__in=Task.objects.filter(title__in=['X', 'Y']))
++        )
++        # OR should deduplicate and be commutative.
++        self.assertCountEqual(lhs | rhs, [self.user_1, self.user_2])
++        self.assertCountEqual(rhs | lhs, [self.user_1, self.user_2])
++
++    def test_conflicting_aliases_with_nested_exists(self):
++        # Left: correlated EXISTS on owner for title X.
++        qs1 = BaseUser.objects.filter(
++            Exists(Task.objects.filter(owner=OuterRef('pk'), title='X'))
++        )
++        # Right: OR of two correlated EXISTS to the same Task table for title Y.
++        qs2 = BaseUser.objects.filter(
++            Q(Exists(Task.objects.filter(owner=OuterRef('pk'), title='Y'))) |
++            Q(Exists(Task.objects.filter(creator=OuterRef('pk'), title='Y')))
++        )
++        self.assertSequenceEqual(list(qs1), [self.user_1])
++        self.assertSequenceEqual(list(qs2), [self.user_2])
++        self.assertCountEqual(qs1 | qs2, [self.user_1, self.user_2])
++        self.assertCountEqual(qs2 | qs1, [self.user_1, self.user_2])
++
++    def test_nested_combination_with_in_and_exists(self):
++        # Ensure nested combinations don't regress and alias prefix bumping works.
++        combined = School.objects.filter(pk__isnull=False) & School.objects.filter(
++            Exists(Classroom.objects.filter(
++                has_blackboard=True,
++                school=OuterRef('pk'),
++            )),
++        )
++        self.assertSequenceEqual(list(combined), [self.school])
++        nested_combined = School.objects.filter(pk__in=combined.values('pk'))
++        self.assertSequenceEqual(list(nested_combined), [self.school])
++        # OR with another EXISTS-based queryset to stress combine in both orders.
++        rhs = School.objects.filter(
++            Exists(Classroom.objects.filter(
++                has_blackboard=False,
++                school=OuterRef('pk'),
++            )),
++        )
++        self.assertCountEqual(nested_combined | rhs, [self.school])
++        self.assertCountEqual(rhs | nested_combined, [self.school])

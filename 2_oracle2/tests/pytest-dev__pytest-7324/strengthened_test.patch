@@ -1,0 +1,94 @@
+diff --git a/testing/test_mark_expression_reserved.py b/testing/test_mark_expression_reserved.py
+new file mode 100644
+index 000000000..d01e97987
+--- /dev/null
++++ b/testing/test_mark_expression_reserved.py
+@@ -0,0 +1,88 @@
++import pytest
++from collections import Counter
++
++from _pytest.mark.expression import Expression, ParseError
++
++
++def evaluate(input: str, matcher):
++    return Expression.compile(input).evaluate(matcher)
++
++
++class RecordingMatcher:
++    def __init__(self, backing):
++        self.backing = dict(backing)
++        self.calls = []
++
++    def __getitem__(self, key: str) -> bool:
++        self.calls.append(key)
++        if key not in self.backing:
++            raise KeyError(key)
++        return self.backing[key]
++
++
++@pytest.mark.parametrize("ident,value", [
++    ("True", True), ("True", False),
++    ("False", True), ("False", False),
++    ("None", True), ("None", False),
++])
++def test_reserved_idents_are_valid(ident, value):
++    assert evaluate(ident, {ident: value}.__getitem__) is value
++
++
++def test_matcher_receives_original_reserved_names():
++    expr = "True and False or None"
++    matcher = RecordingMatcher({"True": True, "False": False, "None": True})
++    assert evaluate(expr, matcher.__getitem__) is True
++    assert Counter(matcher.calls) == Counter({"True": 1, "False": 1, "None": 1})
++
++
++@pytest.mark.parametrize(
++    ("expr", "first_key", "backing"),
++    [
++        ("False and None", "False", {"False": False}),
++        ("True or None", "True", {"True": True}),
++    ],
++)
++def test_short_circuit_does_not_access_unneeded_reserved(expr, first_key, backing):
++    matcher = RecordingMatcher(backing)
++    result = evaluate(expr, matcher.__getitem__)
++    if expr.startswith("False and"):
++        assert result is False
++    else:
++        assert result is True
++    assert matcher.calls == [first_key]
++
++
++@pytest.mark.parametrize(
++    ("expr", "backing", "expected"),
++    [
++        ("(True)", {"True": True}, True),
++        ("((False))", {"False": False}, False),
++        ("not (None)", {"None": False}, True),
++        ("not (None)", {"None": True}, False),
++    ],
++)
++def test_parentheses_and_not_with_reserved(expr, backing, expected):
++    assert evaluate(expr, RecordingMatcher(backing).__getitem__) is expected
++
++
++def test_complex_expression_with_reserved_and_short_circuiting():
++    backing = {"None": True, "True": False, "False": True}
++    matcher = RecordingMatcher(backing)
++    assert evaluate("None and (True or False) and True", matcher.__getitem__) is False
++    assert Counter(matcher.calls) == Counter({"None": 1, "True": 2, "False": 1})
++
++
++def test_lowercase_none_is_valid_identifier_unrelated_to_reserved():
++    expr = "none and not none"
++    matcher = RecordingMatcher({"none": True})
++    assert evaluate(expr, matcher.__getitem__) is False
++    assert Counter(matcher.calls) == Counter({"none": 2})
++
++
++def test_reserved_identifiers_do_not_cause_parse_errors():
++    for ident in ("True", "False", "None"):
++        try:
++            evaluate(ident, {ident: True}.__getitem__)
++        except ParseError as e:
++            pytest.fail(f"{ident} should be a valid identifier, got parse error: {e}")

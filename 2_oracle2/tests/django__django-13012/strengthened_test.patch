@@ -1,0 +1,115 @@
+diff --git a/tests/expressions/test_expression_wrapper_group_by.py b/tests/expressions/test_expression_wrapper_group_by.py
+new file mode 100644
+index 0000000000..97ecdca136
+--- /dev/null
++++ b/tests/expressions/test_expression_wrapper_group_by.py
+@@ -0,0 +1,109 @@
++from django.test import SimpleTestCase
++from django.db.models import (
++    ExpressionWrapper,
++    IntegerField,
++    Value,
++    Case,
++    When,
++    CharField,
++    BooleanField,
++    F,
++    Sum,
++)
++from django.db.models.functions import Lower, Coalesce, Cast
++from django.db.models.expressions import Expression
++
++
++class ExpressionWrapperTests(SimpleTestCase):
++    def test_empty_group_by(self):
++        # Delegation should produce empty group by for constant Value.
++        expr = ExpressionWrapper(Value(3), output_field=IntegerField())
++        self.assertEqual(expr.get_group_by_cols(alias=None), [])
++
++    def test_non_empty_group_by(self):
++        # Non-constant functional expression should be present in group by.
++        expr = ExpressionWrapper(Lower(Value('f')), output_field=IntegerField())
++        self.assertEqual(expr.get_group_by_cols(alias=None), [expr.expression])
++
++    def test_value_string_constant(self):
++        expr = ExpressionWrapper(Value('abc'), output_field=CharField())
++        self.assertEqual(expr.get_group_by_cols(alias=None), [])
++
++    def test_value_none_constant(self):
++        expr = ExpressionWrapper(Value(None), output_field=IntegerField())
++        self.assertEqual(expr.get_group_by_cols(alias=None), [])
++
++    def test_nested_wrappers_constant(self):
++        inner = Value(10)
++        wrapped_once = ExpressionWrapper(inner, output_field=IntegerField())
++        wrapped_twice = ExpressionWrapper(wrapped_once, output_field=IntegerField())
++        self.assertEqual(wrapped_twice.get_group_by_cols(alias=None), [])
++        # Ensure multiple nesting still delegates down to the Value.
++        self.assertEqual(wrapped_twice.get_group_by_cols(alias=None), inner.get_group_by_cols(alias=None))
++
++    def test_nested_wrappers_function(self):
++        inner = Lower(Value('X'))
++        wrapped_once = ExpressionWrapper(inner, output_field=CharField())
++        wrapped_twice = ExpressionWrapper(wrapped_once, output_field=CharField())
++        self.assertEqual(wrapped_twice.get_group_by_cols(alias=None), [inner])
++
++    def test_combined_expression_with_constants(self):
++        # CombinedExpression produced by adding two constants.
++        inner = Value(2) + Value(3)
++        wrapped = ExpressionWrapper(inner, output_field=IntegerField())
++        self.assertEqual(wrapped.get_group_by_cols(alias=None), inner.get_group_by_cols(alias=None))
++
++    def test_case_when_all_constants(self):
++        # Use a Value with BooleanField to satisfy conditional.
++        cond = Value(True, output_field=BooleanField())
++        inner = Case(
++            When(condition=cond, then=Value(1)),
++            default=Value(0),
++            output_field=IntegerField(),
++        )
++        wrapped = ExpressionWrapper(inner, output_field=IntegerField())
++        self.assertEqual(wrapped.get_group_by_cols(alias=None), inner.get_group_by_cols(alias=None))
++
++    def test_case_when_with_constant_then(self):
++        cond = Value(False, output_field=BooleanField())
++        inner = Case(
++            When(condition=cond, then=Value(5)),
++            default=Value(0),
++            output_field=IntegerField(),
++        )
++        wrapped = ExpressionWrapper(inner, output_field=IntegerField())
++        self.assertEqual(wrapped.get_group_by_cols(alias=None), inner.get_group_by_cols(alias=None))
++
++    def test_coalesce_constants(self):
++        inner = Coalesce(Value(None), Value(7))
++        wrapped = ExpressionWrapper(inner, output_field=IntegerField())
++        self.assertEqual(wrapped.get_group_by_cols(alias=None), inner.get_group_by_cols(alias=None))
++
++    def test_cast_constant(self):
++        inner = Cast(Value(42), IntegerField())
++        wrapped = ExpressionWrapper(inner, output_field=IntegerField())
++        self.assertEqual(wrapped.get_group_by_cols(alias=None), inner.get_group_by_cols(alias=None))
++
++    def test_aggregate_expression(self):
++        # Aggregates should be handled; keep F inside Sum which is valid in this context.
++        inner = Sum(F('amount'))
++        wrapped = ExpressionWrapper(inner, output_field=IntegerField())
++        self.assertEqual(wrapped.get_group_by_cols(alias=None), inner.get_group_by_cols(alias=None))
++
++    def test_alias_propagation_to_inner_expression(self):
++        # A probe expression that records the alias it receives.
++        class Probe(Expression):
++            def __init__(self):
++                super().__init__(output_field=IntegerField())
++                self.seen_alias = 'UNSET'
++            def get_group_by_cols(self, alias=None):
++                self.seen_alias = alias
++                return []
++
++        probe = Probe()
++        wrapped = ExpressionWrapper(probe, output_field=IntegerField())
++        alias = 'my_alias'
++        cols = wrapped.get_group_by_cols(alias=alias)
++        # Inner expression should have received the alias and group-by list should be as returned by inner.
++        self.assertEqual(cols, [])
++        self.assertEqual(probe.seen_alias, alias)

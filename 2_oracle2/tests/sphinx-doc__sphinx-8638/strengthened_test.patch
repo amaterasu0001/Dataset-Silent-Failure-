@@ -1,0 +1,188 @@
+diff --git a/tests/test_domain_py_variable_fields_extra.py b/tests/test_domain_py_variable_fields_extra.py
+new file mode 100644
+index 000000000..8017f01bf
+--- /dev/null
++++ b/tests/test_domain_py_variable_fields_extra.py
+@@ -0,0 +1,182 @@
++import pytest
++from docutils import nodes
++
++from sphinx import addnodes
++from sphinx.addnodes import desc, desc_content, desc_signature, pending_xref
++from sphinx.testing import restructuredtext
++from sphinx.testing.util import assert_node
++
++
++def _get_field(doctree):
++    # Locate the first field ("Variables") in the info field list under the class description
++    # doctree shape for class-only content is:
++    # [addnodes.index, desc(desc_signature, desc_content(field_list(field(...)))))]
++    return doctree[1][1][0][0]
++
++
++def _get_field_body_paragraph(doctree):
++    # Return the first paragraph inside the field's body
++    fld = _get_field(doctree)
++    # For variables, field_body contains a paragraph for a single item
++    # or first paragraph if multiple; our tests use single item per case.
++    return fld[1][0]
++
++
++def test_info_field_list_var_inline_type(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   :var int attr: blah blah\n")
++    doctree = restructuredtext.parse(app, text)
++
++    # High-level structure: index + class desc containing a field list with one field
++    assert_node(doctree, (addnodes.index,
++                          [desc, (desc_signature, [desc_content, nodes.field_list, nodes.field])]))
++    # Field label and container
++    fld = _get_field(doctree)
++    assert_node(fld, ([nodes.field_name],
++                      [nodes.field_body, nodes.paragraph]))
++
++    # Paragraph content: variable name (not xref), type in parentheses (xref to class), then description
++    para = _get_field_body_paragraph(doctree)
++    assert_node(para,
++                ([addnodes.literal_strong, "attr"],
++                 " (",
++                 [pending_xref, addnodes.literal_emphasis, "int"],
++                 ")",
++                 " -- ",
++                 "blah blah"))
++
++    # Type should be cross-referenced as a class, variable name itself must not be cross-referenced
++    assert_node(para[2], pending_xref,
++                refdomain="py", reftype="class", reftarget="int", **{"py:class": "Class"})
++
++
++def test_info_field_list_var_without_type_no_xref(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   :var attr: some docs\n")
++    doctree = restructuredtext.parse(app, text)
++
++    fld = _get_field(doctree)
++    assert_node(fld, ([nodes.field_name],
++                      [nodes.field_body, nodes.paragraph]))
++
++    para = _get_field_body_paragraph(doctree)
++    # Ensure variable name present and not cross-referenced, and there is no pending_xref at all
++    assert_node(para[0], addnodes.literal_strong, "attr")
++    assert not list(para.traverse(pending_xref)), "No cross refs expected when no type is given"
++
++
++def test_info_field_list_var_vartype_separate(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   :var attr: documented\n"
++            "   :vartype attr: int\n")
++    doctree = restructuredtext.parse(app, text)
++
++    fld = _get_field(doctree)
++    assert_node(fld, ([nodes.field_name],
++                      [nodes.field_body, nodes.paragraph]))
++
++    para = _get_field_body_paragraph(doctree)
++    # Should merge var + vartype into single paragraph with type xref
++    assert_node(para,
++                ([addnodes.literal_strong, "attr"],
++                 " (",
++                 [pending_xref, addnodes.literal_emphasis, "int"],
++                 ")",
++                 " -- ",
++                 "documented"))
++    assert_node(para[2], pending_xref,
++                refdomain="py", reftype="class", reftarget="int", **{"py:class": "Class"})
++
++
++def test_info_field_list_ivar_inline_type(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   :ivar str name: description here\n")
++    doctree = restructuredtext.parse(app, text)
++
++    fld = _get_field(doctree)
++    assert_node(fld, ([nodes.field_name],
++                      [nodes.field_body, nodes.paragraph]))
++
++    para = _get_field_body_paragraph(doctree)
++    assert_node(para,
++                ([addnodes.literal_strong, "name"],
++                 " (",
++                 [pending_xref, addnodes.literal_emphasis, "str"],
++                 ")",
++                 " -- ",
++                 "description here"))
++    assert_node(para[2], pending_xref,
++                refdomain="py", reftype="class", reftarget="str", **{"py:class": "Class"})
++
++
++def test_info_field_list_cvar_inline_type(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   :cvar float threshold: docs\n")
++    doctree = restructuredtext.parse(app, text)
++
++    fld = _get_field(doctree)
++    assert_node(fld, ([nodes.field_name],
++                      [nodes.field_body, nodes.paragraph]))
++
++    para = _get_field_body_paragraph(doctree)
++    assert_node(para,
++                ([addnodes.literal_strong, "threshold"],
++                 " (",
++                 [pending_xref, addnodes.literal_emphasis, "float"],
++                 ")",
++                 " -- ",
++                 "docs"))
++    assert_node(para[2], pending_xref,
++                refdomain="py", reftype="class", reftarget="float", **{"py:class": "Class"})
++
++
++def test_no_obj_xref_even_if_same_name_exists(app):
++    # There exists an object named "attr" (a function), but the instance variable "attr"
++    # must not be auto-linked to that "obj". Only the type should be linked, if any.
++    text = (".. py:function:: attr(x)\n"
++            "\n"
++            ".. py:class:: Class\n"
++            "\n"
++            "   :var int attr: blah\n")
++    doctree = restructuredtext.parse(app, text)
++
++    # Ensure the class part has a Variables field
++    fld = doctree[-1][1][0][0]  # last desc is class; get its first field
++    assert_node(fld, ([nodes.field_name],
++                      [nodes.field_body, nodes.paragraph]))
++    para = fld[1][0]
++
++    # Variable name is plain strong literal, not a pending_xref
++    assert_node(para[0], addnodes.literal_strong, "attr")
++
++    # Ensure there is no pending_xref that links the variable name as an object
++    xrefs = list(para.traverse(pending_xref))
++    assert not any(getattr(x, 'reftype', None) == 'obj' and getattr(x, 'reftarget', None) == 'attr'
++                   for x in xrefs), "Variable name must not be cross-referenced as obj"
++def test_info_field_list_var_missing_name_and_empty_content_no_xref(app):
++    # Edge case: variable field with missing name and empty content must not create any xrefs.
++    # This targets the mutant that incorrectly autolinks variable names when both are missing/empty.
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   :var:\n")
++    doctree = restructuredtext.parse(app, text)
++
++    fld = _get_field(doctree)
++    # Ensure "Variables" field exists
++    assert_node(fld, ([nodes.field_name],
++                      [nodes.field_body]))
++    # There should be no cross references anywhere in the field body
++    assert not list(fld[1].traverse(pending_xref)), "No cross references expected when name and content are missing"
++def test_python_domain_variable_field_has_no_autolink_role():
++    # The 'variable' PyTypedField must not declare a rolename to avoid autolinking instance variable names.
++    from sphinx.domains.python import PyObject, PyTypedField
++    var_fields = [f for f in PyObject.doc_field_types if isinstance(f, PyTypedField) and getattr(f, 'name', None) == 'variable']
++    assert var_fields, "PyObject.doc_field_types should include the 'variable' PyTypedField"
++    var_field = var_fields[0]
++    # rolename should be None or falsy; autolinking role must not be set
++    assert not getattr(var_field, 'rolename', None), "Variable field must not have a rolename (no autolinking)"

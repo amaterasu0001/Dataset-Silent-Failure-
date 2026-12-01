@@ -1,0 +1,139 @@
+diff --git a/tests/test_quickstart_confpy_exit.py b/tests/test_quickstart_confpy_exit.py
+new file mode 100644
+index 000000000..07875ecd9
+--- /dev/null
++++ b/tests/test_quickstart_confpy_exit.py
+@@ -0,0 +1,133 @@
++"""
++Additional tests for sphinx.cmd.quickstart regarding behavior when an existing conf.py is detected.
++Covers:
++- Exit on empty input at reprompt
++- Handling of existing conf.py under source/
++- Acceptance of a new valid path to continue
++- Treating whitespace-only input as empty (exit)
++"""
++
++import pytest
++from sphinx.cmd import quickstart as qs
++from sphinx.testing.path import path
++from sphinx.util.console import nocolor, coloron
++
++
++# Local copy of mock_input helper (mirrors tests/test_quickstart.py)
++def mock_input(answers, needanswer=False):
++    called = set()
++
++    def input_(prompt):
++        if prompt in called:
++            raise AssertionError('answer for %r missing and no default present' % prompt)
++        called.add(prompt)
++        for question in answers:
++            if prompt.startswith(qs.PROMPT_PREFIX + question):
++                return answers[question]
++        if needanswer:
++            raise AssertionError('answer for %r missing' % prompt)
++        return ''
++    return input_
++
++
++def setup_module():
++    # disable color to make prompt matching stable
++    nocolor()
++
++
++_real_input = qs.term_input
++
++
++def teardown_module():
++    qs.term_input = _real_input
++    coloron()
++
++
++def test_exits_when_existing_confpy_monkeypatched(monkeypatch):
++    # Simulate existing conf.py via monkeypatching path.isfile to always return True
++    from os import path as ospath
++
++    def mock_isfile(p):
++        return True
++
++    monkeypatch.setattr(ospath, 'isfile', mock_isfile)
++
++    qs.term_input = mock_input({
++        'Please enter a new root path (or just Enter to exit)': ''
++    })
++    d = {}
++    with pytest.raises(SystemExit) as exc:
++        qs.ask_user(d)
++    assert exc.value.code == 1
++
++
++def test_exits_when_existing_source_confpy_realfs(tempdir):
++    # Create a project directory with source/conf.py to trigger the loop
++    root = tempdir / 'proj_with_source_conf'
++    (root / 'source').makedirs()
++    (root / 'source' / 'conf.py').write_text('# existing conf\n')
++
++    qs.term_input = mock_input({
++        'Please enter a new root path (or just Enter to exit)': ''
++    })
++    d = {'path': str(root)}
++    with pytest.raises(SystemExit) as exc:
++        qs.ask_user(d)
++    assert exc.value.code == 1
++
++
++def test_accepts_new_path_when_existing_confpy_realfs(tempdir):
++    # Prepare two directories: A has conf.py (existing project), B is empty (valid new root)
++    A = tempdir / 'projA'
++    B = tempdir / 'projB'
++    A.makedirs()
++    B.makedirs()
++    (A / 'conf.py').write_text('# existing conf\n')
++
++    # Provide a new valid path when reprompted
++    qs.term_input = mock_input({
++        'Please enter a new root path (or just Enter to exit)': str(B),
++    }, needanswer=True)
++
++    # Pre-populate remaining settings to avoid further prompts
++    d = {
++        'path': str(A),
++        'sep': False,
++        'dot': '_',
++        'project': 'P',
++        'author': 'A',
++        'version': '0',
++        'release': '0',
++        'language': None,
++        'suffix': '.rst',
++        'master': 'index',
++        'extensions': [],
++        'makefile': True,
++        'batchfile': True,
++    }
++
++    qs.ask_user(d)
++    # Ensure the path was updated to the new valid directory and didn't exit
++    assert d['path'] == str(B)
++
++
++def test_exits_on_whitespace_input_when_existing_confpy(monkeypatch, tempdir):
++    # Existing conf.py detected -> whitespace-only input should be treated as empty and exit
++    from os import path as ospath
++
++    def mock_isfile(p):
++        return True
++
++    monkeypatch.setattr(ospath, 'isfile', mock_isfile)
++
++    qs.term_input = mock_input({
++        'Please enter a new root path (or just Enter to exit)': '   '
++    }, needanswer=True)
++    with pytest.raises(SystemExit) as exc:
++        qs.ask_user({'path': str(tempdir)})
++    assert exc.value.code == 1
++
++
++def test_is_path_or_empty_does_not_accept_whitespace_only():
++    with pytest.raises(qs.ValidationError):
++        qs.is_path_or_empty('   ')

@@ -1,0 +1,226 @@
+diff --git a/tests/model_formsets/models.py b/tests/model_formsets/models.py
+index a2965395d6..24e3f78fad 100644
+--- a/tests/model_formsets/models.py
++++ b/tests/model_formsets/models.py
+@@ -263,3 +263,19 @@ class ChildRelatedViaAK(models.Model):
+     parent = models.ForeignKey(
+         ParentWithUUIDAlternateKey, models.CASCADE, to_field="uuid"
+     )
++
++
++class ParentWithCharAlternateKey(models.Model):
++    def generate_code():
++        # Use a predictable callable default (hex string) that's not a UUIDField.
++        return uuid.uuid4().hex
++
++    code = models.CharField(max_length=32, unique=True, default=generate_code, editable=False)
++    name = models.CharField(max_length=50)
++
++
++class ChildRelatedViaCharAK(models.Model):
++    name = models.CharField(max_length=255)
++    parent = models.ForeignKey(
++        ParentWithCharAlternateKey, models.CASCADE, to_field="code"
++    )
+diff --git a/tests/model_formsets/test_uuid.py b/tests/model_formsets/test_uuid.py
+index 2097bde82b..7f33dfab1b 100644
+--- a/tests/model_formsets/test_uuid.py
++++ b/tests/model_formsets/test_uuid.py
+@@ -10,6 +10,11 @@ from .models import (
+     UUIDPKChild,
+     UUIDPKChildOfAutoPKParent,
+     UUIDPKParent,
++    Owner,
++    OwnerProfile,
++    Place,
++    ParentWithCharAlternateKey,
++    ChildRelatedViaCharAK,
+ )
+ 
+ 
+@@ -43,6 +48,10 @@ class InlineFormsetTests(TestCase):
+             }
+         )
+         self.assertTrue(formset.is_valid())
++        # No FK should be assigned yet on the first child form.
++        self.assertTrue(formset.is_valid())
++        self.assertIsNone(formset.instance.uuid)
++        self.assertIsNone(formset.forms[0].instance.parent_id)
+ 
+     def test_inlineformset_factory_nulls_default_pks_uuid_parent_auto_child(self):
+         """
+@@ -91,3 +100,174 @@ class InlineFormsetTests(TestCase):
+         )
+         formset = FormSet()
+         self.assertIsNone(formset.forms[0].fields["parent"].initial)
++
++    def test_inlineformset_factory_nulls_default_pks_alternate_key_relation_data(self):
++        """
++        If form data is provided, a parent's auto-generated alternate key is
++        set and the child FK uses that value.
++        """
++        FormSet = inlineformset_factory(
++            ParentWithUUIDAlternateKey, ChildRelatedViaAK, fields="__all__"
++        )
++        formset = FormSet(
++            {
++                "childrelatedviaak_set-TOTAL_FORMS": 3,
++                "childrelatedviaak_set-INITIAL_FORMS": 0,
++                "childrelatedviaak_set-MAX_NUM_FORMS": "",
++                "childrelatedviaak_set-0-name": "Test",
++                "childrelatedviaak_set-1-name": "",
++                "childrelatedviaak_set-2-name": "",
++            }
++        )
++        self.assertIs(formset.is_valid(), True)
++        # When data is present, the parent's alternate key default should be
++        # materialized and used as the child's FK value.
++        self.assertIsNotNone(formset.instance.uuid)
++        self.assertEqual(formset.forms[0].instance.parent_id, formset.instance.uuid)
++
++    def test_existing_uuidpkparent_preserves_pk_with_child_data(self):
++        """
++        For an existing UUIDPKParent instance, inlineformset_factory should not
++        null out the parent's primary key when binding data. Children created
++        via the formset should use the parent's existing UUID pk.
++        """
++        parent = UUIDPKParent.objects.create(name="Parent")
++        original_uuid = parent.uuid
++        FormSet = inlineformset_factory(UUIDPKParent, UUIDPKChild, fields="__all__")
++        formset = FormSet(
++            {
++                "uuidpkchild_set-TOTAL_FORMS": 2,
++                "uuidpkchild_set-INITIAL_FORMS": 0,
++                "uuidpkchild_set-MAX_NUM_FORMS": "",
++                "uuidpkchild_set-0-name": "Child 1",
++                "uuidpkchild_set-1-name": "",
++            },
++            instance=parent,
++        )
++        self.assertTrue(formset.is_valid())
++        # Parent instance attached to the formset should keep its UUID.
++        self.assertEqual(formset.instance.uuid, original_uuid)
++        # The first child instance's FK should point at that UUID.
++        self.assertEqual(formset.forms[0].instance.parent_id, original_uuid)
++
++    def test_existing_alternate_key_parent_preserves_uuid_without_data(self):
++        """
++        For an existing ParentWithUUIDAlternateKey, building an unbound
++        inline formset should not clear the parent's alternate key.
++        """
++        parent = ParentWithUUIDAlternateKey.objects.create(name="AltKeyParent")
++        original_uuid = parent.uuid
++        FormSet = inlineformset_factory(
++            ParentWithUUIDAlternateKey, ChildRelatedViaAK, fields="__all__"
++        )
++        formset = FormSet(instance=parent)
++        # Existing parent's uuid must be preserved and not reset to None.
++        self.assertEqual(formset.instance.uuid, original_uuid)
++        # For an existing parent, the inline's FK initial should point to the
++        # parent's alternate key value so that new children will relate to it.
++        self.assertEqual(formset.forms[0].fields["parent"].initial, original_uuid)
++
++    def test_alternate_key_parent_with_only_empty_child_forms(self):
++        """
++        When form data is provided but all child forms are empty, the inline
++        formset should still be valid and should not force the parent's
++        alternate key to be materialized if it wasn't already.
++        """
++        FormSet = inlineformset_factory(
++            ParentWithUUIDAlternateKey, ChildRelatedViaAK, fields="__all__"
++        )
++        formset = FormSet(
++            {
++                "childrelatedviaak_set-TOTAL_FORMS": 2,
++                "childrelatedviaak_set-INITIAL_FORMS": 0,
++                "childrelatedviaak_set-MAX_NUM_FORMS": "",
++                "childrelatedviaak_set-0-name": "",
++                "childrelatedviaak_set-1-name": "",
++            }
++        )
++        self.assertTrue(formset.is_valid())
++        # All child forms are empty, so no child instances should end up
++        # pointing at the parent. We don't make assumptions about whether the
++        # parent's default uuid has been materialized or not.
++        self.assertEqual(ChildRelatedViaAK.objects.count(), 0)
++
++
++    def test_inlineformset_pk_field_true_branch_one_to_one_pk_fk(self):
++        """
++        Exercise the branch where the child's foreign key to the parent is also
++        the child's primary key (pk_field=True). OwnerProfile.owner is a
++        OneToOneField with primary_key=True, so the inline formset should
++        configure the foreign key field appropriately without relying on labels.
++        """
++        FormSet = inlineformset_factory(Owner, OwnerProfile, fields="__all__")
++        owner = Owner.objects.create(name="Alice", place=Place.objects.create(name="X", city="Y"))
++        # Unbound formset for an existing parent should include one extra blank form.
++        formset = FormSet(instance=owner)
++        self.assertTrue(hasattr(formset.forms[0], "fields"))
++        # The formset should be valid with empty data for the extra form.
++        bound = FormSet(
++            {
++                formset.add_prefix("TOTAL_FORMS"): 1,
++                formset.add_prefix("INITIAL_FORMS"): 0,
++                formset.add_prefix("MAX_NUM_FORMS"): "",
++                formset.forms[0].add_prefix("age"): "",
++            },
++            instance=owner,
++        )
++        self.assertTrue(bound.is_valid())
++
++
++    def test_inlineformset_factory_nulls_default_pks_char_parent_no_data(self):
++        """
++        For a parent with a non-UUID alternate key (CharField) that has a
++        callable default, building an unbound inline formset should clear the
++        parent's default so it's not materialized prematurely.
++        """
++        FormSet = inlineformset_factory(
++            ParentWithCharAlternateKey, ChildRelatedViaCharAK, fields="__all__"
++        )
++        formset = FormSet()
++        formset.forms[0]
++        # Parent's alternate key default should be cleared when no data is bound.
++        # Child FK initial should also be None.
++        self.assertIsNone(formset.forms[0].fields["parent"].initial)
++
++    def test_inlineformset_factory_materializes_char_alternate_key_with_data(self):
++        """
++        When form data is provided, a parent's auto-generated CharField
++        alternate key should be materialized and used by the child FK.
++        """
++        FormSet = inlineformset_factory(
++            ParentWithCharAlternateKey, ChildRelatedViaCharAK, fields="__all__"
++        )
++        formset = FormSet(
++            {
++                "childrelatedviacharak_set-TOTAL_FORMS": 2,
++                "childrelatedviacharak_set-INITIAL_FORMS": 0,
++                "childrelatedviacharak_set-MAX_NUM_FORMS": "",
++                "childrelatedviacharak_set-0-name": "C1",
++                "childrelatedviacharak_set-1-name": "",
++            }
++        )
++        self.assertTrue(formset.is_valid())
++        # Parent's alternate key default should be materialized with bound data.
++        self.assertIsNotNone(formset.instance.code)
++        # First child instance should point to parent's alternate key value.
++        self.assertEqual(formset.forms[0].instance.parent_id, formset.instance.code)
++class InlineFormsetEmptyBoundDataTests(TestCase):
++    def test_inlineformset_factory_nulls_default_pks_alternate_key_empty_bound_data(self):
++        """
++        Binding an inline formset with an empty data dict should be considered
++        bound but with no actual form data. In this case, a parent's
++        auto-generated alternate key must be cleared (not materialized) so that
++        defaults aren't applied prematurely.
++        """
++        FormSet = inlineformset_factory(
++            ParentWithUUIDAlternateKey, ChildRelatedViaAK, fields="__all__"
++        )
++        # Bound with empty data dict: is_bound is True but form.data is falsy.
++        formset = FormSet({})
++        form = formset._construct_form(0)
++        # Parent's alternate key default should be cleared when data is empty.
++        # Child FK initial should also be None.
++        self.assertIsNone(form.fields["parent"].initial)

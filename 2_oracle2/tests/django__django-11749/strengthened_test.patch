@@ -1,0 +1,178 @@
+diff --git a/tests/user_commands/management/commands/mutually_exclusive_optional.py b/tests/user_commands/management/commands/mutually_exclusive_optional.py
+new file mode 100644
+index 0000000000..4257be0948
+--- /dev/null
++++ b/tests/user_commands/management/commands/mutually_exclusive_optional.py
+@@ -0,0 +1,16 @@
++from django.core.management.base import BaseCommand
++
++class Command(BaseCommand):
++    help = "Command with a non-required mutually exclusive group."
++
++    def add_arguments(self, parser):
++        group = parser.add_mutually_exclusive_group(required=False)
++        group.add_argument('--alpha', type=str, dest='alpha')
++        group.add_argument('--beta', type=str, dest='beta')
++
++    def handle(self, *args, **options):
++        keys = []
++        for k in ('alpha', 'beta'):
++            if k in options and options[k] is not None:
++                keys.append(k)
++        self.stdout.write(','.join(keys))
+diff --git a/tests/user_commands/management/commands/mutually_exclusive_required.py b/tests/user_commands/management/commands/mutually_exclusive_required.py
+new file mode 100644
+index 0000000000..b81bd916b6
+--- /dev/null
++++ b/tests/user_commands/management/commands/mutually_exclusive_required.py
+@@ -0,0 +1,15 @@
++from django.core.management.base import BaseCommand
++
++
++class Command(BaseCommand):
++    def add_arguments(self, parser):
++        group = parser.add_mutually_exclusive_group(required=True)
++        group.add_argument('--foo-id', type=int, nargs='?', default=None, dest='foo_id')
++        group.add_argument('--foo-name', type=str, nargs='?', default=None, dest='foo_name')
++
++    def handle(self, *args, **options):
++        keys = []
++        for k in ('foo_id', 'foo_name'):
++            if k in options and options[k] is not None:
++                keys.append(k)
++        self.stdout.write(','.join(keys))
+diff --git a/tests/user_commands/management/commands/mutually_exclusive_required_nargs_default.py b/tests/user_commands/management/commands/mutually_exclusive_required_nargs_default.py
+new file mode 100644
+index 0000000000..e240c91217
+--- /dev/null
++++ b/tests/user_commands/management/commands/mutually_exclusive_required_nargs_default.py
+@@ -0,0 +1,16 @@
++from django.core.management.base import BaseCommand
++
++class Command(BaseCommand):
++    def add_arguments(self, parser):
++        group = parser.add_mutually_exclusive_group(required=True)
++        # Default nargs (None) for count; this should be forwarded when passed via kwargs.
++        group.add_argument('--count', type=int, dest='count')
++        # Keep a secondary option with nargs='?' to ensure the group is recognized as required.
++        group.add_argument('--name', type=str, nargs='?', default=None, dest='name')
++
++    def handle(self, *args, **options):
++        keys = []
++        for k in ('count', 'name'):
++            if k in options and options[k] is not None:
++                keys.append(k)
++        self.stdout.write(','.join(keys))
+diff --git a/tests/user_commands/test_mutually_exclusive_groups.py b/tests/user_commands/test_mutually_exclusive_groups.py
+new file mode 100644
+index 0000000000..f04c55d85f
+--- /dev/null
++++ b/tests/user_commands/test_mutually_exclusive_groups.py
+@@ -0,0 +1,107 @@
++from io import StringIO
++
++from django.core import management
++from django.core.management import CommandError
++from django.test import SimpleTestCase, override_settings
++from unittest import mock
++
++
++@override_settings(
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'user_commands',
++    ],
++)
++class MutuallyExclusiveRequiredTests(SimpleTestCase):
++    def test_kwargs_id(self):
++        out = StringIO()
++        management.call_command('mutually_exclusive_required', foo_id=1, stdout=out)
++        self.assertIn('foo_id', out.getvalue())
++
++    def test_kwargs_name(self):
++        out = StringIO()
++        management.call_command('mutually_exclusive_required', foo_name='foo', stdout=out)
++        self.assertIn('foo_name', out.getvalue())
++
++    def test_missing_both(self):
++        out = StringIO()
++        # Assert essential semantics without relying on exact formatting or ordering.
++        with self.assertRaises(CommandError) as cm:
++            management.call_command('mutually_exclusive_required', stdout=out)
++        msg = str(cm.exception)
++        self.assertIn('one of the arguments', msg)
++        self.assertIn('--foo-id', msg)
++        self.assertIn('--foo-name', msg)
++
++    def test_both_provided_conflict(self):
++        # Providing both options in a mutually exclusive required group should error.
++        with self.assertRaises(CommandError):
++            management.call_command('mutually_exclusive_required', foo_id=1, foo_name='x')
++
++    def test_option_string_form(self):
++        out = StringIO()
++        management.call_command('mutually_exclusive_required', '--foo-id=1', stdout=out)
++        self.assertIn('foo_id', out.getvalue())
++
++    def test_invalid_int_value_none(self):
++        out = StringIO()
++        # Passing None to an int argument triggers argparse's invalid int value error via CommandError.
++        with self.assertRaises(CommandError) as cm:
++            management.call_command('mutually_exclusive_required', foo_id=None, stdout=out)
++        self.assertIn('invalid', str(cm.exception).lower())
++
++    def test_empty_string_name(self):
++        out = StringIO()
++        management.call_command('mutually_exclusive_required', foo_name='', stdout=out)
++        self.assertIn('foo_name', out.getvalue())
++
++    def test_with_additional_options(self):
++        out = StringIO()
++        management.call_command('mutually_exclusive_required', foo_id=2, verbosity=0, stdout=out)
++        self.assertIn('foo_id', out.getvalue())
++
++    def test_call_command_with_command_object(self):
++        # Exercise call_command path when a Command instance is provided.
++        from user_commands.management.commands.mutually_exclusive_required import Command as MERCommand
++        out = StringIO()
++        management.call_command(MERCommand(), foo_id=5, stdout=out)
++        self.assertIn('foo_id', out.getvalue())
++    
++
++    def test_get_commands_returns_instance(self):
++        # Exercise path where get_commands returns a BaseCommand instance for the command.
++        from user_commands.management.commands.mutually_exclusive_required import Command as MERCommand
++        out = StringIO()
++        instance = MERCommand()
++        with mock.patch('django.core.management.get_commands', return_value={'mutually_exclusive_required': instance}):
++            management.call_command('mutually_exclusive_required', foo_name='baz', stdout=out)
++            self.assertIn('foo_name', out.getvalue())
++    
++    def test_kwargs_with_default_nargs_option_in_required_group(self):
++        # kwargs for an option using default nargs (None) in a required mutually exclusive group
++        # must satisfy the group's requirement.
++        out = StringIO()
++        from django.core.management import CommandError
++        try:
++            from user_commands.management.commands.mutually_exclusive_required_nargs_default import Command as _C  # ensure import path is valid
++        except Exception as e:
++            raise AssertionError(f"Failed to import test command: {e}")
++        from django.core import management
++        management.call_command('mutually_exclusive_required_nargs_default', count=3, stdout=out)
++        self.assertIn('count', out.getvalue())
++@override_settings(
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'user_commands',
++    ],
++)
++class MutuallyExclusiveOptionalGroupTests(SimpleTestCase):
++    def test_optional_group_allows_multiple_kwargs_without_cli_parse(self):
++        # For a non-required mutually exclusive group, passing conflicting kwargs should not
++        # be enforced by argparse when using call_command; kwargs are merged post-parse.
++        out = StringIO()
++        management.call_command("mutually_exclusive_optional", alpha="A", beta="B", stdout=out)
++        self.assertIn("alpha", out.getvalue())
++        self.assertIn("beta", out.getvalue())

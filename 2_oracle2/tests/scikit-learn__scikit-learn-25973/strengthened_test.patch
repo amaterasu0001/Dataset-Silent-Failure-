@@ -1,0 +1,166 @@
+diff --git a/sklearn/feature_selection/tests/test_sequential_cv_iterable_support.py b/sklearn/feature_selection/tests/test_sequential_cv_iterable_support.py
+new file mode 100644
+index 000000000..444ed3426
+--- /dev/null
++++ b/sklearn/feature_selection/tests/test_sequential_cv_iterable_support.py
+@@ -0,0 +1,160 @@
++import numpy as np
++import pytest
++
++from sklearn.datasets import make_classification, make_regression
++from sklearn.feature_selection import SequentialFeatureSelector
++from sklearn.model_selection import LeaveOneGroupOut, KFold
++from sklearn.neighbors import KNeighborsClassifier
++from sklearn.linear_model import LinearRegression
++from sklearn.pipeline import make_pipeline
++from sklearn.preprocessing import StandardScaler
++
++
++@pytest.mark.parametrize("direction", ("forward", "backward"))
++def test_cv_generator_support_classifier_logo(direction):
++    # Non-regression for iterable/generator CV with classification task.
++    X, y = make_classification(random_state=0)
++
++    groups = np.zeros_like(y, dtype=int)
++    groups[y.size // 2 :] = 1
++
++    cv = LeaveOneGroupOut()
++    splits = cv.split(X, y, groups=groups)  # generator
++
++    knc = KNeighborsClassifier(n_neighbors=5)
++    sfs = SequentialFeatureSelector(
++        knc, n_features_to_select=5, scoring="accuracy", cv=splits, direction=direction
++    )
++    sfs.fit(X, y)
++    assert sfs.get_support(indices=True).shape[0] == 5
++
++
++@pytest.mark.parametrize("direction", ("forward", "backward"))
++def test_cv_generator_support_classifier_pipeline(direction):
++    # Ensure is_classifier works when estimator is a pipeline.
++    X, y = make_classification(random_state=42)
++
++    groups = np.zeros_like(y, dtype=int)
++    groups[y.size // 2 :] = 1
++
++    cv = LeaveOneGroupOut()
++    splits = cv.split(X, y, groups=groups)  # generator
++
++    pipe = make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=3))
++    sfs = SequentialFeatureSelector(
++        pipe, n_features_to_select=4, scoring="accuracy", cv=splits, direction=direction
++    )
++    sfs.fit(X, y)
++    assert sfs.get_support(indices=True).shape[0] == 4
++
++
++@pytest.mark.parametrize("direction", ("forward", "backward"))
++def test_cv_iterable_list_support_classifier(direction):
++    # Ensure passing a materialized iterable (list of splits) also works.
++    X, y = make_classification(random_state=1)
++
++    groups = np.zeros_like(y, dtype=int)
++    groups[y.size // 2 :] = 1
++
++    logo = LeaveOneGroupOut()
++    splits_list = list(logo.split(X, y, groups=groups))  # iterable list
++
++    knc = KNeighborsClassifier(n_neighbors=5)
++    sfs = SequentialFeatureSelector(
++        knc, n_features_to_select=3, scoring="accuracy", cv=splits_list, direction=direction
++    )
++    sfs.fit(X, y)
++    assert sfs.get_support(indices=True).shape[0] == 3
++
++
++@pytest.mark.parametrize("direction", ("forward", "backward"))
++def test_cv_generator_support_regression_kfold(direction):
++    # Regression case with generator from KFold.split
++    X, y = make_regression(n_features=8, random_state=0)
++    kf = KFold(n_splits=4, shuffle=True, random_state=0)
++    splits = kf.split(X, y)  # generator
++
++    lr = LinearRegression()
++    sfs = SequentialFeatureSelector(
++        lr, n_features_to_select=5, cv=splits, direction=direction
++    )
++    sfs.fit(X, y)
++    assert sfs.get_support(indices=True).shape[0] == 5
++
++
++if __name__ == "__main__":
++    # Allow running this test module directly for debugging.
++    pytest.main([__file__])
++@pytest.mark.parametrize("direction", ("forward", "backward"))
++def test_integer_cv_classifier_uses_stratified_splits_for_roc_auc(direction):
++    # With cv as an integer, classifiers should use StratifiedKFold.
++    # Construct an imbalanced dataset where positives are grouped at the end.
++    # KFold (non-stratified) will produce folds with a single class in y_true,
++    # which breaks roc_auc, while StratifiedKFold will avoid this.
++    rng = np.random.RandomState(0)
++    X = rng.randn(100, 6)
++    y = np.zeros(100, dtype=int)
++    y[-5:] = 1  # exactly 5 positives, equal to n_splits, allows stratification
++
++    clf = KNeighborsClassifier(n_neighbors=3)
++    sfs = SequentialFeatureSelector(
++        clf,
++        n_features_to_select=3,
++        scoring="roc_auc",
++        cv=5,
++        direction=direction,
++    )
++    # Should run without error when stratification is correctly applied.
++    sfs.fit(X, y)
++    assert sfs.get_support(indices=True).shape[0] == 3
++@pytest.mark.parametrize("direction", ("forward", "backward"))
++def test_integer_cv_classifier_roc_auc_no_fitfailed_warning(direction):
++    # With integer cv and a classifier, check_cv must stratify to avoid roc_auc failures.
++    # If non-stratified KFold is used, some folds will have a single class in y_true,
++    # causing roc_auc to fail and emit FitFailedWarning.
++    rng = np.random.RandomState(1)
++    X = rng.randn(100, 6)
++    y = np.zeros(100, dtype=int)
++    y[-5:] = 1  # 5 positives for 5 folds -> stratification is feasible
++
++    from sklearn.exceptions import FitFailedWarning
++
++    clf = KNeighborsClassifier(n_neighbors=3)
++    sfs = SequentialFeatureSelector(
++        clf,
++        n_features_to_select=3,
++        scoring="roc_auc",
++        cv=5,
++        direction=direction,
++    )
++
++    with pytest.warns(None) as record:
++        sfs.fit(X, y)
++
++    # Ensure that no FitFailedWarning occurred during CV scoring
++    assert all(not issubclass(w.category, FitFailedWarning) for w in record), [
++        (w.category, str(w.message)) for w in record
++    ]
++    assert sfs.get_support(indices=True).shape[0] == 3
++def test_integer_cv_classifier_calls_check_cv_with_classifier_true(monkeypatch):
++    # Directly verify that check_cv is called with classifier=True for classifiers.
++    X, y = make_classification(random_state=0)
++    clf = KNeighborsClassifier(n_neighbors=3)
++
++    called = {}
++
++    def fake_check_cv(cv, y_arg, classifier):
++        called["classifier"] = classifier
++        from sklearn.model_selection import StratifiedKFold
++        # return a valid CV object regardless of input
++        return StratifiedKFold(n_splits=3, shuffle=True, random_state=0)
++
++    import sklearn.feature_selection._sequential as sfs_mod
++    monkeypatch.setattr(sfs_mod, "check_cv", fake_check_cv, raising=True)
++
++    sfs = SequentialFeatureSelector(
++        clf, n_features_to_select=2, scoring="accuracy", cv=3, direction="forward"
++    )
++    sfs.fit(X, y)
++
++    assert called.get("classifier") is True, f"check_cv called with classifier={called.get('classifier')}"

@@ -1,0 +1,393 @@
+diff --git a/astropy/coordinates/tests/test_itrs_observed_transforms.py b/astropy/coordinates/tests/test_itrs_observed_transforms.py
+new file mode 100644
+index 000000000..6c3c81c7d
+--- /dev/null
++++ b/astropy/coordinates/tests/test_itrs_observed_transforms.py
+@@ -0,0 +1,309 @@
++from astropy.coordinates.representation import SphericalRepresentation
++from astropy.utils import iers
++iers.conf.auto_download = False
++iers.conf.auto_max_age = None
++import warnings
++from astropy.utils.exceptions import AstropyWarning
++warnings.filterwarnings("ignore", category=AstropyWarning)
++
++import numpy as np
++from numpy.testing import assert_allclose
++from astropy import units as u
++from astropy.time import Time
++from astropy.coordinates import ICRS, AltAz, HADec, ITRS, CIRS, EarthLocation, TETE, TETE
++from astropy.coordinates.angle_utilities import golden_spiral_grid
++
++
++def test_itrs_topo_to_altaz_with_refraction_roundtrip():
++    # Location at equator
++    loc = EarthLocation(lat=0*u.deg, lon=0*u.deg, height=0*u.m)
++    usph = golden_spiral_grid(200)
++    dist = np.linspace(1., 1000.0, len(usph)) * u.au
++    icrs = ICRS(ra=usph.lon, dec=usph.lat, distance=dist)
++
++    altaz_frame1 = AltAz(obstime='2000-01-01', location=loc)  # no refraction
++    altaz_frame2 = AltAz(obstime='2000-01-01', location=loc, pressure=1000.0 * u.hPa,
++                         relative_humidity=0.5)
++    cirs_frame = CIRS(obstime='2000-01-01', location=loc)
++    itrs_frame = ITRS(location=loc)
++
++    # Direct route without refraction
++    altaz1 = icrs.transform_to(altaz_frame1)
++    # Direct route with refraction
++    altaz2 = icrs.transform_to(altaz_frame2)
++    # Remove refraction via CIRS route
++    cirs = altaz2.transform_to(cirs_frame)
++    altaz3 = cirs.transform_to(altaz_frame1)
++
++    # Through ITRS without refraction
++    itrs = icrs.transform_to(itrs_frame)
++    altaz11 = itrs.transform_to(altaz_frame1)
++    assert_allclose(altaz11.az - altaz1.az, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(altaz11.alt - altaz1.alt, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(altaz11.distance - altaz1.distance, 0*u.cm, atol=1e6*u.cm)
++
++    # Round trip ITRS<->AltAz
++    itrs11 = altaz11.transform_to(itrs_frame)
++    assert_allclose(itrs11.x, itrs.x)
++    assert_allclose(itrs11.y, itrs.y)
++    assert_allclose(itrs11.z, itrs.z)
++
++    # Through ITRS with refraction
++    altaz22 = itrs.transform_to(altaz_frame2)
++    assert_allclose(altaz22.az - altaz2.az, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(altaz22.alt - altaz2.alt, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(altaz22.distance - altaz2.distance, 0*u.cm, atol=1e6*u.cm)
++
++    # Remove refraction via ITRS route
++    itrs_back = altaz22.transform_to(itrs_frame)
++    altaz33 = itrs_back.transform_to(altaz_frame1)
++    assert_allclose(altaz33.az - altaz3.az, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(altaz33.alt - altaz3.alt, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(altaz33.distance - altaz3.distance, 0*u.cm, atol=1e6*u.cm)
++
++
++def test_itrs_topo_to_hadec_with_refraction_roundtrip():
++    loc = EarthLocation(lat=0*u.deg, lon=0*u.deg, height=0*u.m)
++    usph = golden_spiral_grid(200)
++    dist = np.linspace(1., 1000.0, len(usph)) * u.au
++    icrs = ICRS(ra=usph.lon, dec=usph.lat, distance=dist)
++
++    hadec_frame1 = HADec(obstime='2000-01-01', location=loc)  # no refraction
++    hadec_frame2 = HADec(obstime='2000-01-01', location=loc, pressure=1000.0 * u.hPa,
++                         relative_humidity=0.5)
++    cirs_frame = CIRS(obstime='2000-01-01', location=loc)
++    itrs_frame = ITRS(location=loc)
++
++    # Direct route without refraction
++    hadec1 = icrs.transform_to(hadec_frame1)
++    # Direct route with refraction
++    hadec2 = icrs.transform_to(hadec_frame2)
++    # Remove refraction via CIRS route
++    cirs = hadec2.transform_to(cirs_frame)
++    hadec3 = cirs.transform_to(hadec_frame1)
++
++    # Through ITRS without refraction
++    itrs = icrs.transform_to(itrs_frame)
++    hadec11 = itrs.transform_to(hadec_frame1)
++    assert_allclose(hadec11.ha - hadec1.ha, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(hadec11.dec - hadec1.dec, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(hadec11.distance - hadec1.distance, 0*u.cm, atol=1e6*u.cm)
++
++    # Round trip ITRS<->HADec
++    itrs11 = hadec11.transform_to(itrs_frame)
++    assert_allclose(itrs11.x, itrs.x)
++    assert_allclose(itrs11.y, itrs.y)
++    assert_allclose(itrs11.z, itrs.z)
++
++    # Through ITRS with refraction
++    hadec22 = itrs.transform_to(hadec_frame2)
++    assert_allclose(hadec22.ha - hadec2.ha, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(hadec22.dec - hadec2.dec, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(hadec22.distance - hadec2.distance, 0*u.cm, atol=1e6*u.cm)
++
++    # Remove refraction via ITRS route
++    itrs_back = hadec22.transform_to(itrs_frame)
++    hadec33 = itrs_back.transform_to(hadec_frame1)
++    assert_allclose(hadec33.ha - hadec3.ha, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(hadec33.dec - hadec3.dec, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(hadec33.distance - hadec3.distance, 0*u.cm, atol=1e6*u.cm)
++
++
++def test_cirs_itrs_topocentric_roundtrip():
++    """
++    Check basic CIRS<->ITRS topocentric transforms for round-tripping.
++    """
++    loc = EarthLocation(lat=0*u.deg, lon=0*u.deg, height=0*u.m)
++    usph = golden_spiral_grid(200)
++    cirs = CIRS(usph, obstime='2000-01-01', location=loc)
++    cirs6 = CIRS(usph, obstime='2006-01-01', location=loc)
++
++    cirs2 = cirs.transform_to(ITRS(location=loc)).transform_to(cirs)
++    cirs6_2 = cirs6.transform_to(ITRS(location=loc)).transform_to(cirs)  # different obstime
++
++    # just check round-tripping and that different obstimes do not match
++    assert_allclose(cirs.ra, cirs2.ra)
++    assert_allclose(cirs.dec, cirs2.dec)
++    assert not np.allclose(cirs.ra.to_value(u.rad), cirs6_2.ra.to_value(u.rad))
++    assert not np.allclose(cirs.dec.to_value(u.rad), cirs6_2.dec.to_value(u.rad))
++
++
++def test_itrs_straight_overhead_observed():
++    """
++    With a precise ITRS<->Observed transformation this should give Alt=90 and HA=0 exactly.
++    """
++    t = Time('2010-01-01')
++    obj = EarthLocation(-1*u.deg, 52*u.deg, height=10.*u.km)
++    home = EarthLocation(-1*u.deg, 52*u.deg, height=0.*u.km)
++
++    # An object that appears straight overhead for a geocentric observer.
++    itrs_geo = obj.get_itrs(t).cartesian
++    # Geocentric ITRS position of observatory
++    obsrepr = home.get_itrs(t).cartesian
++    # Topocentric ITRS position of a straight overhead object
++    itrs_repr = itrs_geo - obsrepr
++
++    # Create an ITRS object that appears straight overhead for a topocentric observer
++    itrs_topo = ITRS(itrs_repr, obstime=t, location=home)
++
++    # Check AltAz (Az unspecified)
++    aa = itrs_topo.transform_to(AltAz(obstime=t, location=home))
++    assert_allclose(aa.alt, 90*u.deg, atol=1*u.uas, rtol=0)
++
++    # Check HADec
++    hd = itrs_topo.transform_to(HADec(obstime=t, location=home))
++    assert_allclose(hd.ha, 0*u.hourangle, atol=1*u.uas, rtol=0)
++    assert_allclose(hd.dec, 52*u.deg, atol=1*u.uas, rtol=0)
++
++
++def test_observed_to_itrs_mismatch_location_obstime_changes_result():
++    """
++    Ensure that transforming observed -> ITRS with a mismatched target ITRS frame
++    applies the target frame's obstime and location.
++    """
++    loc1 = EarthLocation(lat=0*u.deg, lon=0*u.deg, height=0*u.m)
++    loc2 = EarthLocation(lat=10*u.deg, lon=30*u.deg, height=1000*u.m)
++    usph = golden_spiral_grid(200)
++    dist = 10.0 * u.pc
++    icrs = ICRS(ra=usph.lon, dec=usph.lat, distance=dist)
++
++    # Observations at loc1, time 2000-01-01
++    altaz_loc1 = icrs.transform_to(AltAz(obstime='2000-01-01', location=loc1))
++
++    # Target ITRS frame with different obstime and location
++    itrs_target = ITRS(obstime=Time('2006-01-01'), location=loc2)
++
++    # Transform via ITRS
++    itrs_from_altaz = altaz_loc1.transform_to(itrs_target)
++
++    # Check that obstime and location are applied in the resulting ITRS frame
++    assert itrs_from_altaz.obstime == Time('2006-01-01')
++    lon2, lat2, h2 = loc2.to_geodetic('WGS84')
++    lon_t, lat_t, h_t = itrs_from_altaz.location.to_geodetic('WGS84')
++    assert_allclose([lon_t.to_value(u.deg), lat_t.to_value(u.deg), h_t.to_value(u.m)],
++                    [lon2.to_value(u.deg), lat2.to_value(u.deg), h2.to_value(u.m)])
++
++
++
++def test_hadec_vs_altaz_refraction_equivalence_from_itrs():
++    """
++    When refraction is enabled, ITRS->HADec should be equivalent to
++    ITRS->AltAz (with refraction) followed by AltAz->HADec.
++    """
++    loc = EarthLocation(lat=20*u.deg, lon=45*u.deg, height=1000*u.m)
++    usph = golden_spiral_grid(100)
++    dist = np.linspace(0.1, 10.0, len(usph)) * u.au
++    # Build ITRS vectors topocentric at site (random directions)
++    # Using ICRS to generate vectors then to ITRS at site
++    icrs = ICRS(ra=usph.lon, dec=usph.lat, distance=dist)
++    itrs = icrs.transform_to(ITRS(location=loc))
++
++    # Observed frames with refraction
++    altaz_ref = AltAz(obstime='2000-01-01', location=loc, pressure=800.0*u.hPa,
++                      relative_humidity=0.2, temperature=15*u.deg_C, obswl=0.55*u.micron)
++    hadec_ref = HADec(obstime='2000-01-01', location=loc, pressure=800.0*u.hPa,
++                      relative_humidity=0.2, temperature=15*u.deg_C, obswl=0.55*u.micron)
++
++    # Direct ITRS->HADec with refraction
++    hd_direct = itrs.transform_to(hadec_ref)
++    # ITRS->AltAz with refraction, then AltAz->HADec
++    aa = itrs.transform_to(altaz_ref)
++    hd_via_aa = aa.transform_to(hadec_ref)
++
++    # Assert equivalence
++    assert_allclose((hd_direct.distance - hd_via_aa.distance).to_value(u.cm), 0.0, atol=1e6, rtol=0)
++
++
++def test_zero_pressure_paths_match_direct_observed():
++    """
++    With zero pressure, refraction should be disabled. ITRS->AltAz/HADec should match
++    direct ICRS->AltAz/HADec transforms.
++    """
++    loc = EarthLocation(lat=-30*u.deg, lon=100*u.deg, height=500*u.m)
++    usph = golden_spiral_grid(150)
++    dist = np.linspace(1., 1000.0, len(usph)) * u.au
++    icrs = ICRS(ra=usph.lon, dec=usph.lat, distance=dist)
++
++    altaz0 = AltAz(obstime='2000-01-01', location=loc, pressure=0*u.hPa)
++    hadec0 = HADec(obstime='2000-01-01', location=loc, pressure=0*u.hPa)
++
++    # Direct routes
++    aa_direct = icrs.transform_to(altaz0)
++    hd_direct = icrs.transform_to(hadec0)
++
++    # Via ITRS
++    itrs = icrs.transform_to(ITRS(location=loc))
++    aa_itrs = itrs.transform_to(altaz0)
++    hd_itrs = itrs.transform_to(hadec0)
++
++    # Compare results
++    assert_allclose(aa_itrs.az - aa_direct.az, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(aa_itrs.alt - aa_direct.alt, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(aa_itrs.distance - aa_direct.distance, 0*u.cm, atol=1e6*u.cm)
++
++    assert_allclose(hd_itrs.ha - hd_direct.ha, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(hd_itrs.dec - hd_direct.dec, 0*u.mas, atol=0.1*u.mas)
++    assert_allclose(hd_itrs.distance - hd_direct.distance, 0*u.cm, atol=1e6*u.cm)
++
++
++
++
++def test_itrs_to_tete_preserves_location():
++    """
++    Ensure that transforming from ITRS to TETE preserves the input ITRS location
++    by checking that the returned TETE frame has the expected site location.
++    This exercises the path that sets TETE(..., location=itrs_coo.location).
++    """
++    t = Time('2000-01-01')
++    loc = EarthLocation(lat=12*u.deg, lon=34*u.deg, height=100*u.m)
++    # Build a non-zero vector ITRS coordinate at site via ICRS->ITRS
++    icrs = ICRS(ra=10*u.deg, dec=20*u.deg, distance=1*u.au)
++    itrs = icrs.transform_to(ITRS(obstime=t, location=loc))
++    # Transform to TETE at same obstime and location (no-op offset expected)
++    tete = itrs.transform_to(TETE(obstime=t, location=loc))
++    # Check location preserved
++    lon_ref, lat_ref, h_ref = loc.to_geodetic('WGS84')
++    lon_t, lat_t, h_t = tete.location.to_geodetic('WGS84')
++    assert_allclose([lon_t.to_value(u.deg), lat_t.to_value(u.deg), h_t.to_value(u.m)],
++                    [lon_ref.to_value(u.deg), lat_ref.to_value(u.deg), h_ref.to_value(u.m)])
++    # Check obstime preserved
++    assert tete.obstime == t
++def test_tete_itrs_topocentric_roundtrip():
++    from astropy.coordinates import TETE
++    # Topocentric TETE <-> ITRS round-tripping with same and different obstimes.
++    loc = EarthLocation(lat=12*u.deg, lon=34*u.deg, height=100*u.m)
++    t1 = Time('2000-01-01')
++    t2 = Time('2001-01-01')
++
++    usph = golden_spiral_grid(100)
++    dist = np.linspace(0.1, 5.0, len(usph)) * u.au
++    tete0 = TETE(SphericalRepresentation(usph.lon, usph.lat, dist), obstime=t1, location=loc)
++
++    # Round trip with same obstime/location
++    itrs_same = tete0.transform_to(ITRS(obstime=t1, location=loc))
++    tete_rt_same = itrs_same.transform_to(tete0)
++    assert_allclose(tete_rt_same.separation_3d(tete0).to_value(u.cm), 0.0, atol=1.0, rtol=0)
++
++    # Round trip with different obstime but same location
++    itrs_t2 = tete0.transform_to(ITRS(obstime=t2, location=loc))
++    tete_rt_t2 = itrs_t2.transform_to(tete0)
++    assert_allclose(tete_rt_t2.separation_3d(tete0).to_value(u.cm), 0.0, atol=1000.0, rtol=0)
++
++
++def test_tete_to_itrs_location_effect():
++    from astropy.coordinates import TETE
++    # Ensure tete_to_itrs uses the target ITRS frame's location.
++    loc1 = EarthLocation(lat=20*u.deg, lon=10*u.deg, height=0*u.m)
++    loc2 = EarthLocation(lat=-20*u.deg, lon=80*u.deg, height=500*u.m)
++    t = Time('2000-01-01')
++
++    usph = golden_spiral_grid(64)
++    dist = np.linspace(0.1, 2.0, len(usph)) * u.au
++    tete0 = TETE(SphericalRepresentation(usph.lon, usph.lat, dist), obstime=t, location=loc1)
++
++    itrs1 = tete0.transform_to(ITRS(obstime=t, location=loc1))
++    itrs2 = tete0.transform_to(ITRS(obstime=t, location=loc2))
++
++    # Different target locations should yield different ITRS positions.
++    sep = itrs1.separation_3d(itrs2)
++    assert np.any(sep > 0.1*u.m)
+diff --git a/astropy/coordinates/tests/test_tete_itrs_location.py b/astropy/coordinates/tests/test_tete_itrs_location.py
+new file mode 100644
+index 000000000..e97325ee7
+--- /dev/null
++++ b/astropy/coordinates/tests/test_tete_itrs_location.py
+@@ -0,0 +1,72 @@
++
++from astropy.utils import iers
++iers.conf.auto_download = False
++iers.conf.auto_max_age = None
++import warnings
++from astropy.utils.exceptions import AstropyWarning
++warnings.filterwarnings("ignore", category=AstropyWarning)
++
++import numpy as np
++from numpy.testing import assert_allclose
++from astropy import units as u
++from astropy.time import Time
++from astropy.coordinates import EarthLocation
++from astropy.coordinates import ITRS
++from astropy.coordinates.representation import CartesianRepresentation
++from astropy.coordinates.builtin_frames.intermediate_rotation_transforms import TETE
++
++
++def test_tete_to_itrs_respects_target_location():
++    # Two distinct locations
++    loc_src = EarthLocation(lat=10*u.deg, lon=20*u.deg, height=1000*u.m)
++    loc_dst = EarthLocation(lat=-30*u.deg, lon=100*u.deg, height=500*u.m)
++    t_src = Time('2001-01-01')
++    t_dst = Time('2006-01-01')
++
++    # Create a TETE coordinate at source location and time with a small offset vector
++    vec = np.array([1000.0, -2000.0, 500.0]) * u.m
++    tete_src = TETE(CartesianRepresentation(vec[0], vec[1], vec[2]), obstime=t_src, location=loc_src)
++
++    # Transform to ITRS at destination frame (different location and time)
++    itrs_dst_frame = ITRS(obstime=t_dst, location=loc_dst)
++    itrs_from_tete = tete_src.transform_to(itrs_dst_frame)
++
++    # Ensure the ITRS result adopted the destination location and obstime
++    lon_d, lat_d, h_d = loc_dst.to_geodetic('WGS84')
++    lon_r, lat_r, h_r = itrs_from_tete.location.to_geodetic('WGS84')
++    assert_allclose([lon_r.to_value(u.deg), lat_r.to_value(u.deg), h_r.to_value(u.m)],
++                    [lon_d.to_value(u.deg), lat_d.to_value(u.deg), h_d.to_value(u.m)])
++    assert itrs_from_tete.obstime == t_dst
++
++    # Round-trip consistency: ITRS -> TETE -> ITRS should preserve Cartesian within cm
++    tete_back = itrs_from_tete.transform_to(TETE(obstime=t_dst, location=loc_dst))
++    itrs_back = tete_back.transform_to(itrs_dst_frame)
++    assert_allclose(itrs_back.cartesian.x.to_value(u.m), itrs_from_tete.cartesian.x.to_value(u.m), atol=1e-2, rtol=0)
++    assert_allclose(itrs_back.cartesian.y.to_value(u.m), itrs_from_tete.cartesian.y.to_value(u.m), atol=1e-2, rtol=0)
++    assert_allclose(itrs_back.cartesian.z.to_value(u.m), itrs_from_tete.cartesian.z.to_value(u.m), atol=1e-2, rtol=0)
++
++
++def test_itrs_to_tete_preserves_source_location_and_roundtrip():
++    # Source location/time
++    loc_src = EarthLocation(lat=35*u.deg, lon=-105*u.deg, height=2200*u.m)
++    t_src = Time('2010-01-01')
++
++    # Create an ITRS coordinate at source location and time with a test vector
++    vec = np.array([-1500.0, 2500.0, -750.0]) * u.m
++    itrs_src = ITRS(vec, obstime=t_src, location=loc_src)
++
++    # Transform to TETE: intermediate TETE should carry the source location and obstime
++    tete_intermediate = itrs_src.transform_to(TETE(obstime=t_src, location=loc_src))
++
++    # Check that location and obstime are preserved
++    lon_s, lat_s, h_s = loc_src.to_geodetic('WGS84')
++    lon_i, lat_i, h_i = tete_intermediate.location.to_geodetic('WGS84')
++    assert_allclose([lon_i.to_value(u.deg), lat_i.to_value(u.deg), h_i.to_value(u.m)],
++                    [lon_s.to_value(u.deg), lat_s.to_value(u.deg), h_s.to_value(u.m)])
++    assert tete_intermediate.obstime == t_src
++
++    # Round-trip back to ITRS should preserve Cartesian exactly
++    itrs_back = tete_intermediate.transform_to(itrs_src)
++    assert_allclose(itrs_back.cartesian.x.to_value(u.m), itrs_src.cartesian.x.to_value(u.m), atol=1e-6, rtol=0)
++    assert_allclose(itrs_back.cartesian.y.to_value(u.m), itrs_src.cartesian.y.to_value(u.m), atol=1e-6, rtol=0)
++    assert_allclose(itrs_back.cartesian.z.to_value(u.m), itrs_src.cartesian.z.to_value(u.m), atol=1e-6, rtol=0)

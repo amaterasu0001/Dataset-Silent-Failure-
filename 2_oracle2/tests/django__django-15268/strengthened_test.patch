@@ -1,0 +1,113 @@
+diff --git a/tests/migrations/test_alter_together_optimizer.py b/tests/migrations/test_alter_together_optimizer.py
+new file mode 100644
+index 0000000000..be7b536d0a
+--- /dev/null
++++ b/tests/migrations/test_alter_together_optimizer.py
+@@ -0,0 +1,107 @@
++from django.db import migrations, models
++from django.db.migrations.optimizer import MigrationOptimizer
++from django.test import SimpleTestCase
++
++
++class AlterTogetherOptimizerTests(SimpleTestCase):
++    def optimize(self, operations, app_label='migrations'):
++        optimizer = MigrationOptimizer()
++        return optimizer.optimize(operations, app_label)
++
++    def get_op_by_type(self, ops, cls):
++        return next(op for op in ops if isinstance(op, cls))
++
++    def test_reduce_alter_together_remove_then_add(self):
++        # Sequence with remove-then-add for both unique_together and index_together
++        ops = [
++            migrations.AlterUniqueTogether(name='mymodel', unique_together=set()),
++            migrations.AlterIndexTogether(name='mymodel', index_together=set()),
++            migrations.AlterUniqueTogether(name='mymodel', unique_together={('col',)}),
++            migrations.AlterIndexTogether(name='mymodel', index_together={('col',)}),
++        ]
++        optimized = self.optimize(ops, app_label='otherapp')
++        self.assertEqual(len(optimized), 2)
++        ut = self.get_op_by_type(optimized, migrations.AlterUniqueTogether)
++        it = self.get_op_by_type(optimized, migrations.AlterIndexTogether)
++        self.assertEqual(ut.name, 'mymodel')
++        self.assertEqual(ut.unique_together, {('col',)})
++        self.assertEqual(it.name, 'mymodel')
++        self.assertEqual(it.index_together, {('col',)})
++
++    def test_reduce_alter_together_remove_then_add_reversed_order(self):
++        # Reverse ordering of remove operations and ensure optimization still applies.
++        ops = [
++            migrations.AlterIndexTogether(name='mymodel', index_together=set()),
++            migrations.AlterUniqueTogether(name='mymodel', unique_together=set()),
++            migrations.AlterUniqueTogether(name='mymodel', unique_together={('a', 'b')}),
++            migrations.AlterIndexTogether(name='mymodel', index_together={('a', 'b')}),
++        ]
++        optimized = self.optimize(ops, app_label='otherapp')
++        self.assertEqual(len(optimized), 2)
++        ut = self.get_op_by_type(optimized, migrations.AlterUniqueTogether)
++        it = self.get_op_by_type(optimized, migrations.AlterIndexTogether)
++        self.assertEqual(ut.unique_together, {('a', 'b')})
++        self.assertEqual(it.index_together, {('a', 'b')})
++
++    def test_reduce_alter_together_ordering_change(self):
++        # Mimic an ordering-only change: drop empties then add constraints with same tuples but different order.
++        ops = [
++            migrations.AlterUniqueTogether(name='book', unique_together=set()),
++            migrations.AlterIndexTogether(name='book', index_together=set()),
++            migrations.AlterUniqueTogether(name='book', unique_together={('title', 'author')}),
++            migrations.AlterIndexTogether(name='book', index_together={('title', 'author')}),
++        ]
++        optimized = self.optimize(ops, app_label='otherapp')
++        self.assertEqual(len(optimized), 2)
++        ut = self.get_op_by_type(optimized, migrations.AlterUniqueTogether)
++        it = self.get_op_by_type(optimized, migrations.AlterIndexTogether)
++        self.assertEqual(ut.name, 'book')
++        self.assertEqual(ut.unique_together, {('title', 'author')})
++        self.assertEqual(it.name, 'book')
++        self.assertEqual(it.index_together, {('title', 'author')})
++
++    def test_multiple_groups_collapsed_independently(self):
++        # Two independent models each with remove-then-add sequences should optimize per-model.
++        ops = [
++            migrations.AlterUniqueTogether(name='alpha', unique_together=set()),
++            migrations.AlterIndexTogether(name='alpha', index_together=set()),
++            migrations.AlterUniqueTogether(name='alpha', unique_together={('x',)}),
++            migrations.AlterIndexTogether(name='alpha', index_together={('x',)}),
++            migrations.AlterUniqueTogether(name='beta', unique_together=set()),
++            migrations.AlterIndexTogether(name='beta', index_together=set()),
++            migrations.AlterUniqueTogether(name='beta', unique_together={('y', 'z')}),
++            migrations.AlterIndexTogether(name='beta', index_together={('y', 'z')}),
++        ]
++        optimized = self.optimize(ops, app_label='otherapp')
++        self.assertEqual(len(optimized), 4)
++        # Map operations by (model name, op type) for order-independent assertions.
++        by_key = {(op.name, op.__class__.__name__): op for op in optimized}
++        expected_keys = {
++            ('alpha', 'AlterUniqueTogether'),
++            ('alpha', 'AlterIndexTogether'),
++            ('beta', 'AlterUniqueTogether'),
++            ('beta', 'AlterIndexTogether'),
++        }
++        self.assertEqual(set(by_key.keys()), expected_keys)
++
++        self.assertEqual(by_key[('alpha', 'AlterUniqueTogether')].unique_together, {('x',)})
++        self.assertEqual(by_key[('alpha', 'AlterIndexTogether')].index_together, {('x',)})
++        self.assertEqual(by_key[('beta', 'AlterUniqueTogether')].unique_together, {('y', 'z')})
++        self.assertEqual(by_key[('beta', 'AlterIndexTogether')].index_together, {('y', 'z')})
++
++    def test_same_type_not_reduced_through_field_op(self):
++        # Same-type AlterUniqueTogether remove then add separated by a field alteration
++        # should not be collapsed across the intermediate operation.
++        ops = [
++            migrations.AlterUniqueTogether(name='mymodel', unique_together=set()),
++            migrations.AlterField(model_name='mymodel', name='col', field=models.IntegerField()),
++            migrations.AlterUniqueTogether(name='mymodel', unique_together={('col',)}),
++        ]
++        optimized = self.optimize(ops, app_label='otherapp')
++        # Expect the intermediate AlterField to remain and both AlterUniqueTogether ops
++        # not to be merged by skipping the in-between field change.
++        self.assertEqual(len(optimized), 3)
++        self.assertIsInstance(optimized[0], migrations.AlterUniqueTogether)
++        self.assertIsInstance(optimized[1], migrations.AlterField)
++        self.assertIsInstance(optimized[2], migrations.AlterUniqueTogether)
++

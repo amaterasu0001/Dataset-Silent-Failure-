@@ -1,0 +1,140 @@
+diff --git a/tests/aggregation/test_count_pruning.py b/tests/aggregation/test_count_pruning.py
+new file mode 100644
+index 0000000000..72aca9f6e2
+--- /dev/null
++++ b/tests/aggregation/test_count_pruning.py
+@@ -0,0 +1,134 @@
++from django.db import connection
++from django.db.models import Avg, Count, F, Value, Window
++from django.db.models.functions import Lower
++from django.test import TestCase
++from django.test.utils import CaptureQueriesContext
++
++from .models import Book
++
++
++class CountAnnotationPruningTests(TestCase):
++    def test_alias_aggregate_referenced_in_filter_pruned(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.alias(
++                authors_count=Count("authors"),
++            ).filter(authors_count__gt=0).count()
++        sql = ctx.captured_queries[0]["sql"].lower()
++        self.assertEqual(sql.count("select"), 2, "Subquery wrapping required due to HAVING")
++        self.assertNotIn("authors_count", sql)
++
++    def test_annotate_aggregate_referenced_in_filter_pruned(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.annotate(
++                authors_count=Count("authors"),
++            ).filter(authors_count__gt=0).count()
++        sql = ctx.captured_queries[0]["sql"].lower()
++        self.assertEqual(sql.count("select"), 2, "Subquery wrapping required due to HAVING")
++        self.assertNotIn("authors_count", sql)
++
++    def test_chained_annotations_pruned(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.annotate(
++                authors_total=Count("authors"),
++                authors_total_plus=F("authors_total") + Value(1),
++            ).count()
++        sql = ctx.captured_queries[0]["sql"].lower()
++        self.assertEqual(sql.count("select"), 2, "Subquery wrapping required due to existing aggregate annotation")
++        self.assertNotIn("authors_total", sql)
++        self.assertNotIn("authors_total_plus", sql)
++
++    def test_window_annotation_pruned(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.annotate(
++                avg_rating_win=Window(Avg("rating"), order_by=F("pk").asc())
++            ).count()
++        sql = ctx.captured_queries[0]["sql"].lower()
++        self.assertEqual(sql.count("select"), 2, "Subquery wrapping required due to window annotation")
++        self.assertNotIn("avg_rating_win", sql)
++
++    def test_values_with_annotation_unused_pruned(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.values("publisher").annotate(total_authors=Count("authors")).count()
++        sql = ctx.captured_queries[0]["sql"].lower()
++        self.assertEqual(sql.count("select"), 2, "Subquery wrapping required due to GROUP BY from values() + annotate()")
++        self.assertNotIn("total_authors", sql)
++
++    def test_alias_aggregate_unused_pruned_no_subquery(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.alias(auth_ct=Count("authors")).count()
++        sql = ctx.captured_queries[0]["sql"].lower()
++        self.assertEqual(sql.count("select"), 1, "No subquery wrapping required for unused alias() aggregate")
++        self.assertNotIn("auth_ct", sql)
++
++    def test_non_aggregate_annotation_referenced_in_filter_pruned(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.annotate(
++                lower_name=Lower("name"),
++            ).filter(lower_name__startswith="a").count()
++        sql = ctx.captured_queries[0]["sql"].lower()
++        self.assertEqual(sql.count("select"), 1, "No subquery wrapping required for non-aggregate filter")
++        self.assertNotIn("lower_name", sql)
++
++    def test_order_by_annotation_pruned_on_count(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.annotate(
++                authors_count=Count("authors"),
++            ).order_by("authors_count").count()
++        sql = ctx.captured_queries[0]["sql"].lower()
++        # Order by is cleared for count(), but existing aggregate annotation
++        # still requires subquery wrapping.
++        self.assertEqual(sql.count("select"), 2, "Subquery wrapping required due to aggregate annotation")
++        self.assertNotIn("authors_count", sql)
++
++    def test_referenced_aggregate_annotation_kept_in_aggregate(self):
++        with CaptureQueriesContext(connection) as ctx:
++            Book.objects.annotate(
++                authors_count=Count("authors"),
++            ).aggregate(Avg("authors_count"))
++        sql = ctx.captured_queries[0]["sql"].lower()
++        # The aggregate over the annotation should keep the reference.
++        self.assertEqual(sql.count("select"), 2, "Subquery wrapping required")
++        self.assertEqual(sql.count("authors_count"), 2)
++from django.db.models import Q
++
++
++class CountAnnotationPruningInternalsTests(TestCase):
++    def test_q_resolve_expression_summarize_annotation_ref_and_get_refs(self):
++        qs = Book.objects.annotate(ac=Count("authors"))
++        q = qs.query
++        clause, joins = q.build_filter(Q(ac__gt=0), summarize=True)
++        # WhereNode.get_refs should include the annotation alias 'ac'.
++        refs = clause.get_refs()
++        self.assertIn("ac", refs)
++
++    def test_refs_expression_non_annotation_fallback(self):
++        qs = Book.objects.annotate(ac=Count("authors"))
++        q = qs.query
++        # This lookup references a normal field; with annotations present,
++        # refs_expression() should return None and names_to_path is used.
++        clause, joins = q.build_filter(("name__startswith", "a"), summarize=True)
++        # Basic sanity check that no annotation refs are included.
++        refs = clause.get_refs()
++        self.assertNotIn("ac", refs)
++
++    def test_isnull_on_annotation_and_field(self):
++        qs = Book.objects.annotate(ac=Count("authors"))
++        q = qs.query
++        # isnull against an annotation expression.
++        clause_expr, joins_expr = q.build_filter(("ac__isnull", False), summarize=True)
++        refs_expr = clause_expr.get_refs()
++        self.assertIn("ac", refs_expr)
++        # isnull against a concrete field.
++        clause_col, joins_col = q.build_filter(("name__isnull", False), summarize=True)
++        refs_col = clause_col.get_refs()
++        # No annotation refs should be present for a field lookup.
++        self.assertNotIn("ac", refs_col)
++from django.db.models.query_utils import refs_expression
++
++class CountAnnotationPruningRefsExpressionTests(TestCase):
++    def test_refs_expression_prefers_shortest_prefix_alias(self):
++        # Overlapping/prefix annotations: both 'a' and 'a__b' exist.
++        # The correct behavior is to resolve the shortest prefix ('a').
++        alias, remaining = refs_expression(["a", "b", "gt"], {"a": object(), "a__b": object()})
++        self.assertEqual(alias, "a")
++        self.assertEqual(remaining, ["b", "gt"])

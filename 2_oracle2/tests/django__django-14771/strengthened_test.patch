@@ -1,0 +1,109 @@
+diff --git a/tests/utils_tests/test_autoreload_xoptions.py b/tests/utils_tests/test_autoreload_xoptions.py
+new file mode 100644
+index 0000000000..4432082978
+--- /dev/null
++++ b/tests/utils_tests/test_autoreload_xoptions.py
+@@ -0,0 +1,103 @@
++from types import SimpleNamespace
++from unittest import mock
++
++from django.test import SimpleTestCase
++from django.utils import autoreload
++import importlib
++import sys
++import types
++
++# Import django.__main__ explicitly to ensure it exists for patching.
++dj_main = importlib.import_module('django.__main__')
++
++
++class TestXOptions(SimpleTestCase):
++    @mock.patch('__main__.__spec__', None)
++    @mock.patch('django.utils.autoreload.sys.argv', [__file__, 'runserver'])
++    @mock.patch('django.utils.autoreload.sys.warnoptions', [])
++    @mock.patch('django.utils.autoreload.sys._xoptions', {'utf8': True, 'a': 'b'})
++    def test_cpython_includes_true_and_value_xoptions_for_script(self):
++        with mock.patch('django.utils.autoreload.sys.implementation', SimpleNamespace(name='cpython')):
++            args = autoreload.get_child_arguments()
++        # Must start with the Python executable.
++        self.assertEqual(args[0], sys.executable)
++        # Expect -X options included and correctly formatted before script args.
++        self.assertIn('-Xutf8', args)
++        self.assertIn('-Xa=b', args)
++        # Ensure -X options appear before the script path and no module execution is used.
++        self.assertNotIn('-m', args)
++        script_index = args.index(__file__)
++        self.assertLess(args.index('-Xutf8'), script_index)
++        self.assertLess(args.index('-Xa=b'), script_index)
++
++    @mock.patch('__main__.__spec__', None)
++    @mock.patch('django.utils.autoreload.sys.argv', [__file__, 'runserver'])
++    @mock.patch('django.utils.autoreload.sys.warnoptions', ['error'])
++    @mock.patch('django.utils.autoreload.sys._xoptions', {'dev': True})
++    def test_order_warn_then_xoptions_then_script_args(self):
++        with mock.patch('django.utils.autoreload.sys.implementation', SimpleNamespace(name='cpython')):
++            args = autoreload.get_child_arguments()
++        # Ensure ordering: -W options first, then -X options, then script args.
++        self.assertEqual(args[0], sys.executable)
++        self.assertIn('-Werror', args)
++        self.assertIn('-Xdev', args)
++        self.assertIn(__file__, args)
++        self.assertLess(args.index('-Werror'), args.index(__file__))
++        self.assertLess(args.index('-Xdev'), args.index(__file__))
++
++    @mock.patch('__main__.__spec__', None)
++    @mock.patch('django.utils.autoreload.sys.argv', [__file__, 'runserver'])
++    @mock.patch('django.utils.autoreload.sys.warnoptions', [])
++    @mock.patch('django.utils.autoreload.sys._xoptions', {'utf8': True, 'opt': 'val'})
++    def test_non_cpython_ignores_xoptions(self):
++        # Simulate a non-CPython implementation like PyPy where xoptions should not be passed.
++        with mock.patch('django.utils.autoreload.sys.implementation', SimpleNamespace(name='pypy')):
++            args = autoreload.get_child_arguments()
++        self.assertEqual(args[0], sys.executable)
++        # No -X options should be present.
++        self.assertTrue(all(not a.startswith('-X') for a in args))
++        # Script invocation expected (no -m), and script path appears before 'runserver'.
++        self.assertNotIn('-m', args)
++        self.assertIn(__file__, args)
++        self.assertIn('runserver', args)
++        self.assertLess(args.index(__file__), args.index('runserver'))
++
++    @mock.patch.dict(sys.modules, {'__main__': dj_main})
++    @mock.patch('django.utils.autoreload.sys.argv', [dj_main.__file__, 'runserver'])
++    @mock.patch('django.utils.autoreload.sys.warnoptions', [])
++    @mock.patch('django.utils.autoreload.sys._xoptions', {'dev': True, 'hashrandom': 'seed'})
++    def test_run_as_module_includes_xoptions_on_cpython(self):
++        with mock.patch('django.utils.autoreload.sys.implementation', SimpleNamespace(name='cpython')):
++            args = autoreload.get_child_arguments()
++        # Expect -X options included and -m django invocation.
++        self.assertEqual(args[0], sys.executable)
++        self.assertIn('-Xdev', args)
++        self.assertIn('-Xhashrandom=seed', args)
++        self.assertIn('-m', args)
++        m_index = args.index('-m')
++        # Next arg after -m should be 'django'.
++        self.assertGreater(len(args), m_index + 1)
++        self.assertEqual(args[m_index + 1], 'django')
++        # -X options appear before '-m'.
++        self.assertLess(args.index('-Xdev'), m_index)
++        self.assertLess(args.index('-Xhashrandom=seed'), m_index)
++
++    @mock.patch('django.utils.autoreload.sys.argv', ['dummy_script.py', 'runserver'])
++    @mock.patch('django.utils.autoreload.sys.warnoptions', [])
++    @mock.patch('django.utils.autoreload.sys._xoptions', {})
++    def test_run_as_module_uses_spec_name_when_not_main_suffix(self):
++        # Create a fake __main__ with a spec whose name doesn't end with '.__main__'
++        # to exercise the branch where name = spec.name (line 236).
++        fake_main = types.ModuleType('__main__')
++        fake_main.__spec__ = SimpleNamespace(name='utils_tests.some_module', parent='utils_tests')
++        with mock.patch.dict(sys.modules, {'__main__': fake_main}):
++            with mock.patch('django.utils.autoreload.sys.implementation', SimpleNamespace(name='cpython')):
++                args = autoreload.get_child_arguments()
++        self.assertEqual(args[0], sys.executable)
++        self.assertIn('-m', args)
++        m_index = args.index('-m')
++        self.assertGreater(len(args), m_index + 1)
++        # The module name used should be the spec.name.
++        self.assertEqual(args[m_index + 1], 'utils_tests.some_module')
++        # And the original argv tail should be preserved.
++        self.assertIn('runserver', args)

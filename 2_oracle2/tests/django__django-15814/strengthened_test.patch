@@ -1,0 +1,254 @@
+diff --git a/tests/proxy_models/test_select_related_only_extra.py b/tests/proxy_models/test_select_related_only_extra.py
+new file mode 100644
+index 0000000000..2b8e58fd08
+--- /dev/null
++++ b/tests/proxy_models/test_select_related_only_extra.py
+@@ -0,0 +1,248 @@
++from django.test import TestCase
++
++from .models import (
++    ProxyTrackerUser,
++    TrackerUser,
++    Issue,
++    Bug,
++    ProxyBug,
++    ProxyProxyBug,
++    Improvement,
++    ProxyImprovement,
++)
++
++
++class ProxySelectRelatedOnlyTests(TestCase):
++    def setUp(self):
++        # Base users/proxy users for use in multiple tests.
++        self.user = ProxyTrackerUser.objects.create(name="Joe Doe", status="test")
++        self.other_user = ProxyTrackerUser.objects.create(
++            name="Jane Roe", status="other"
++        )
++
++        # Simple Issue with proxy FK for the basic reproduction case.
++        self.issue = Issue.objects.create(summary="New issue", assignee=self.user)
++
++        # Add an extra Issue to ensure queries can cope with multiple rows.
++        self.extra_issue = Issue.objects.create(
++            summary="Another issue", assignee=self.other_user
++        )
++
++        # More complex hierarchy: Bug / ProxyBug / ProxyProxyBug and
++        # Improvement / ProxyImprovement.
++        #
++        # NB: Bug.reporter is a BaseUser, so it doesn't have a "status" field.
++        # Use TrackerUser here only where the concrete field exists.
++        self.reporter = TrackerUser.objects.create(name="Reporter", status="rep")
++        self.base_bug = Bug.objects.create(
++            summary="Fix bug",
++            assignee=self.user,
++            version="1.0",
++            reporter=self.reporter,
++        )
++        # Access via proxy classes to ensure they exist in the DB.
++        self.proxy_bug = ProxyBug.objects.get(pk=self.base_bug.pk)
++        self.proxy_proxy_bug = ProxyProxyBug.objects.get(pk=self.base_bug.pk)
++
++        self.improvement = Improvement.objects.create(
++            summary="Improve bug",
++            assignee=self.other_user,
++            version="1.1",
++            reporter=self.user,
++            associated_bug=self.proxy_proxy_bug,
++        )
++        self.proxy_improvement = ProxyImprovement.objects.get(pk=self.improvement.pk)
++
++    def test_select_related_only_basic_proxy_fk(self):
++        """
++        Basic regression test: select_related() followed by only() on a field
++        of a proxy-related model shouldn't crash and should return the
++        expected Issue instance.
++        """
++        qs = Issue.objects.select_related("assignee").only("assignee__status")
++        # Filter by pk to avoid MultipleObjectsReturned when extra rows exist.
++        self.assertEqual(qs.get(pk=self.issue.pk), self.issue)
++
++    def test_select_related_only_multiple_proxy_fields(self):
++        """
++        Using only() with multiple fields on the proxy target still works.
++        """
++        qs = Issue.objects.select_related("assignee").only(
++            "assignee__status",
++            "assignee__name",
++        )
++        obj = qs.get(pk=self.issue.pk)
++        self.assertEqual(obj, self.issue)
++        # Accessing these fields should succeed and have correct values.
++        self.assertEqual(obj.assignee.status, "test")
++        self.assertEqual(obj.assignee.name, "Joe Doe")
++
++    def test_select_related_only_with_main_model_field(self):
++        """
++        Using only() with both concrete model fields and proxy-related fields
++        is supported.
++        """
++        qs = Issue.objects.select_related("assignee").only(
++            "summary",
++            "assignee__status",
++        )
++        obj = qs.get(pk=self.issue.pk)
++        self.assertEqual(obj, self.issue)
++        self.assertEqual(obj.summary, "New issue")
++        self.assertEqual(obj.assignee.status, "test")
++
++    def test_select_related_only_with_pk_and_proxy_field(self):
++        """
++        Ensure that including pk along with a proxy-related field works, even
++        though the pk handling goes through the concrete_model path.
++        """
++        qs = Issue.objects.select_related("assignee").only(
++            "id",
++            "assignee__status",
++        )
++        obj = qs.get(pk=self.issue.pk)
++        self.assertEqual(obj.pk, self.issue.pk)
++        self.assertEqual(obj.assignee.status, "test")
++
++    def test_select_related_only_proxy_of_proxy_relation(self):
++        """
++        select_related()/only() chains that traverse through a proxy of proxy
++        (ProxyProxyBug) shouldn't crash and should return proper instances.
++
++        Use fields that actually exist on the related concrete models; in
++        particular, Bug.reporter is a BaseUser which has 'name' but not
++        'status'.
++        """
++        qs = ProxyImprovement.objects.select_related(
++            "associated_bug",
++            "associated_bug__reporter",
++        ).only(
++            "associated_bug__summary",
++            "associated_bug__reporter__name",
++        )
++        obj = qs.get(pk=self.proxy_improvement.pk)
++        self.assertEqual(obj, self.proxy_improvement)
++        self.assertEqual(obj.associated_bug.summary, "Fix bug")
++        self.assertEqual(obj.associated_bug.reporter.name, "Reporter")
++
++    def test_select_related_only_reverse_relation_from_proxy(self):
++        """
++        Using select_related()/only() starting from the proxy side of the
++        relation (ProxyTrackerUser) via its reverse FK manager works.
++        """
++        qs = self.user.issues.select_related("assignee").only(
++            "assignee__status",
++            "summary",
++        )
++        # Filter explicitly to avoid MultipleObjectsReturned if more issues
++        # are created for this user in future tests.
++        obj = qs.get(pk=self.issue.pk)
++        self.assertEqual(obj, self.issue)
++        self.assertEqual(obj.assignee, self.user)
++        self.assertEqual(obj.assignee.status, "test")
++        self.assertEqual(obj.summary, "New issue")
++
++    def test_select_related_only_mixed_proxy_and_non_proxy_targets(self):
++        """
++        Mix select_related()/only() on paths that go through both proxy and
++        non-proxy models in the same queryset.
++        """
++        qs = Improvement.objects.select_related(
++            "assignee",
++            "reporter",
++            "associated_bug",
++        ).only(
++            "assignee__status",  # proxy target (ProxyTrackerUser)
++            "reporter__status",  # non-proxy (TrackerUser)
++            "associated_bug__version",  # field via proxy-of-proxy
++        )
++        obj = qs.get(pk=self.improvement.pk)
++        self.assertEqual(obj, self.improvement)
++        self.assertEqual(obj.assignee.status, "other")
++        self.assertEqual(obj.reporter.status, "test")
++        self.assertEqual(obj.associated_bug.version, "1.0")
++
++from django.db.models import Q, FilteredRelation
++
++
++
++from django.db.models import Q, FilteredRelation
++
++
++class ProxySelectRelatedOnlyFilteredRelationTests(TestCase):
++    def setUp(self):
++        # Reuse similar setup with proxy relations.
++        self.user = ProxyTrackerUser.objects.create(name="Joe Doe", status="test")
++        self.other_user = ProxyTrackerUser.objects.create(name="Jane Roe", status="other")
++        self.issue = Issue.objects.create(summary="New issue", assignee=self.user)
++        self.extra_issue = Issue.objects.create(summary="Another issue", assignee=self.other_user)
++
++        self.reporter = TrackerUser.objects.create(name="Reporter", status="rep")
++        self.base_bug = Bug.objects.create(
++            summary="Fix bug",
++            assignee=self.user,
++            version="1.0",
++            reporter=self.reporter,
++        )
++        self.proxy_proxy_bug = ProxyProxyBug.objects.get(pk=self.base_bug.pk)
++        self.proxy_improvement = ProxyImprovement.objects.create(
++            summary="Improve bug",
++            assignee=self.other_user,
++            version="1.1",
++            reporter=self.user,
++            associated_bug=self.proxy_proxy_bug,
++        )
++
++    def test_defer_with_filtered_relation_alias_on_proxy_fk(self):
++        """
++        Exercise filtered relation alias mapping combined with select_related()
++        and defer() on a proxy-related path. Also defer a main model field to
++        hit the defer branch's workset/update logic.
++        """
++        qs = (
++            Issue.objects.annotate(
++                assignee_test=FilteredRelation(
++                    "assignee", condition=Q(assignee__status="test")
++                )
++            )
++            .select_related("assignee_test")
++            .defer("assignee_test__name", "summary")
++        )
++        obj = qs.get(pk=self.issue.pk)
++        # Access deferred fields should work without crash.
++        self.assertEqual(obj.assignee.name, "Joe Doe")
++        self.assertEqual(obj.summary, "New issue")
++        # Ensure pk is correct.
++        self.assertEqual(obj.pk, self.issue.pk)
++
++    def test_defer_with_filtered_relation_alias_on_proxy_of_proxy(self):
++        """
++        Apply FilteredRelation to a proxy-of-proxy relation and traverse nested
++        paths via select_related() and defer(), including a main model field.
++        """
++        qs = (
++            ProxyImprovement.objects.annotate(
++                bug_fixed=FilteredRelation(
++                    "associated_bug", condition=Q(associated_bug__version="1.0")
++                )
++            )
++            .select_related("bug_fixed", "bug_fixed__reporter")
++            .defer("bug_fixed__summary", "bug_fixed__reporter__name", "version")
++        )
++        obj = qs.get(pk=self.proxy_improvement.pk)
++        self.assertEqual(obj.associated_bug.summary, "Fix bug")
++        self.assertEqual(obj.associated_bug.reporter.name, "Reporter")
++        self.assertEqual(obj.version, "1.1")
++        self.assertEqual(obj.pk, self.proxy_improvement.pk)
++
++    def test_defer_reverse_o2o_path_on_inheritance(self):
++        """
++        Use select_related() and defer() through a reverse OneToOne relation
++        (Issue -> Bug) to exercise the is_reverse_o2o path and ensure no crash.
++        """
++        qs = Issue.objects.select_related("bug").defer("bug__version", "summary")
++        obj = qs.get(pk=self.base_bug.pk)
++        # Access deferred fields should succeed.
++        self.assertEqual(obj.bug.version, "1.0")
++        self.assertEqual(obj.summary, "Fix bug")
++        self.assertEqual(obj.pk, self.base_bug.pk)

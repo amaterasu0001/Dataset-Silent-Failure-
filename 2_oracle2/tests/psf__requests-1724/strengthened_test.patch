@@ -1,0 +1,84 @@
+diff --git a/test_unicode_methods.py b/test_unicode_methods.py
+new file mode 100644
+index 0000000..21f9f8d
+--- /dev/null
++++ b/test_unicode_methods.py
+@@ -0,0 +1,78 @@
++# -*- coding: utf-8 -*-
++import os
++import requests
++import pytest
++from test_requests import httpbin
++
++def _open_self():
++    # Open this test file as a binary for file upload tests
++    return open(__file__, 'rb')
++
++def test_unicode_method_name_post_with_files_and_unicode_data():
++    # Replicates the original failing scenario but uses /anything to be method-agnostic
++    files = {'file': ('test_unicode_methods.py', _open_self())}
++    data = {'stuff': u'ëlïxr'}
++    r = requests.request(method=u'POST', url=httpbin('post'), files=files, data=data)
++    assert r.status_code == 200
++    j = r.json()
++    assert r.request.method == 'POST'
++    # Ensure the multipart field reached the server
++    assert 'form' in j and j['form'].get('stuff') == u'ëlïxr'
++
++@pytest.mark.parametrize('method', [u'get', u'POST', u'PuT', u'delete', u'patch', u'Head', u'OpTiOnS'])
++def test_unicode_method_names_various_verbs_top_level_request(method):
++    # Use /anything to accept all verbs; httpbin echoes the method back
++    r = requests.request(method=method, url=httpbin('anything'))
++    assert r.status_code == 200
++    upper = method.upper()
++    if upper == 'HEAD':
++        # HEAD responses commonly have no body
++        assert r.text == '' or r.content == b''
++        return
++    if upper == 'OPTIONS':
++        # OPTIONS may return no JSON; validate headers instead
++        assert 'Allow' in r.headers or 'Access-Control-Allow-Origin' in r.headers
++        return
++    assert r.json()['method'] == upper
++
++@pytest.mark.parametrize('method,data', [
++    (u'poSt', {'a': '1'}),
++    (u'GET', None),
++    (u'patch', {'ω': u'β'}),
++])
++def test_session_request_with_unicode_methods(method, data):
++    s = requests.Session()
++    kwargs = {}
++    if data is not None:
++        kwargs['data'] = data
++    r = s.request(method=method, url=httpbin('anything'), **kwargs)
++    assert r.status_code == 200
++    upper = method.upper()
++    if upper == 'HEAD':
++        assert r.text == '' or r.content == b''
++    elif upper == 'OPTIONS':
++        assert 'Allow' in r.headers or 'Access-Control-Allow-Origin' in r.headers
++    else:
++        assert r.json()['method'] == upper
++
++def test_request_object_with_unicode_method_prepare_send_simple():
++    # Build Request with unicode method, prepare via Session and send
++    req = requests.Request(method=u'posT', url=httpbin('anything'), data={'k': u'√'})
++    s = requests.Session()
++    prep = s.prepare_request(req)
++    resp = s.send(prep)
++    assert resp.status_code == 200
++    assert resp.json()['method'] == 'POST'
++
++def test_request_object_with_unicode_method_prepare_send_multipart_files():
++    # Include multipart files and non-ascii form data to stress encoding path
++    files = {'file': ('test_unicode_methods.py', _open_self())}
++    req = requests.Request(method=u'poST', url=httpbin('anything'), data={'note': u'naïve café'}, files=files)
++    s = requests.Session()
++    prep = s.prepare_request(req)
++    resp = s.send(prep)
++    assert resp.status_code == 200
++    assert resp.json()['method'] == 'POST'
++    j = resp.json()
++    # httpbin puts multipart form fields under 'form'
++    assert 'form' in j and j['form'].get('note') == u'naïve café'

@@ -1,0 +1,218 @@
+diff --git a/tests/async/models.py b/tests/async/models.py
+index 8cb051258c..91b229bdea 100644
+--- a/tests/async/models.py
++++ b/tests/async/models.py
+@@ -9,3 +9,26 @@ class RelatedModel(models.Model):
+ class SimpleModel(models.Model):
+     field = models.IntegerField()
+     created = models.DateTimeField(default=timezone.now)
++class Person(models.Model):
++    name = models.CharField(max_length=20)
++    friends = models.ManyToManyField("self")
++    colleagues = models.ManyToManyField("self", symmetrical=True, through="Colleague")
++    idols = models.ManyToManyField("self", symmetrical=False, related_name="stalkers")
++
++
++class Colleague(models.Model):
++    first = models.ForeignKey(Person, models.CASCADE)
++    second = models.ForeignKey(Person, models.CASCADE, related_name="+")
++    first_meet = models.DateField()
++from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
++from django.contrib.contenttypes.models import ContentType
++
++class GenericTag(models.Model):
++    tag = models.SlugField()
++    content_type = models.ForeignKey(ContentType, models.CASCADE)
++    object_id = models.PositiveIntegerField()
++    content_object = GenericForeignKey()
++
++class GenericOwner(models.Model):
++    name = models.CharField(max_length=50)
++    tags = GenericRelation(GenericTag)
+diff --git a/tests/async/test_async_related_managers_extended.py b/tests/async/test_async_related_managers_extended.py
+new file mode 100644
+index 0000000000..6713c18538
+--- /dev/null
++++ b/tests/async/test_async_related_managers_extended.py
+@@ -0,0 +1,181 @@
++from datetime import date
++
++from django.test import TestCase
++from django.contrib.contenttypes.models import ContentType
++
++from .models import Colleague, Person, RelatedModel, SimpleModel, GenericOwner, GenericTag
++
++
++class AsyncRelatedManagersExtendedTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Reverse FK base object
++        cls.s1 = SimpleModel.objects.create(field=1)
++
++        # M2M base objects
++        cls.p1 = Person.objects.create(name="P1")
++        cls.p2 = Person.objects.create(name="P2")
++
++    # ---- Reverse ForeignKey manager tests ----
++    async def test_fk_reverse_acreate_and_aget(self):
++        await self.s1.relatedmodel_set.acreate()
++        new_rel = await self.s1.relatedmodel_set.aget()
++        self.assertIsInstance(new_rel, RelatedModel)
++        self.assertEqual(new_rel.simple, self.s1)
++        # alters_data flags should be True
++        self.assertTrue(self.s1.relatedmodel_set.acreate.alters_data)
++
++    async def test_fk_reverse_aget_or_create_and_aupdate_or_create(self):
++        obj, created = await self.s1.relatedmodel_set.aget_or_create()
++        self.assertIs(created, True)
++        self.assertEqual(await self.s1.relatedmodel_set.acount(), 1)
++        # Retrieve existing
++        obj2, created2 = await self.s1.relatedmodel_set.aget_or_create(id=obj.id)
++        self.assertIs(created2, False)
++        self.assertEqual(obj2.id, obj.id)
++        self.assertEqual(await self.s1.relatedmodel_set.acount(), 1)
++        # Update existing (no additional fields; should not create a new one)
++        obj3, created3 = await self.s1.relatedmodel_set.aupdate_or_create(
++            id=obj.id, defaults={}
++        )
++        self.assertIs(created3, False)
++        self.assertEqual(obj3.id, obj.id)
++        self.assertEqual(await self.s1.relatedmodel_set.acount(), 1)
++        # alters_data flags should be True
++        self.assertTrue(self.s1.relatedmodel_set.aget_or_create.alters_data)
++        self.assertTrue(self.s1.relatedmodel_set.aupdate_or_create.alters_data)
++
++    # ---- Forward ManyToMany manager (auto-through, symmetrical) ----
++    async def test_m2m_forward_auto_through_friends_acreate_and_update(self):
++        await self.p1.friends.acreate(name="Alice")
++        alice = await self.p1.friends.aget(name="Alice")
++        self.assertIsInstance(alice, Person)
++        # Relationship established and symmetrical
++        self.assertEqual(await self.p1.friends.acount(), 1)
++        self.assertEqual(await alice.friends.acount(), 1)
++        self.assertEqual((await alice.friends.aget()).id, self.p1.id)
++        # get_or_create existing with through_defaults ignored for auto-through
++        p, created = await self.p1.friends.aget_or_create(
++            id=alice.id, through_defaults={"unused": "ignored"}
++        )
++        self.assertIs(created, False)
++        # update_or_create to change name
++        p_updated, created2 = await self.p1.friends.aupdate_or_create(
++            id=alice.id, defaults={"name": "AliceUpdated"}
++        )
++        self.assertIs(created2, False)
++        self.assertEqual(p_updated.name, "AliceUpdated")
++        # alters_data flags should be True
++        self.assertTrue(self.p1.friends.acreate.alters_data)
++        self.assertTrue(self.p1.friends.aget_or_create.alters_data)
++        self.assertTrue(self.p1.friends.aupdate_or_create.alters_data)
++
++    # ---- Forward ManyToMany manager (explicit through), symmetrical ----
++    async def test_m2m_forward_explicit_through_colleagues_with_through_defaults(self):
++        # Create colleague via explicit through with required first_meet
++        await self.p1.colleagues.acreate(
++            name="Bob",
++            through_defaults={"first_meet": date(2020, 1, 1)},
++        )
++        bob = await self.p1.colleagues.aget(name="Bob")
++        self.assertIsInstance(bob, Person)
++        # Relationship established and symmetrical
++        self.assertEqual(await self.p1.colleagues.acount(), 1)
++        self.assertEqual(await bob.colleagues.acount(), 1)
++        # Existing relation shouldn't create a new one, and through_defaults should be ignored
++        p, created = await self.p1.colleagues.aget_or_create(
++            id=bob.id, through_defaults={"first_meet": date(2021, 1, 1)}
++        )
++        self.assertIs(created, False)
++        # Update related object's field via defaults
++        p2, created2 = await self.p1.colleagues.aupdate_or_create(
++            id=bob.id,
++            through_defaults={"first_meet": date(2022, 1, 1)},
++            defaults={"name": "Bob2"},
++        )
++        self.assertIs(created2, False)
++        self.assertEqual(p2.name, "Bob2")
++        # Ensure through row exists for p1 and bob
++        # replaced: use async count
++        self.assertEqual(await Colleague.objects.filter(first=self.p1, second=bob).acount(), 1)
++
++    # ---- Reverse ManyToMany manager (non-symmetrical): stalkers of p2 ----
++    async def test_m2m_reverse_non_symmetrical_stalkers_acreate_aget_update(self):
++        await self.p2.stalkers.acreate(name="Eve")
++        eve = await self.p2.stalkers.aget(name="Eve")
++        self.assertIsInstance(eve, Person)
++        # Eve idolizes p2; reverse stalkers contains Eve
++        self.assertEqual(await self.p2.stalkers.acount(), 1)
++        # p2.idols are those p2 idolizes - should be empty (non-symmetrical)
++        self.assertEqual(await self.p2.idols.acount(), 0)
++        # get_or_create existing
++        p, created = await self.p2.stalkers.aget_or_create(id=eve.id)
++        self.assertIs(created, False)
++        # update_or_create existing
++        p2, created2 = await self.p2.stalkers.aupdate_or_create(
++            id=eve.id, defaults={"name": "Eve2"}
++        )
++        self.assertIs(created2, False)
++        self.assertEqual(p2.name, "Eve2")
++
++
++class AsyncGenericRelatedManagersTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Prime ContentType cache to avoid synchronous DB access in async context
++        ContentType.objects.get_for_model(GenericOwner)
++        cls.owner = GenericOwner.objects.create(name="O1")
++
++    async def test_generic_related_manager_async_methods(self):
++        owner = self.owner
++        # acreate
++        await owner.tags.acreate(tag="orange")
++        self.assertTrue(owner.tags.acreate.alters_data)
++        self.assertEqual(await owner.tags.acount(), 1)
++        t = await owner.tags.aget(tag="orange")
++        self.assertEqual(t.tag, "orange")
++        # aget_or_create existing by id; defaults shouldn't override
++        tag, created = await owner.tags.aget_or_create(id=t.id, defaults={"tag": "changed"})
++        self.assertTrue(owner.tags.aget_or_create.alters_data)
++        self.assertIs(created, False)
++        self.assertEqual(tag.tag, "orange")
++        self.assertEqual(await owner.tags.acount(), 1)
++        # aupdate_or_create existing
++        tag2, created2 = await owner.tags.aupdate_or_create(id=t.id, defaults={"tag": "pink"})
++        self.assertTrue(owner.tags.aupdate_or_create.alters_data)
++        self.assertIs(created2, False)
++        self.assertEqual(tag2.tag, "pink")
++        self.assertEqual(await owner.tags.acount(), 1)
++        # aupdate_or_create create new
++        tag3, created3 = await owner.tags.aupdate_or_create(tag="blue")
++        self.assertIs(created3, True)
++        self.assertEqual(await owner.tags.acount(), 2)
++        self.assertEqual(tag3.tag, "blue")
++
++class AsyncReverseFKUnsavedParentTests(TestCase):
++    async def test_reverse_fk_manager_async_methods_raise_on_unsaved_parent(self):
++        unsaved = SimpleModel(field=42)  # Not saved, pk is None.
++        # acreate() should refuse operations with unsaved parent.
++        with self.assertRaisesMessage(ValueError, "needs to have a value for field \"id\" before this relationship can be used."):
++            await unsaved.relatedmodel_set.acreate()
++        # aget_or_create() should also refuse with unsaved parent.
++        with self.assertRaisesMessage(ValueError, "needs to have a value for field \"id\" before this relationship can be used."):
++            await unsaved.relatedmodel_set.aget_or_create()
++        # aupdate_or_create() should refuse as well.
++        with self.assertRaisesMessage(ValueError, "needs to have a value for field \"id\" before this relationship can be used."):
++            await unsaved.relatedmodel_set.aupdate_or_create(defaults={})
++
++class ReverseFKSyncUnsavedParentTests(TestCase):
++    def test_reverse_fk_clear_raises_on_unsaved_parent(self):
++        # Unsaved parent instance should not allow clear() on reverse FK manager.
++        unsaved = SimpleModel(field=7)
++        with self.assertRaisesMessage(ValueError, "needs to have a value for field \"id\" before this relationship can be used."):
++            unsaved.relatedmodel_set.clear()
++
++class ReverseFKSyncUnsavedParentAddTests(TestCase):
++    def test_reverse_fk_add_raises_on_unsaved_parent(self):
++        s_saved = SimpleModel.objects.create(field=100)
++        child = RelatedModel.objects.create(simple=s_saved)
++        unsaved = SimpleModel(field=200)  # Not saved
++        with self.assertRaisesMessage(ValueError, "needs to have a value for field \"id\" before this relationship can be used."):
++            unsaved.relatedmodel_set.add(child)

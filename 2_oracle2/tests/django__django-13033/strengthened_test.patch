@@ -1,0 +1,241 @@
+diff --git a/tests/ordering/test_self_ref_fk_ordering.py b/tests/ordering/test_self_ref_fk_ordering.py
+new file mode 100644
+index 0000000000..72b2b25cad
+--- /dev/null
++++ b/tests/ordering/test_self_ref_fk_ordering.py
+@@ -0,0 +1,235 @@
++from django.core.exceptions import FieldError
++from django.core.exceptions import FieldError
++
++from django.test import TestCase
++from django.test.utils import isolate_apps
++from django.db import models
++
++
++@isolate_apps('ordering')
++class SelfReferentialFKOrderingTests(TestCase):
++    class One(models.Model):
++        class Meta:
++            app_label = 'ordering'
++            ordering = ('-id',)
++        id = models.BigAutoField(primary_key=True)
++        root = models.ForeignKey('self', on_delete=models.CASCADE, null=True)
++        oneval = models.BigIntegerField(null=True)
++
++    class Two(models.Model):
++        class Meta:
++            app_label = 'ordering'
++        id = models.BigAutoField(primary_key=True)
++        # String ref to inner model resolves within same app.
++        record = models.ForeignKey('One', on_delete=models.CASCADE)
++        twoval = models.BigIntegerField(null=True)
++
++    @classmethod
++    def setUpTestData(cls):
++        One = cls.One
++        Two = cls.Two
++        # Create root nodes.
++        cls.root0 = One.objects.create(oneval=None, root=None)
++        cls.root1 = One.objects.create(oneval=None, root=None)
++        assert cls.root0.pk < cls.root1.pk
++
++        # Create child nodes pointing to roots.
++        cls.child1 = One.objects.create(oneval=1, root=cls.root0)
++        cls.child2 = One.objects.create(oneval=2, root=cls.root1)
++        cls.child3 = One.objects.create(oneval=3, root=cls.root0)
++
++        # Create Two records pointing to children.
++        cls.t1 = Two.objects.create(record=cls.child1, twoval=10)
++        cls.t2 = Two.objects.create(record=cls.child2, twoval=20)
++        cls.t3 = Two.objects.create(record=cls.child3, twoval=30)
++
++    def test_order_by_self_fk_attname(self):
++        Two = self.Two
++        # record__root_id ascending should group root0 first (t1/t3 in any order), then root1 (t2).
++        qs = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root_id')
++        objs = list(qs)
++        self.assertEqual(objs[-1], self.t2)
++        self.assertEqual(set(objs[:2]), {self.t1, self.t3})
++
++    def test_order_by_self_fk_attname_desc(self):
++        Two = self.Two
++        # record__root_id descending should place root1 first (t2), then root0 group (t1/t3 in any order).
++        qs = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__root_id')
++        objs = list(qs)
++        self.assertEqual(objs[0], self.t2)
++        self.assertEqual(set(objs[1:]), {self.t1, self.t3})
++
++    def test_order_by_self_fk_relation_uses_related_default_ordering(self):
++        Two = self.Two
++        # Using the relation name should expand to related model default ordering ('-id').
++        # Only assert group order: root1 (t2) first, then root0 group (t1/t3 in any order).
++        qs = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root')
++        objs = list(qs)
++        self.assertEqual(objs[0], self.t2)
++        self.assertEqual(set(objs[1:]), {self.t1, self.t3})
++
++    def test_order_by_self_fk_relation_desc_inverts_related_default_ordering(self):
++        Two = self.Two
++        # Prepending '-' inverts the related default ordering. Assert group order only.
++        qs = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__root')
++        objs = list(qs)
++        self.assertEqual(objs[-1], self.t2)
++        self.assertEqual(set(objs[:2]), {self.t1, self.t3})
++
++    def test_order_by_dereferenced_id_equivalent_to_attname(self):
++        Two = self.Two
++        by_attname = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root_id')
++        by_deref_id = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root__id')
++        self.assertEqual(list(by_deref_id), list(by_attname))
++
++    def test_order_by_dereferenced_id_desc_equivalent_to_attname_desc(self):
++        Two = self.Two
++        by_attname = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__root_id')
++        by_deref_id = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__root__id')
++        self.assertEqual(list(by_deref_id), list(by_attname))
++
++    def test_order_by_dereferenced_pk_equivalent_to_attname(self):
++        Two = self.Two
++        by_attname = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root_id')
++        by_deref_pk = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root__pk')
++        self.assertEqual(list(by_deref_pk), list(by_attname))
++
++    def test_annotation_workaround_orders_by_attname(self):
++        Two = self.Two
++        qs_attname = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root_id')
++        qs_annotated = (
++            Two.objects
++            .filter(record__oneval__in=[1, 2, 3])
++            .annotate(root_id_val=models.F('record__root_id'))
++            .order_by('root_id_val')
++        )
++        self.assertEqual(list(qs_annotated), list(qs_attname))
++
++    def test_order_by_related_pk_equivalent_to_id_and_attname(self):
++        Two = self.Two
++        # 'record__pk' should behave like 'record__id' and the attname 'record_id'.
++        by_pk = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__pk')
++        by_id = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__id')
++        by_attname = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record_id')
++        self.assertEqual(list(by_pk), list(by_id))
++        self.assertEqual(list(by_pk), list(by_attname))
++        # Sanity check: record ids are increasing with creation order.
++        self.assertEqual(list(by_pk), [self.t1, self.t2, self.t3])
++
++    def test_order_by_related_pk_desc_equivalent_to_id_and_attname(self):
++        Two = self.Two
++        by_pk = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__pk')
++        by_id = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__id')
++        by_attname = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record_id')
++        self.assertEqual(list(by_pk), list(by_id))
++        self.assertEqual(list(by_pk), list(by_attname))
++        self.assertEqual(list(by_pk), [self.t3, self.t2, self.t1])
++
++    def test_order_by_self_ref_related_pk_equivalent_to_attname(self):
++        Two = self.Two
++        # For self-referential relation, pk ordering should be equivalent to id/attname ordering.
++        by_pk = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root__pk')
++        by_id = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root__id')
++        by_attname = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('record__root_id')
++        self.assertEqual(list(by_pk), list(by_id))
++        self.assertEqual(list(by_pk), list(by_attname))
++        # Descending variants also equivalent.
++        by_pk_desc = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__root__pk')
++        by_id_desc = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__root__id')
++        by_attname_desc = Two.objects.filter(record__oneval__in=[1, 2, 3]).order_by('-record__root_id')
++        self.assertEqual(list(by_pk_desc), list(by_id_desc))
++        self.assertEqual(list(by_pk_desc), list(by_attname_desc))
++
++class CyclicDefaultOrderingDetectionTests(TestCase):
++    @isolate_apps('ordering')
++    def test_order_by_relation_detects_infinite_loop_a_to_b(self):
++        class A(models.Model):
++            class Meta:
++                app_label = 'ordering'
++                ordering = ('b',)
++            id = models.AutoField(primary_key=True)
++            b = models.ForeignKey('B', on_delete=models.CASCADE, null=True)
++
++        class B(models.Model):
++            class Meta:
++                app_label = 'ordering'
++                ordering = ('a',)
++            id = models.AutoField(primary_key=True)
++            a = models.ForeignKey('A', on_delete=models.CASCADE, null=True)
++
++        with self.assertRaisesMessage(FieldError, 'Infinite loop caused by ordering'):
++            str(A.objects.order_by('b').query)
++
++    @isolate_apps('ordering')
++    def test_order_by_relation_detects_infinite_loop_b_to_a(self):
++        class A(models.Model):
++            class Meta:
++                app_label = 'ordering'
++                ordering = ('b',)
++            id = models.AutoField(primary_key=True)
++            b = models.ForeignKey('B', on_delete=models.CASCADE, null=True)
++
++        class B(models.Model):
++            class Meta:
++                app_label = 'ordering'
++                ordering = ('a',)
++            id = models.AutoField(primary_key=True)
++            a = models.ForeignKey('A', on_delete=models.CASCADE, null=True)
++
++        with self.assertRaisesMessage(FieldError, 'Infinite loop caused by ordering'):
++            str(B.objects.order_by('a').query)@isolate_apps('ordering')
++class DeepRelationDefaultOrderingTests(TestCase):
++    class C(models.Model):
++        class Meta:
++            app_label = 'ordering'
++            ordering = ('-id',)
++        id = models.AutoField(primary_key=True)
++        name = models.CharField(max_length=20, null=True)
++
++    class B(models.Model):
++        class Meta:
++            app_label = 'ordering'
++        id = models.AutoField(primary_key=True)
++        c = models.ForeignKey('C', on_delete=models.CASCADE)
++
++    class A(models.Model):
++        class Meta:
++            app_label = 'ordering'
++        id = models.AutoField(primary_key=True)
++        b = models.ForeignKey('B', on_delete=models.CASCADE)
++
++    class D(models.Model):
++        class Meta:
++            app_label = 'ordering'
++        id = models.AutoField(primary_key=True)
++        a = models.ForeignKey('A', on_delete=models.CASCADE)
++
++    @classmethod
++    def setUpTestData(cls):
++        C = cls.C
++        B = cls.B
++        A = cls.A
++        D = cls.D
++        c1 = C.objects.create(name='c1')
++        c2 = C.objects.create(name='c2')
++        assert c1.pk < c2.pk
++        b1 = B.objects.create(c=c1)
++        b2 = B.objects.create(c=c2)
++        a1 = A.objects.create(b=b1)
++        a2 = A.objects.create(b=b2)
++        cls.d1 = D.objects.create(a=a1)
++        cls.d2 = D.objects.create(a=a2)
++        cls.d3 = D.objects.create(a=a1)
++
++    def test_order_by_deep_relation_uses_related_default_ordering(self):
++        D = self.D
++        qs = D.objects.order_by('a__b__c')
++        objs = list(qs)
++        self.assertEqual(objs[0], self.d2)
++        self.assertEqual(set(objs[1:]), {self.d1, self.d3})
++
++    def test_order_by_deep_relation_equivalent_to_desc_id(self):
++        D = self.D
++        by_deep_rel = list(D.objects.order_by('a__b__c'))
++        by_desc_id = list(D.objects.order_by('-a__b__c__id'))
++        self.assertEqual(by_deep_rel, by_desc_id)

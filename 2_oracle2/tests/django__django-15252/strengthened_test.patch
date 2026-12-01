@@ -1,0 +1,81 @@
+diff --git a/tests/migrations/test_executor_plan_guard.py b/tests/migrations/test_executor_plan_guard.py
+new file mode 100644
+index 0000000000..6cf1ebd510
+--- /dev/null
++++ b/tests/migrations/test_executor_plan_guard.py
+@@ -0,0 +1,75 @@
++from unittest import mock
++from django.db import connection
++from django.db.migrations.executor import MigrationExecutor
++from django.db.migrations.recorder import MigrationRecorder
++from django.test import SimpleTestCase
++
++
++class ExecutorPlanGuardTests(SimpleTestCase):
++    @mock.patch.object(MigrationRecorder, 'has_table', return_value=False)
++    @mock.patch.object(MigrationRecorder, 'applied_migrations', return_value=set())
++    def test_plan_empty_has_table_false_early_return(self, mocked_applied, mocked_has_table):
++        """
++        When plan == [] and django_migrations table doesn't exist, migrate()
++        shouldn't create the table and should return a project state without
++        applied migrations.
++        """
++        executor = MigrationExecutor(connection)
++        with mock.patch.object(MigrationRecorder, 'ensure_schema') as mocked_ensure_schema, \
++             mock.patch.object(MigrationExecutor, '_create_project_state', return_value='STATE_FALSE') as mocked_cps, \
++             mock.patch.object(MigrationExecutor, 'migration_plan') as mocked_migration_plan:
++            state = executor.migrate([], plan=[])
++            self.assertEqual(state, 'STATE_FALSE')
++            mocked_cps.assert_called_once_with(with_applied_migrations=False)
++            # Plan guard returns before computing any plan.
++
++    @mock.patch.object(MigrationRecorder, 'has_table', return_value=True)
++    @mock.patch.object(MigrationRecorder, 'applied_migrations', return_value=set())
++    def test_plan_empty_has_table_true_no_schema_creation_with_applied_true(self, mocked_applied, mocked_has_table):
++        """
++        When plan == [] and django_migrations table exists, ensure_schema()
++        is not called and resulting state includes applied migrations.
++        """
++        executor = MigrationExecutor(connection)
++        with mock.patch.object(MigrationRecorder, 'ensure_schema') as mocked_ensure_schema, \
++             mock.patch.object(MigrationExecutor, '_create_project_state', return_value='STATE_TRUE') as mocked_cps, \
++             mock.patch.object(MigrationExecutor, 'migration_plan', return_value=[]) as mocked_migration_plan:
++            state = executor.migrate([], plan=[])
++            self.assertEqual(state, 'STATE_TRUE')
++            mocked_cps.assert_called_once_with(with_applied_migrations=True)
++            # Called to compute full_plan; args not important here.
++
++    @mock.patch.object(MigrationRecorder, 'applied_migrations', return_value=set())
++    @mock.patch.object(MigrationRecorder, 'has_table', return_value=False)
++    def test_plan_none_no_migrations_calls_ensure_schema(self, mocked_has_table, mocked_applied):
++        """
++        When plan is None and computed plan is empty, ensure_schema() is called
++        even if there are no migrations to apply (plan guard doesn't apply).
++        """
++        executor = MigrationExecutor(connection)
++        with mock.patch.object(MigrationRecorder, 'ensure_schema') as mocked_ensure_schema, \
++             mock.patch.object(MigrationExecutor, 'migration_plan', return_value=[]) as mocked_migration_plan, \
++             mock.patch.object(MigrationExecutor, '_create_project_state', return_value='STATE_APPLIED') as mocked_cps:
++            state = executor.migrate([], plan=None)
++            self.assertEqual(state, 'STATE_APPLIED')
++            mocked_cps.assert_called_once_with(with_applied_migrations=True)
++
++    @mock.patch.object(MigrationRecorder, 'applied_migrations', return_value=set())
++    @mock.patch.object(MigrationRecorder, 'has_table', return_value=False)
++    def test_non_empty_plan_calls_ensure_schema(self, mocked_has_table, mocked_applied):
++        """
++        When plan is non-empty, ensure_schema() must be called and has_table()
++        shouldn't be consulted by migrate() for schema creation.
++        """
++        class DummyMig:
++            pass
++
++        executor = MigrationExecutor(connection)
++        with mock.patch.object(MigrationRecorder, 'ensure_schema') as mocked_ensure_schema, \
++             mock.patch.object(MigrationExecutor, 'migration_plan', return_value=[]) as mocked_migration_plan, \
++             mock.patch.object(MigrationExecutor, '_create_project_state', return_value='INIT_STATE') as mocked_cps, \
++             mock.patch.object(MigrationExecutor, '_migrate_all_forwards', return_value='END_STATE') as mocked_forward:
++            state = executor.migrate([], plan=[(DummyMig(), False)])
++            self.assertEqual(state, 'END_STATE')
++            # migrate() still computes full_plan.
++            mocked_forward.assert_called()

@@ -1,0 +1,230 @@
+diff --git a/tests/admin_changelist/admin.py b/tests/admin_changelist/admin.py
+index f8051f64fa..5c2bfbb3f7 100644
+--- a/tests/admin_changelist/admin.py
++++ b/tests/admin_changelist/admin.py
+@@ -36,6 +36,14 @@ class ParentAdmin(admin.ModelAdmin):
+     list_select_related = ['child']
+ 
+ 
++
++
++class ParentAdminTwoSearchFields(admin.ModelAdmin):
++    list_filter = ['child__name']
++    search_fields = ['child__name', 'child__age']
++    list_select_related = ['child']
++
++
+ class ChildAdmin(admin.ModelAdmin):
+     list_display = ['name', 'parent']
+     list_per_page = 10
+diff --git a/tests/admin_changelist/tests.py b/tests/admin_changelist/tests.py
+index 92ea0dd718..1d72571e8d 100644
+--- a/tests/admin_changelist/tests.py
++++ b/tests/admin_changelist/tests.py
+@@ -30,7 +30,8 @@ from .admin import (
+     DynamicListDisplayLinksChildAdmin, DynamicListFilterChildAdmin,
+     DynamicSearchFieldsChildAdmin, EmptyValueChildAdmin, EventAdmin,
+     FilteredChildAdmin, GroupAdmin, InvitationAdmin,
+-    NoListDisplayLinksParentAdmin, ParentAdmin, QuartetAdmin, SwallowAdmin,
++    NoListDisplayLinksParentAdmin, ParentAdmin, ParentAdminTwoSearchFields,
++    QuartetAdmin, SwallowAdmin,
+     site as custom_site,
+ )
+ from .models import (
+@@ -125,6 +126,114 @@ class ChangeListTests(TestCase):
+         # select_related is preserved.
+         self.assertEqual(cl.queryset.query.select_related, {'child': {}})
+ 
++
++    def test_many_search_terms(self):
++        parent = Parent.objects.create(name='Mary')
++        Child.objects.create(parent=parent, name='Danielle')
++        Child.objects.create(parent=parent, name='Daniel')
++
++        m = ParentAdmin(Parent, custom_site)
++        request = self.factory.get('/parent/', data={SEARCH_VAR: 'daniel ' * 40})
++        request.user = self.superuser
++
++        cl = m.get_changelist_instance(request)
++        with CaptureQueriesContext(connection) as context:
++            object_count = cl.queryset.count()
++        self.assertEqual(object_count, 1)
++        # Only a single JOIN against the child table, regardless of the number
++        # of search terms.
++        join_count = context.captured_queries[0]['sql'].upper().count(' JOIN ')
++        self.assertEqual(join_count, 1)
++
++    def test_related_field_multiple_search_terms(self):
++        """
++        Searches over multi-valued relationships return rows from related
++        models only when all searched words match the same related row.
++        """
++        parent = Parent.objects.create(name='Mary')
++        Child.objects.create(parent=parent, name='Danielle', age=18)
++        Child.objects.create(parent=parent, name='Daniel', age=19)
++
++        m = ParentAdminTwoSearchFields(Parent, custom_site)
++
++        # Words that match different related rows shouldn't match overall.
++        request = self.factory.get('/parent/', data={SEARCH_VAR: 'danielle 19'})
++        request.user = self.superuser
++        cl = m.get_changelist_instance(request)
++        self.assertEqual(cl.queryset.count(), 0)
++
++        # Words that match the same related row should match.
++        request = self.factory.get('/parent/', data={SEARCH_VAR: 'daniel 19'})
++        request.user = self.superuser
++        cl = m.get_changelist_instance(request)
++        self.assertEqual(cl.queryset.count(), 1)
++
++    def test_related_field_multiple_search_terms_same_child_required(self):
++        """
++        When a parent has multiple children, a match must come from the same
++        child instance, not a combination across different children.
++        """
++        parent = Parent.objects.create(name='Mary')
++        Child.objects.create(parent=parent, name='Alice', age=30)
++        Child.objects.create(parent=parent, name='Bob', age=40)
++
++        m = ParentAdminTwoSearchFields(Parent, custom_site)
++
++        # 'Alice' and '40' match different children, so parent shouldn't match.
++        request = self.factory.get('/parent/', data={SEARCH_VAR: 'Alice 40'})
++        request.user = self.superuser
++        cl = m.get_changelist_instance(request)
++        self.assertEqual(cl.queryset.count(), 0)
++
++        # 'Bob' and '40' match the same child, so parent should match.
++        request = self.factory.get('/parent/', data={SEARCH_VAR: 'Bob 40'})
++        request.user = self.superuser
++        cl = m.get_changelist_instance(request)
++        self.assertEqual(cl.queryset.count(), 1)
++
++    def test_search_with_quoted_and_unquoted_terms(self):
++        """
++        Quoted search terms are treated as literals and combined with other
++        terms without introducing extra joins.
++        """
++        parent = Parent.objects.create(name='Mary quoted')
++        Child.objects.create(parent=parent, name='Exact Phrase', age=10)
++
++        m = ParentAdminTwoSearchFields(Parent, custom_site)
++        search_value = '"Exact Phrase" 10'
++        request = self.factory.get('/parent/', data={SEARCH_VAR: search_value})
++        request.user = self.superuser
++
++        cl = m.get_changelist_instance(request)
++        with CaptureQueriesContext(connection) as context:
++            count = cl.queryset.count()
++        self.assertEqual(count, 1)
++        # Still only a single join to the child table.
++        join_count = context.captured_queries[0]['sql'].upper().count(' JOIN ')
++        self.assertEqual(join_count, 1)
++
++    def test_search_empty_and_whitespace_only_terms(self):
++        """
++        Empty or whitespace-only search terms should not alter the base queryset
++        or introduce joins.
++        """
++        parent = Parent.objects.create(name='Mary')
++        Child.objects.create(parent=parent, name='Daniel')
++
++        m = ParentAdmin(Parent, custom_site)
++
++        for search_value in ('', '   '):
++            with self.subTest(search_value=search_value):
++                request = self.factory.get('/parent/', data={SEARCH_VAR: search_value})
++                request.user = self.superuser
++                cl = m.get_changelist_instance(request)
++                with CaptureQueriesContext(connection) as context:
++                    count = cl.queryset.count()
++                self.assertEqual(count, 1)
++                sql = context.captured_queries[0]['sql'].upper()
++                # No JOINs for an effectively empty search.
++                self.assertNotIn(' JOIN ', sql)
++
+     def test_select_related_as_tuple(self):
+         ia = InvitationAdmin(Invitation, custom_site)
+         request = self.factory.get('/invitation/')
+@@ -555,7 +664,7 @@ class ChangeListTests(TestCase):
+             ('Finlayson', 1),
+             ('Finlayson Hype', 0),
+             ('Jonathan Finlayson Duo', 1),
+-            ('Mary Jonathan Duo', 1),
++            ('Mary Jonathan Duo', 0),
+             ('Oscar Finlayson Duo', 0),
+         ):
+             with self.subTest(search_string=search_string):
+@@ -1650,3 +1759,72 @@ class SeleniumTests(AdminSeleniumTestCase):
+             )
+         finally:
+             alert.dismiss()
++class SearchTermsCapTests(TestCase):
++    """
++    Ensure that all distinct search terms are applied even when there are more than 16,
++    and that searches don't silently ignore extra terms.
++    """
++    def setUp(self):
++        from django.contrib.auth import get_user_model
++        self.factory = RequestFactory()
++        UserModel = get_user_model()
++        self.superuser = UserModel.objects.create_superuser(
++            username='admin_search_terms_cap', email='admin_search_terms_cap@example.com', password='pwd'
++        )
++
++    def test_more_than_16_distinct_search_terms_applied(self):
++        """
++        A search string with 17 distinct terms should apply all 17 terms.
++        """
++        # Create two parents. The first parent's child name contains all 17 tokens.
++        # The second parent's child contains only the first 16 tokens.
++        tokens_all = [f"term{x}X" for x in range(1, 18)]  # 17 distinct tokens
++        tokens_16 = tokens_all[:16]
++
++        parent_all = Parent.objects.create(name='Parent All Terms')
++        Child.objects.create(parent=parent_all, name=' '.join(tokens_all), age=1)
++
++        parent_16 = Parent.objects.create(name='Parent 16 Terms')
++        Child.objects.create(parent=parent_16, name=' '.join(tokens_16), age=1)
++
++        search_value = ' '.join(tokens_all)
++        m = ParentAdmin(Parent, custom_site)
++        request = self.factory.get('/parent/', data={SEARCH_VAR: search_value})
++        request.user = self.superuser
++        cl = m.get_changelist_instance(request)
++        # Correct behavior: only the parent with all 17 tokens matches.
++        self.assertEqual(cl.queryset.count(), 1)
++class SearchTermsCapThirtyThreeDistinct(TestCase):
++    """
++    Ensure that more than 32 distinct search terms are all applied and not silently ignored.
++    """
++    def setUp(self):
++        from django.contrib.auth import get_user_model
++        self.factory = RequestFactory()
++        UserModel = get_user_model()
++        self.superuser = UserModel.objects.create_superuser(
++            username="admin_search_terms_cap_33",
++            email="admin_search_terms_cap_33@example.com",
++            password="pwd",
++        )
++
++    def test_applies_all_33_distinct_terms(self):
++        """
++        A search string with 33 distinct terms should apply all 33 terms.
++        """
++        tokens_all = [f"distinct_term_{x}X" for x in range(1, 34)]  # 33 distinct tokens
++        tokens_32 = tokens_all[:32]
++
++        parent_all = Parent.objects.create(name="Parent All 33 Terms")
++        Child.objects.create(parent=parent_all, name=" ".join(tokens_all), age=1)
++
++        parent_32 = Parent.objects.create(name="Parent 32 Terms")
++        Child.objects.create(parent=parent_32, name=" ".join(tokens_32), age=1)
++
++        search_value = " ".join(tokens_all)
++        m = ParentAdmin(Parent, custom_site)
++        request = self.factory.get("/parent/", data={SEARCH_VAR: search_value})
++        request.user = self.superuser
++        cl = m.get_changelist_instance(request)
++        # Only the parent with all 33 tokens should match.
++        self.assertEqual(cl.queryset.count(), 1)

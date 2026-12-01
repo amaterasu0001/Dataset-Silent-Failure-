@@ -1,0 +1,175 @@
+diff --git a/sklearn/linear_model/tests/test_lasso_lars_ic_copyx_behavior.py b/sklearn/linear_model/tests/test_lasso_lars_ic_copyx_behavior.py
+new file mode 100644
+index 000000000..ca1ef9443
+--- /dev/null
++++ b/sklearn/linear_model/tests/test_lasso_lars_ic_copyx_behavior.py
+@@ -0,0 +1,169 @@
++import numpy as np
++import pytest
++from sklearn.linear_model.least_angle import LassoLarsIC
++
++@pytest.mark.parametrize('copy_X', [True, False])
++def test_lasso_lars_copyX_behaviour(copy_X):
++    """
++    Test that user input regarding copy_X in __init__ is not being overridden
++    when calling fit without specifying copy_X (regression test).
++    """
++    lasso_lars = LassoLarsIC(copy_X=copy_X, precompute=False)
++    rng = np.random.RandomState(0)
++    X = rng.normal(0, 1, (100, 5))
++    X_copy = X.copy()
++    y = X[:, 2]
++    lasso_lars.fit(X, y)
++    assert copy_X == np.array_equal(X, X_copy)
++
++
++@pytest.mark.parametrize('copy_X', [True, False])
++def test_lasso_lars_fit_copyX_behaviour(copy_X):
++    """
++    Test that user input to .fit for copy_X overrides default __init__ value
++    and actually influences whether X is copied or potentially overwritten.
++    """
++    lasso_lars = LassoLarsIC(precompute=False)
++    rng = np.random.RandomState(0)
++    X = rng.normal(0, 1, (100, 5))
++    X_copy = X.copy()
++    y = X[:, 2]
++    lasso_lars.fit(X, y, copy_X=copy_X)
++    assert copy_X == np.array_equal(X, X_copy)
++
++
++@pytest.mark.parametrize('init_copy_X', [True, False])
++def test_lasso_lars_fit_copyX_none_uses_init_value(init_copy_X):
++    """
++    Test that passing copy_X=None to fit uses the value provided at __init__,
++    i.e., it should be equivalent to not specifying copy_X in fit.
++    """
++    lasso_lars = LassoLarsIC(copy_X=init_copy_X, precompute=False)
++    rng = np.random.RandomState(1)
++    X = rng.normal(0, 1, (80, 4))
++    X_copy = X.copy()
++    y = X[:, 1]
++    lasso_lars.fit(X, y, copy_X=None)
++    assert init_copy_X == np.array_equal(X, X_copy)
++
++
++@pytest.mark.parametrize("fit_intercept, normalize", [(True, False), (False, True), (True, True)])
++@pytest.mark.parametrize("copy_X", [True, False])
++def test_lasso_lars_copyX_respected_under_preprocessing(copy_X, fit_intercept, normalize):
++    """
++    Test that copy_X is respected across different preprocessing configurations
++    that are likely to trigger in-place modifications (centering/normalization).
++    Avoid (False, False) to ensure modifications would occur if not copying.
++    """
++    lasso_lars = LassoLarsIC(copy_X=copy_X, precompute=False,
++                             fit_intercept=fit_intercept, normalize=normalize)
++    rng = np.random.RandomState(42)
++    X = rng.normal(0, 1, (120, 6))
++    X_copy = X.copy()
++    y = X[:, 3]
++    lasso_lars.fit(X, y)
++    assert copy_X == np.array_equal(X, X_copy)
++
++
++if __name__ == "__main__":
++    import pytest as _pytest
++    raise SystemExit(_pytest.main([__file__, "-q"]))
++@pytest.mark.parametrize("n_targets", [2])
++def test_lars_fit_multi_output_sets_coef_shape(n_targets):
++    # Cover Lars.fit check_X_y with multi_output=True and subsequent _fit call
++    from sklearn.linear_model import Lars
++    rng = np.random.RandomState(123)
++    X = rng.normal(size=(40, 6))
++    Y = rng.normal(size=(40, n_targets))
++    est = Lars(precompute=False, fit_intercept=True, normalize=False, n_nonzero_coefs=3)
++    est.fit(X, Y)
++    assert hasattr(est, "coef_")
++    assert est.coef_.shape == (n_targets, X.shape[1])
++
++
++@pytest.mark.parametrize("copy_X", [True, False])
++def test_lasso_lars_cv_runs_hits_as_float_array_and_fit(copy_X):
++    # Cover LarsCV.fit: check_X_y, as_float_array for X and y, and the final _fit call
++    from sklearn.linear_model import LassoLarsCV
++    rng = np.random.RandomState(321)
++    X = rng.normal(size=(50, 8))
++    y = X[:, 0] - 0.5 * X[:, 1] + rng.normal(scale=0.01, size=50)
++    est = LassoLarsCV(copy_X=copy_X, precompute=False, fit_intercept=True,
++                      normalize=False, cv=3, max_iter=10, n_jobs=1, max_n_alphas=20)
++    est.fit(X, y)
++    assert hasattr(est, "alpha_")
++    assert hasattr(est, "coef_")
++
++
++@pytest.mark.parametrize('copy_X', [True, False])
++def test_lasso_lars_ic_bic_runs_and_respects_copyX(copy_X):
++    # Cover the 'bic' branch (K = log(n_samples)) and verify copy_X semantics
++    lasso_lars_bic = LassoLarsIC(criterion='bic', copy_X=copy_X, precompute=False)
++    rng = np.random.RandomState(7)
++    X = rng.normal(0, 1, (60, 5))
++    X_copy = X.copy()
++    y = X[:, 1] - 0.2 * X[:, 0]
++    lasso_lars_bic.fit(X, y)
++    assert copy_X == np.array_equal(X, X_copy)
++    # Ensure attributes are set
++    assert hasattr(lasso_lars_bic, "alpha_")
++@pytest.mark.parametrize('copy_X', [True, False])
++def test_lasso_lars_copyX_wide_matrix_respected_from_init(copy_X):
++    # Use a wide matrix (n_samples < n_features) to ensure copy_X choice is respected
++    # Mutation incorrectly forces copy_X=True in this case.
++    lasso_lars = LassoLarsIC(copy_X=copy_X, precompute=False, fit_intercept=True, normalize=True)
++    rng = np.random.RandomState(1234)
++    X = rng.normal(0, 1, (5, 50))  # wide matrix
++    X_copy = X.copy()
++    y = X[:, 0] + 0.1 * rng.normal(size=5)
++    lasso_lars.fit(X, y)
++    assert copy_X == np.array_equal(X, X_copy)
++
++
++@pytest.mark.parametrize('copy_X', [True, False])
++def test_lasso_lars_copyX_wide_matrix_respected_from_fit_arg(copy_X):
++    # Passing copy_X explicitly to fit must override instance value even for wide matrices.
++    # Mutation incorrectly overrides this to True when X is wide.
++    lasso_lars = LassoLarsIC(precompute=False, fit_intercept=True, normalize=True)
++    rng = np.random.RandomState(4321)
++    X = rng.normal(0, 1, (6, 80))  # wide matrix
++    X_copy = X.copy()
++    y = X[:, 1] - 0.3 * X[:, 2] + rng.normal(scale=0.01, size=6)
++    lasso_lars.fit(X, y, copy_X=copy_X)
++    assert copy_X == np.array_equal(X, X_copy)
++@pytest.mark.parametrize("copy_X", [True, False])
++def test_lasso_lars_copyX_respected_with_precompute_auto(copy_X):
++    # With precompute='auto', copy_X choice must still be respected.
++    # Mutation incorrectly forces copy_X=True in this case.
++    lasso_lars = LassoLarsIC(copy_X=copy_X, precompute='auto', fit_intercept=True, normalize=True)
++    rng = np.random.RandomState(202)
++    X = rng.normal(0, 1, (40, 10))
++    X_copy = X.copy()
++    y = X[:, 2] - 0.1 * X[:, 0] + rng.normal(scale=0.01, size=40)
++    lasso_lars.fit(X, y)
++    assert copy_X == np.array_equal(X, X_copy)
++
++
++def test_lasso_lars_fit_copyX_override_respected_with_precompute_auto():
++    # Passing copy_X explicitly to fit must override instance value even with precompute='auto'.
++    # Mutation incorrectly overrides this to True when precompute is not False.
++    lasso_lars = LassoLarsIC(copy_X=True, precompute='auto', fit_intercept=True, normalize=True)
++    rng = np.random.RandomState(303)
++    X = rng.normal(0, 1, (50, 12))
++    X_copy = X.copy()
++    y = X[:, 4] + 0.2 * X[:, 1] + rng.normal(scale=0.01, size=50)
++    lasso_lars.fit(X, y, copy_X=False)
++    assert not np.array_equal(X, X_copy)
++
++
++@pytest.mark.parametrize("copy_X", [True, False])
++def test_lasso_lars_copyX_respected_with_precompute_true(copy_X):
++    # With precompute=True, copy_X choice must still be respected.
++    # Mutation incorrectly forces copy_X=True in this case.
++    lasso_lars = LassoLarsIC(copy_X=copy_X, precompute=True, fit_intercept=True, normalize=True)
++    rng = np.random.RandomState(404)
++    X = rng.normal(0, 1, (45, 9))
++    X_copy = X.copy()
++    y = X[:, 3] - 0.3 * X[:, 5] + rng.normal(scale=0.01, size=45)
++    lasso_lars.fit(X, y)
++    assert copy_X == np.array_equal(X, X_copy)

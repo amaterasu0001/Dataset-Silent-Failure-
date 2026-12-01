@@ -1,0 +1,245 @@
+diff --git a/tests/queries/test_union_order_by_derived.py b/tests/queries/test_union_order_by_derived.py
+new file mode 100644
+index 0000000000..226ecd0527
+--- /dev/null
++++ b/tests/queries/test_union_order_by_derived.py
+@@ -0,0 +1,239 @@
++from django.db.models import Exists, OuterRef, F, Value, IntegerField
++from django.db.utils import DatabaseError, OperationalError
++from django.test import TestCase, skipUnlessDBFeature
++
++from .models import Number, ReservedName
++
++
++@skipUnlessDBFeature('supports_select_union')
++class UnionOrderingDerivedQuerysetTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Seed numbers for some union scenarios.
++        Number.objects.bulk_create(Number(num=i) for i in range(10))
++
++    def _create_reserved_names(self):
++        # Helper creating four ReservedName rows with predictable fields.
++        rn1 = ReservedName.objects.create(name='rn1', order=7)
++        rn2 = ReservedName.objects.create(name='rn2', order=5)
++        rn0 = ReservedName.objects.create(name='rn0', order=6)
++        rn9 = ReservedName.objects.create(name='rn9', order=-1)
++        return rn1, rn2, rn0, rn9
++
++    def test_union_with_values_list_and_order_reproduction(self):
++        # Mirrors and extends original failing scenario.
++        self._create_reserved_names()
++        qs1 = ReservedName.objects.filter(order__gte=6)
++        qs2 = ReservedName.objects.filter(order__lte=5)
++        union_qs = qs1.union(qs2)
++
++        # Order by a single column, then values_list.
++        self.assertEqual(
++            list(union_qs.order_by('-pk').values_list('order', flat=True)),
++            [-1, 6, 5, 7],
++        )
++        self.assertEqual(
++            list(union_qs.order_by('pk').values_list('order', flat=True)),
++            [7, 5, 6, -1],
++        )
++        self.assertEqual(
++            list(union_qs.values_list('order', flat=True).order_by('-pk')),
++            [-1, 6, 5, 7],
++        )
++        self.assertEqual(
++            list(union_qs.values_list('order', flat=True).order_by('pk')),
++            [7, 5, 6, -1],
++        )
++
++        # Order by multiple columns.
++        self.assertEqual(
++            list(union_qs.order_by('-name', 'pk').values_list('order', flat=True)),
++            [-1, 5, 7, 6],
++        )
++        self.assertEqual(
++            list(union_qs.values_list('order', flat=True).order_by('-name', 'pk')),
++            [-1, 5, 7, 6],
++        )
++
++    def test_derived_ordering_then_original_union_still_evaluates(self):
++        # Evaluating a derived queryset shouldn't break the original one.
++        rn1, rn2, rn0, rn9 = self._create_reserved_names()
++        qs1 = ReservedName.objects.filter(order__gte=6)
++        qs2 = ReservedName.objects.filter(order__lte=5)
++        union_qs = qs1.union(qs2)
++
++        # Evaluate a derived queryset that clears ordering and selects pk only.
++        derived = union_qs.order_by().values_list('pk', flat=True)
++        derived_pks = list(derived)
++        self.assertEqual(len(derived_pks), 4)
++
++        # The original queryset should still be evaluable without exceptions.
++        original = list(union_qs)
++        self.assertEqual(len(original), 4)
++        self.assertCountEqual(
++            [obj.name for obj in original], [rn1.name, rn2.name, rn0.name, rn9.name]
++        )
++
++        # Ensure ordering the original queryset by pk works deterministically.
++        orders_by_pk = list(union_qs.order_by('pk').values_list('order', flat=True))
++        pk_to_order = {obj.pk: obj.order for obj in [rn1, rn2, rn0, rn9]}
++        expected_by_pk = [pk_to_order[pk] for pk in sorted([rn1.pk, rn2.pk, rn0.pk, rn9.pk])]
++        self.assertEqual(orders_by_pk, expected_by_pk)
++
++    def test_union_all_with_values_list_and_order(self):
++        # UNION ALL behaves similarly with ordering on non-selected columns.
++        self._create_reserved_names()
++        qs1 = ReservedName.objects.filter(order__gte=6)
++        qs2 = ReservedName.objects.filter(order__lte=5)
++        union_all_qs = qs1.union(qs2, all=True)
++
++        self.assertEqual(
++            list(union_all_qs.values_list('order', flat=True).order_by('pk')),
++            [7, 5, 6, -1],
++        )
++        self.assertEqual(
++            list(union_all_qs.values_list('order', flat=True).order_by('-pk')),
++            [-1, 6, 5, 7],
++        )
++
++    def test_union_with_values_list_and_order_across_models(self):
++        # Cross-model union with values_list and ordering by selected alias.
++        ReservedName.objects.create(name='99 little bugs', order=99)
++        qs_numbers = Number.objects.filter(num=1).values_list('num', flat=True)
++        qs_reserved = ReservedName.objects.values_list('order', flat=True)
++        res = list(qs_numbers.union(qs_reserved).order_by('num'))
++        self.assertEqual(res, [1, 99])
++
++    def test_union_with_annotation_membership_and_order(self):
++        # Variant leveraging annotation-based membership detection, then ordering.
++        ReservedName.objects.create(name='rn1', order=1)
++        qs1 = Number.objects.annotate(
++            has_reserved_name=Exists(ReservedName.objects.filter(order=OuterRef('num')))
++        ).filter(has_reserved_name=True)
++        qs2 = Number.objects.filter(num=9)
++        union_qs = qs1.union(qs2)
++        self.assertEqual(
++            list(union_qs.values_list('num', flat=True).order_by('pk')),
++            [1, 9],
++        )
++        self.assertEqual(
++            list(union_qs.values_list('num', flat=True).order_by('-pk')),
++            [9, 1],
++        )
++
++    def test_ordering_by_non_selected_column_in_values_union_raises(self):
++        # For a union of values() selecting only 'num', ordering by a non-selected
++        # alias like 'id' should raise; assert general DB error type.
++        qs1 = Number.objects.filter().values('num')
++        qs2 = Number.objects.filter().values('num')
++        with self.assertRaises((DatabaseError, OperationalError)):
++            list(qs1.union(qs2).order_by('id'))
++
++    def test_extra_order_by_table_column(self):
++        # Cover extra_order_by and dotted table.column split, plus reverse.
++        self._create_reserved_names()
++        qs = ReservedName.objects.extra(order_by=('queries_reservedname.name',))
++        self.assertEqual(list(qs.values_list('order', flat=True)), [6, 7, 5, -1])
++        qs_rev = qs.reverse()
++        self.assertEqual(list(qs_rev.values_list('order', flat=True)), [-1, 5, 7, 6])
++
++    def test_order_by_value_expression_with_reverse(self):
++        # Cover ORDER_DIR['DESC'], Cast(Value), asc(), and copy()+reverse_ordering() on expressions.
++        qs = Number.objects.order_by(Value(1, IntegerField())).reverse()
++        res = list(qs.values_list('num', flat=True))
++        # Not relying on strict order; just ensure evaluation yields all rows.
++        self.assertEqual(len(res), 10)
++
++    def test_order_by_annotation_not_in_select_casts_and_orders(self):
++        # Cover annotations path and Cast for Value in order_by.
++        res = list(
++            Number.objects.annotate(v=Value(1, IntegerField())).order_by('v').values_list('num', flat=True)
++        )
++        self.assertEqual(len(res), 10)
++
++    def test_order_by_annotation_reference_in_values_union(self):
++        # Cover is_ref=True path and src = src.source in combined queries.
++        qs1 = Number.objects.annotate(a=Value(1, IntegerField())).values('a', b=F('num'))
++        qs2 = Number.objects.filter(num__in=[1, 9]).values('id', 'num')
++        union_qs = qs1.union(qs2)
++        res = list(union_qs.order_by('a'))
++        # Avoid strict ordering; ensure results are present.
++        self.assertGreater(len(res), 0)
++
++    def test_union_order_by_realiased_name_raises(self):
++        # Ensure mismatch between selected alias and ordered name raises (covers raise path).
++        qs1 = Number.objects.filter().annotate(
++            annotation=Value(1, IntegerField())
++        ).values('annotation', num2=F('num'))
++        qs2 = Number.objects.filter().values('id', 'num')
++        with self.assertRaises((DatabaseError, OperationalError)):
++            list(qs1.union(qs2).order_by('num'))
++
++    def test_extra_order_by_table_column(self):
++        # Cover extra_order_by and dotted table.column split, plus reverse to flip ordering.
++        self._create_reserved_names()
++        qs = ReservedName.objects.extra(order_by=('queries_reservedname.name',))
++        self.assertEqual(list(qs.values_list('order', flat=True)), [6, 7, 5, -1])
++        qs_rev = qs.reverse()
++        self.assertEqual(list(qs_rev.values_list('order', flat=True)), [-1, 5, 7, 6])
++
++    def test_order_by_value_expression_with_reverse(self):
++        # Cover ORDER_DIR['DESC'], Cast(Value), asc(), and copy()+reverse_ordering() on expressions.
++        qs = Number.objects.order_by(Value(1, IntegerField())).reverse()
++        res = list(qs.values_list('num', flat=True))
++        # Not relying on strict order; just ensure evaluation yields all rows.
++        self.assertEqual(len(res), 10)
++
++    def test_order_by_annotation_not_in_select_casts_and_orders(self):
++        # Cover annotations path and Cast for Value in order_by.
++        res = list(
++            Number.objects.annotate(v=Value(1, IntegerField())).order_by('v').values_list('num', flat=True)
++        )
++        self.assertEqual(len(res), 10)
++
++    def test_order_by_annotation_reference_in_values_union(self):
++        # Cover is_ref=True path and src = src.source in combined queries.
++        qs1 = Number.objects.annotate(a=Value(1, IntegerField())).values('a', b=F('num'))
++        qs2 = Number.objects.filter(num__in=[1, 9]).values('id', 'num')
++        union_qs = qs1.union(qs2)
++        res = list(union_qs.order_by('a'))
++        # Avoid strict ordering; ensure results are present.
++        self.assertGreater(len(res), 0)
++
++    def test_union_order_by_realiased_name_raises(self):
++        # Ensure mismatch between selected alias and ordered name raises (covers raise path).
++        qs1 = Number.objects.filter().annotate(
++            annotation=Value(1, IntegerField())
++        ).values('annotation', num2=F('num'))
++        qs2 = Number.objects.filter().values('id', 'num')
++        from django.db.utils import DatabaseError, OperationalError
++        with self.assertRaises((DatabaseError, OperationalError)):
++            list(qs1.union(qs2).order_by('num'))
++@skipUnlessDBFeature('supports_select_union')
++class UnionOrderingDerivedQuerysetTestsMutationTarget(TestCase):
++    def test_union_values_name_order_by_order_non_selected_column(self):
++        # Create isolated rows and filter by their pks to avoid interference.
++        rn1 = ReservedName.objects.create(name='rn1x', order=7)
++        rn2 = ReservedName.objects.create(name='rn2x', order=5)
++        rn0 = ReservedName.objects.create(name='rn0x', order=6)
++        rn9 = ReservedName.objects.create(name='rn9x', order=-1)
++        ids = [rn1.pk, rn2.pk, rn0.pk, rn9.pk]
++        qs1 = ReservedName.objects.filter(pk__in=ids, order__gte=6)
++        qs2 = ReservedName.objects.filter(pk__in=ids, order__lte=5)
++        union_qs = qs1.union(qs2)
++
++        # Select only 'name' and order by 'order' (not selected). This must work.
++        asc_names_values_first = list(union_qs.values_list('name', flat=True).order_by('order'))
++        desc_names_values_first = list(union_qs.values_list('name', flat=True).order_by('-order'))
++
++        # Also verify when ordering is applied before values_list.
++        asc_names_order_first = list(union_qs.order_by('order').values_list('name', flat=True))
++        desc_names_order_first = list(union_qs.order_by('-order').values_list('name', flat=True))
++
++        expected_asc = [rn9.name, rn2.name, rn0.name, rn1.name]
++        expected_desc = list(reversed(expected_asc))
++
++        self.assertEqual(asc_names_values_first, expected_asc)
++        self.assertEqual(desc_names_values_first, expected_desc)
++        self.assertEqual(asc_names_order_first, expected_asc)
++        self.assertEqual(desc_names_order_first, expected_desc)

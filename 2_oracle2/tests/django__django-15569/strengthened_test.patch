@@ -1,0 +1,176 @@
+diff --git a/tests/custom_lookups/test_unregister_cache.py b/tests/custom_lookups/test_unregister_cache.py
+new file mode 100644
+index 0000000000..fc1af10863
+--- /dev/null
++++ b/tests/custom_lookups/test_unregister_cache.py
+@@ -0,0 +1,170 @@
++from django.db import models
++from django.test import SimpleTestCase
++from django.test.utils import register_lookup
++
++
++class DummyLookup(models.Lookup):
++    lookup_name = "dummy_lookup"
++
++    def as_sql(self, compiler, connection):
++        lhs, params = self.process_lhs(compiler, connection)
++        rhs, rhs_params = self.process_rhs(compiler, connection)
++        params.extend(rhs_params)
++        return "%s = %s" % (lhs, rhs), params
++
++
++class AnotherDummyLookup(models.Lookup):
++    lookup_name = "another_dummy"
++
++    def as_sql(self, compiler, connection):
++        lhs, params = self.process_lhs(compiler, connection)
++        rhs, rhs_params = self.process_rhs(compiler, connection)
++        params.extend(rhs_params)
++        return "%s <> %s" % (lhs, rhs), params
++
++
++class DummyTransform(models.Transform):
++    lookup_name = "dummy_transform"
++
++    def as_sql(self, compiler, connection):
++        lhs, lhs_params = compiler.compile(self.lhs)
++        return "UPPER(%s)" % lhs, lhs_params
++
++
++class LookupUnregisterCacheTests(SimpleTestCase):
++    def test_unregister_lookup_clears_cache_basic(self):
++        # Use a concrete field class.
++        field = models.IntegerField()
++        # Ensure not present initially.
++        self.assertNotIn(DummyLookup.lookup_name, field.get_lookups())
++        # Register and prime the cache.
++        models.IntegerField.register_lookup(DummyLookup)
++        try:
++            self.assertIn(DummyLookup.lookup_name, field.get_lookups())
++            # Unregister must bust the cache so subsequent get_lookups() reflects removal.
++            models.IntegerField._unregister_lookup(DummyLookup)
++            self.assertNotIn(DummyLookup.lookup_name, field.get_lookups())
++            self.assertIsNone(field.get_lookup(DummyLookup.lookup_name))
++        finally:
++            # Cleanup in case of failure before unregister.
++            if DummyLookup.lookup_name in models.IntegerField.get_lookups():
++                models.IntegerField._unregister_lookup(DummyLookup)
++
++    def test_unregister_transform_clears_cache_basic(self):
++        field = models.IntegerField()
++        # Ensure not present initially.
++        self.assertIsNone(field.get_transform(DummyTransform.lookup_name))
++        # Register transform and prime cache through get_transform().
++        models.IntegerField.register_lookup(DummyTransform)
++        try:
++            self.assertIs(field.get_transform(DummyTransform.lookup_name), DummyTransform)
++            # Unregister must invalidate cache for transforms.
++            models.IntegerField._unregister_lookup(DummyTransform)
++            self.assertIsNone(field.get_transform(DummyTransform.lookup_name))
++            self.assertNotIn(DummyTransform.lookup_name, field.get_lookups())
++        finally:
++            if DummyTransform.lookup_name in models.IntegerField.get_lookups():
++                models.IntegerField._unregister_lookup(DummyTransform)
++
++    def test_unregister_clears_subclass_caches(self):
++        # Define a base and derived field to exercise subclass cache clearing.
++        class BaseField(models.IntegerField):
++            pass
++
++        class DerivedField(BaseField):
++            pass
++
++        base_field = BaseField()
++        derived_field = DerivedField()
++
++        # Register on BaseField; prime both BaseField and DerivedField caches.
++        BaseField.register_lookup(DummyLookup)
++        try:
++            # Prime cache by accessing lookups on derived first.
++            self.assertIn(DummyLookup.lookup_name, derived_field.get_lookups())
++            self.assertIn(DummyLookup.lookup_name, base_field.get_lookups())
++            # Unregister should clear caches for BaseField and all subclasses.
++            BaseField._unregister_lookup(DummyLookup)
++            self.assertNotIn(DummyLookup.lookup_name, base_field.get_lookups())
++            self.assertNotIn(DummyLookup.lookup_name, derived_field.get_lookups())
++            self.assertIsNone(derived_field.get_lookup(DummyLookup.lookup_name))
++        finally:
++            # Safety cleanup.
++            if DummyLookup.lookup_name in BaseField.get_lookups():
++                BaseField._unregister_lookup(DummyLookup)
++
++    def test_unregister_with_explicit_lookup_name(self):
++        # Register DummyLookup under an alias name.
++        alias = "alias_name"
++        field = models.TextField()
++        self.assertNotIn(alias, field.get_lookups())
++        models.TextField.register_lookup(DummyLookup, lookup_name=alias)
++        try:
++            self.assertIn(alias, field.get_lookups())
++            # Ensure the default lookup_name isn't accidentally present.
++            self.assertNotIn(DummyLookup.lookup_name, field.get_lookups())
++            # Unregister via explicit lookup_name should remove only the alias entry.
++            models.TextField._unregister_lookup(DummyLookup, lookup_name=alias)
++            self.assertNotIn(alias, field.get_lookups())
++            self.assertIsNone(field.get_lookup(alias))
++        finally:
++            # Cleanup if needed.
++            if alias in models.TextField.get_lookups():
++                models.TextField._unregister_lookup(DummyLookup, lookup_name=alias)
++
++    def test_context_manager_clears_cache_on_exit(self):
++        # Using the test utility context manager should register and then unregister,
++        # and unregister must clear the cache so subsequent calls don't see the lookup.
++        field = models.TextField()
++        self.assertNotIn(DummyLookup.lookup_name, field.get_lookups())
++        with register_lookup(models.TextField, DummyLookup):
++            self.assertIn(DummyLookup.lookup_name, field.get_lookups())
++            # Inside the context, get_lookup returns the class.
++            self.assertIs(field.get_lookup(DummyLookup.lookup_name), DummyLookup)
++        # After context exit, the cache should be busted and lookup absent.
++        self.assertNotIn(DummyLookup.lookup_name, field.get_lookups())
++        self.assertIsNone(field.get_lookup(DummyLookup.lookup_name))
++
++    def test_unregister_one_of_multiple_lookups_clears_only_that_one(self):
++        field = models.IntegerField()
++        # Register two lookups and prime cache.
++        models.IntegerField.register_lookup(DummyLookup)
++        models.IntegerField.register_lookup(AnotherDummyLookup)
++        try:
++            self.assertIn(DummyLookup.lookup_name, field.get_lookups())
++            self.assertIn(AnotherDummyLookup.lookup_name, field.get_lookups())
++            # Unregister one lookup; cache should reflect removal of one and retention of the other.
++            models.IntegerField._unregister_lookup(DummyLookup)
++            self.assertNotIn(DummyLookup.lookup_name, field.get_lookups())
++            self.assertIn(AnotherDummyLookup.lookup_name, field.get_lookups())
++            self.assertIsNone(field.get_lookup(DummyLookup.lookup_name))
++            self.assertIs(field.get_lookup(AnotherDummyLookup.lookup_name), AnotherDummyLookup)
++        finally:
++            # Ensure both are unregistered to prevent leakage across tests.
++            if DummyLookup.lookup_name in models.IntegerField.get_lookups():
++                models.IntegerField._unregister_lookup(DummyLookup)
++            if AnotherDummyLookup.lookup_name in models.IntegerField.get_lookups():
++                models.IntegerField._unregister_lookup(AnotherDummyLookup)
++
++    def test_get_lookups_returns_snapshot_not_dynamic_view(self):
++        # Ensure get_lookups() returns a snapshot that does not reflect future changes.
++        field = models.IntegerField()
++        self.assertNotIn(DummyLookup.lookup_name, field.get_lookups())
++        models.IntegerField.register_lookup(DummyLookup)
++        try:
++            # Capture snapshot before unregister.
++            snapshot = field.get_lookups()
++            self.assertIn(DummyLookup.lookup_name, snapshot)
++            # Unregister and clear caches.
++            models.IntegerField._unregister_lookup(DummyLookup)
++            # Old snapshot must still contain the lookup (snapshot semantics).
++            self.assertIn(DummyLookup.lookup_name, snapshot)
++            # A fresh call should reflect removal.
++            fresh = field.get_lookups()
++            self.assertNotIn(DummyLookup.lookup_name, fresh)
++            # Ensure the returned mapping is a plain dict, not a dynamic subclass.
++            self.assertIs(type(snapshot), dict)
++            self.assertIs(type(fresh), dict)
++        finally:
++            if DummyLookup.lookup_name in models.IntegerField.get_lookups():
++                models.IntegerField._unregister_lookup(DummyLookup)

@@ -1,0 +1,262 @@
+diff --git a/tests/test_domain_cpp_udl.py b/tests/test_domain_cpp_udl.py
+new file mode 100644
+index 000000000..116425393
+--- /dev/null
++++ b/tests/test_domain_cpp_udl.py
+@@ -0,0 +1,256 @@
++
++"""
++Additional tests for C++ User Defined Literals (UDL) support in Sphinx C++ domain.
++"""
++
++import pytest
++
++import sphinx.domains.cpp as cppDomain
++from sphinx import addnodes
++from sphinx.domains.cpp import DefinitionParser, DefinitionError, NoOldIdError
++from sphinx.domains.cpp import Symbol, _max_id, _id_prefix
++
++
++def parse(name, string):
++    class Config:
++        cpp_id_attributes = ["id_attr"]
++        cpp_paren_attributes = ["paren_attr"]
++    parser = DefinitionParser(string, location=None, config=Config())
++    parser.allowFallbackExpressionParsing = False
++    ast = parser.parse_declaration(name, name)
++    parser.assert_end()
++    if name == "enum":
++        ast.scoped = None
++    return ast
++
++
++def _check(name, input, idDict, output):
++    ast = parse(name, input)
++    res = str(ast)
++    if res != output:
++        print("")
++        print("Input:    ", input)
++        print("Result:   ", res)
++        print("Expected: ", output)
++        raise DefinitionError("")
++    rootSymbol = Symbol(None, None, None, None, None, None)
++    symbol = rootSymbol.add_declaration(ast, docname="TestDoc")
++    parentNode = addnodes.desc()
++    signode = addnodes.desc_signature(input, '')
++    parentNode += signode
++    ast.describe_signature(signode, 'lastIsName', symbol, options={})
++
++    idExpected = [None]
++    for i in range(1, _max_id + 1):
++        if i in idDict:
++            idExpected.append(idDict[i])
++        else:
++            idExpected.append(idExpected[i - 1])
++    idActual = [None]
++    for i in range(1, _max_id + 1):
++        try:
++            id = ast.get_id(version=i)
++            assert id is not None
++            idActual.append(id[len(_id_prefix[i]):])
++        except NoOldIdError:
++            idActual.append(None)
++
++    res = [True]
++    for i in range(1, _max_id + 1):
++        res.append(idExpected[i] == idActual[i])
++
++    if not all(res):
++        print("input:    %s" % input.rjust(20))
++        for i in range(1, _max_id + 1):
++            if res[i]:
++                continue
++            print("Error in id version %d." % i)
++            print("result:   %s" % idActual[i])
++            print("expected: %s" % idExpected[i])
++        print(rootSymbol.dump(0))
++        raise DefinitionError("")
++
++
++def check(name, input, idDict, output=None):
++    if output is None:
++        output = input
++    _check(name, input, idDict, output)
++    _check(name, input + ' ;', idDict, output + ';')
++
++
++def exprCheck(expr, id, id4=None):
++    """Helper to check expression parsing and ID mangling inside a declaration context."""
++    ids = 'IE1CIA%s_1aE'
++    idDict = {2: ids % expr, 3: ids % id}
++    if id4 is not None:
++        idDict[4] = ids % id4
++    check('class', 'template<> C<a[%s]>' % expr, idDict)
++
++    class Config:
++        cpp_id_attributes = ["id_attr"]
++        cpp_paren_attributes = ["paren_attr"]
++
++    parser = DefinitionParser(expr, location=None, config=Config())
++    parser.allowFallbackExpressionParsing = False
++    ast = parser.parse_expression()
++    res = str(ast)
++    if res != expr:
++        print("")
++        print("Input:    ", expr)
++        print("Result:   ", res)
++        raise DefinitionError("")
++
++
++def test_user_defined_literals():
++    ints = ['5', '0', '075', '0x0123456789ABCDEF', '0XF', '0b1', '0B1']
++    decimalFloats = ['5e42', '5e+42', '5e-42',
++                     '5.', '5.e42', '5.e+42', '5.e-42',
++                     '.5', '.5e42', '.5e+42', '.5e-42',
++                     '5.0', '5.0e42', '5.0e+42', '5.0e-42']
++    hexFloats = ['ApF', 'Ap+F', 'Ap-F',
++                 'A.', 'A.pF', 'A.p+F', 'A.p-F',
++                 '.A', '.ApF', '.Ap+F', '.Ap-F',
++                 'A.B', 'A.BpF', 'A.Bp+F', 'A.Bp-F']
++
++    # Integer UDLs
++    for i in ints:
++        exprCheck(i + '_udl', 'clL_Zli4_udlEL' + i + 'EE')
++        exprCheck(i + 'uludl', 'clL_Zli5uludlEL' + i + 'EE')  # ensure not mistaken for std suffix
++
++    # Floating UDLs (decimal)
++    for f in decimalFloats:
++        exprCheck(f + '_udl', 'clL_Zli4_udlEL' + f + 'EE')
++        exprCheck(f + 'fudl', 'clL_Zli4fudlEL' + f + 'EE')  # ensure not mistaken for float suffix
++
++    # Floating UDLs (hexadecimal)
++    for f in hexFloats:
++        exprCheck('0x' + f + '_udl', 'clL_Zli4_udlEL0x' + f + 'EE')
++
++    # Character UDLs
++    charPrefixAndIds = [('', 'c'), ('u8', 'c'), ('u', 'Ds'), ('U', 'Di'), ('L', 'w')]
++    chars = [('a', '97'), ('\\n', '10'), ('\\012', '10'), ('\\0', '0'),
++             ('\\x0a', '10'), ('\\x0A', '10'), ('\\u0a42', '2626'), ('\\u0A42', '2626'),
++             ('\\U0001f34c', '127820'), ('\\U0001F34C', '127820')]
++    for p, t in charPrefixAndIds:
++        for c, val in chars:
++            exprCheck("{}'{}'_udl".format(p, c), 'clL_Zli4_udlE' + t + val + 'E')
++
++    # String UDL
++    exprCheck('"abc"_udl', 'clL_Zli4_udlELA3_KcEE')
++
++    # Specific issue case: float with UDL
++    exprCheck('6.62607015e-34q_J', 'clL_Zli3q_JEL6.62607015e-34EE')
++
++    # UDL identifiers that are keywords should be accepted (per implementation note)
++    exprCheck('5if', 'clL_Zli2ifEL5EE')
++    exprCheck('"txt"for', 'clL_Zli3forELA3_KcEE')
++    exprCheck("L'\\n'do", 'clL_Zli2doEw10E')
++
++
++def test_udl_vs_standard_suffix_boundary():
++    # Plain standard suffixes should be parsed as numeric suffixes (not UDLs)
++    exprCheck('5u', 'L5uE')
++    exprCheck('5U', 'L5UE')
++    exprCheck('5l', 'L5lE')
++    exprCheck('5L', 'L5LE')
++    exprCheck('5ll', 'L5llE')
++    exprCheck('5LL', 'L5LLE')
++
++    exprCheck('1.0f', 'L1.0fE')
++    exprCheck('1.0F', 'L1.0FE')
++    exprCheck('1.0l', 'L1.0lE')
++    exprCheck('1.0L', 'L1.0LE')
++
++    # Suffix-like starts followed by underscores should be treated as UDL identifiers
++    exprCheck('5u_udl', 'clL_Zli5u_udlEL5EE')
++    exprCheck('5L_udl', 'clL_Zli5L_udlEL5EE')
++    exprCheck('5ll_udl', 'clL_Zli6ll_udlEL5EE')
++    exprCheck('1.0f_udl', 'clL_Zli5f_udlEL1.0EE')
++    exprCheck('1.0L_udl', 'clL_Zli5L_udlEL1.0EE')
++
++
++
++def test_c_literal_suffixes_parsing_and_errors():
++    import sphinx.domains.c as cDomain
++    from sphinx.domains.c import DefinitionParser, DefinitionError
++
++    class Config:
++        c_id_attributes = ["id_attr"]
++        c_paren_attributes = ["paren_attr"]
++
++    def parse_ok(expr):
++        parser = DefinitionParser(expr, location=None, config=Config())
++        parser.allowFallbackExpressionParsing = False
++        ast = parser.parse_expression()
++        # ensure the parsed AST stringifies exactly to the input expression
++        assert str(ast) == expr
++
++    def parse_err(expr):
++        parser = DefinitionParser(expr, location=None, config=Config())
++        parser.allowFallbackExpressionParsing = False
++        with pytest.raises(DefinitionError):
++            parser.parse_expression()
++
++    # Integer suffixes should be parsed correctly in C:
++    # unsigned and/or long/long long, in any order
++    ok_ints = ['5u', '5U', '5l', '5L', '5ll', '5LL', '5ul', '5uLL', '5Lu', '5llU',
++               '0xF', '0xFul', '075LL', '0u']  # include various bases
++    for expr in ok_ints:
++        parse_ok(expr)
++
++    # Float suffixes should be parsed correctly in C:
++    dec_floats = ['5e42', '5e+42', '5e-42',
++                  '5.', '5.e42', '5.e+42', '5.e-42',
++                  '.5', '.5e42', '.5e+42', '.5e-42',
++                  '5.0', '5.0e42', '5.0e+42', '5.0e-42']
++    float_suffixes = ['', 'f', 'F', 'l', 'L']
++    for s in float_suffixes:
++        for e in dec_floats:
++            parse_ok(e + s)
++
++    # Hex floats with suffixes
++    hex_floats = ['Ap1', 'Ap+1', 'Ap-1',
++                  'A.', 'A.p1', 'A.p+1', 'A.p-1',
++                  '.A', '.Ap1', '.Ap+1', '.Ap-1',
++                  'A.Bp1', 'A.Bp+1', 'A.Bp-1']
++    for s in float_suffixes:
++        for e in hex_floats:
++            parse_ok('0x' + e + s)
++
++    # Boundary behavior: suffix-like tokens followed by underscores should NOT be accepted in C.
++    err_cases = ['5u_udl', '5U__x', '5l_udl', '5L_x', '5ll_more', '5LL_more',
++                 '1.0f_udl', '1.0F_more', '1.0l_more', '1.0L__udl',
++                 '0xAp1f_udl', '0xA.p1L_more']
++    for expr in err_cases:
++        parse_err(expr)
++def _render_signode_for_udl_expr(expr):
++    """Render a declaration containing the expression and return its signode."""
++    ast = parse('class', 'template<> C<a[{}]>'.format(expr))
++    rootSymbol = Symbol(None, None, None, None, None, None)
++    symbol = rootSymbol.add_declaration(ast, docname="TestDoc")
++    parentNode = addnodes.desc()
++    signode = addnodes.desc_signature(expr, '')
++    parentNode += signode
++    ast.describe_signature(signode, 'lastIsName', symbol, options={})
++    return signode
++
++
++def test_udl_identifier_crossref_target_operator_form():
++    # Verify that UDL identifiers are cross-referenced with 'operator""id' as target
++    cases = [
++        ('6.62607015e-34q_J', 'q_J'),
++        ('5if', 'if'),
++        ('"txt"for', 'for'),
++        ("L'\\n'do", 'do'),
++        ('1.0f_udl', 'f_udl'),
++    ]
++    for expr, udl_id in cases:
++        signode = _render_signode_for_udl_expr(expr)
++        # Find the pending_xref node corresponding to the UDL identifier
++        pnodes = [p for p in signode.traverse(addnodes.pending_xref)
++                  if p.get('reftype') == 'identifier' and p.astext() == udl_id]
++        assert len(pnodes) >= 1, "No pending_xref for UDL identifier '{}' found in expression '{}'".format(udl_id, expr)
++        # The cross-reference target should be 'operator\"\"<id>'
++        assert pnodes[0].get('reftarget') == 'operator\"\"' + udl_id, \
++            "UDL identifier '{}' should have reftarget 'operator\"\"{}', got '{}'".format(
++                udl_id, udl_id, pnodes[0].get('reftarget'))

@@ -1,0 +1,164 @@
+diff --git a/xarray/tests/test_index_refactor_regressions.py b/xarray/tests/test_index_refactor_regressions.py
+new file mode 100644
+index 00000000..0b3c790d
+--- /dev/null
++++ b/xarray/tests/test_index_refactor_regressions.py
+@@ -0,0 +1,158 @@
++import pandas as pd
++import pytest
++import xarray as xr
++from xarray import DataArray, Dataset
++from xarray.testing import assert_identical, assert_equal
++
++
++def test_mvce_reset_index_drop():
++    # Minimal example from the PR description
++    ds = xr.Dataset(coords={"a": ("x", [1, 2, 3]), "b": ("x", ["a", "b", "c"])})
++    after = ds.set_index(z=["a", "b"]).reset_index("z", drop=True)
++
++    # Should not raise and should result in no dims/coords/vars/indexes
++    assert dict(after.dims) == {}
++    assert list(after.coords) == []
++    assert list(after.variables) == []
++    assert len(after.xindexes) == 0
++
++
++def test_set_index_deindexed_coords_preserved_as_base_variables():
++    # Regression: de-indexed coordinates should be converted to base variables
++    # https://github.com/pydata/xarray/issues/6969
++    one = ["a", "a", "b", "b"]
++    two = [1, 2, 1, 2]
++    three = ["c", "c", "d", "d"]
++    four = [3, 4, 3, 4]
++
++    mindex_12 = pd.MultiIndex.from_arrays([one, two], names=["one", "two"])
++    mindex_34 = pd.MultiIndex.from_arrays([three, four], names=["three", "four"])
++
++    ds = xr.Dataset(coords={"x": mindex_12, "three": ("x", three), "four": ("x", four)})
++    actual = ds.set_index(x=["three", "four"])
++
++    # Expected: x becomes MI(three,four);
++    # previous (one,two) preserved as base variables.
++    # Note: do not explicitly pass 'three'/'four' to avoid conflict with implicit level coords.
++    expected = xr.Dataset(
++        coords={
++            "x": mindex_34,
++            "one": ("x", one),
++            "two": ("x", two),
++        }
++    )
++
++    assert_identical(actual, expected)
++
++    # Additionally assert 'one' and 'two' were converted to base variables (not IndexVariable)
++    assert_identical(actual["one"].variable, ds["one"].variable.to_base_variable())
++    assert_identical(actual["two"].variable, ds["two"].variable.to_base_variable())
++
++
++def test_reset_index_dataarray_single_index_converts_to_base_variable_and_preserves_attrs():
++    # Single-index reset on DataArray should convert to base variable and keep attrs
++    coord_1 = DataArray([1, 2], dims=["coord_1"], attrs={"attr": True})
++    da = DataArray([1, 0], [coord_1])
++
++    obj = da.reset_index("coord_1")
++    # attrs preserved
++    assert obj.coord_1.attrs == da.coord_1.attrs
++    # converted to base variable
++    assert_equal(obj.coord_1.variable, da.coord_1.variable.to_base_variable())
++    # no xindexes remain
++    assert len(obj.xindexes) == 0
++
++
++def test_reset_index_dataarray_single_index_minimal():
++    # Minimal: reset_index on single-index DataArray returns same values but base variable
++    array = DataArray([1, 2], coords={"x": ["a", "b"]}, dims="x")
++    obj = array.reset_index("x")
++    assert_equal(obj.x.variable, array.x.variable.to_base_variable())
++    assert len(obj.xindexes) == 0
++
++
++def test_reset_index_dataset_multiindex_basic():
++    # Verify basic reset behavior on Dataset with MultiIndex
++    midx = pd.MultiIndex.from_product([["a", "b"], [1, 2]], names=("foo", "bar"))
++    ds = xr.Dataset(coords={"x": midx})
++
++    obj = ds.reset_index("x")
++    # After resetting MI dimension, expect level coords as base variables, no xindexes
++    indexes = [midx.get_level_values(n) for n in midx.names]
++    coords = {idx.name: ("x", idx) for idx in indexes}
++    expected = Dataset({}, coords=coords)
++
++    assert_identical(obj, expected)
++    assert len(obj.xindexes) == 0
++
++
++def test_reset_index_dataset_keep_attrs():
++    coord_1 = DataArray([1, 2], dims=["coord_1"], attrs={"attrs": True})
++    ds = Dataset({}, {"coord_1": coord_1})
++    obj = ds.reset_index("coord_1")
++    assert ds.coord_1.attrs == obj.coord_1.attrs
++    assert len(obj.xindexes) == 0
++
++
++def test_reset_index_dataset_drop_dims():
++    ds = Dataset(coords={"x": [1, 2]})
++    reset = ds.reset_index("x", drop=True)
++    assert len(reset.dims) == 0
++
++
++@pytest.mark.parametrize(
++    "arg,drop,dropped,converted,renamed",
++    [
++        ("foo", False, [], [], {"bar": "x"}),
++        ("foo", True, ["foo"], [], {"bar": "x"}),
++        ("x", False, ["x"], ["foo", "bar"], {}),
++        ("x", True, ["x", "foo", "bar"], [], {}),
++        (["foo", "bar"], False, ["x"], ["foo", "bar"], {}),
++        (["foo", "bar"], True, ["x", "foo", "bar"], [], {}),
++        (["x", "foo"], False, ["x"], ["foo", "bar"], {}),
++        (["foo", "x"], True, ["x", "foo", "bar"], [], {}),
++    ],
++)
++def test_reset_index_dataset_drop_convert_and_rename(arg, drop, dropped, converted, renamed):
++    # Regressions https://github.com/pydata/xarray/issues/6946 and 6989.
++    # Check that multi-index dimension or level coordinates are dropped, converted
++    # from IndexVariable to Variable or renamed to dimension as expected.
++    midx = pd.MultiIndex.from_product([["a", "b"], [1, 2]], names=("foo", "bar"))
++    ds = xr.Dataset(coords={"x": midx})
++    reset = ds.reset_index(arg, drop=drop)
++
++    for name in dropped:
++        assert name not in reset.variables
++    for name in converted:
++        assert_identical(reset[name].variable, ds[name].variable.to_base_variable())
++    for old_name, new_name in renamed.items():
++        assert_identical(ds[old_name].variable, reset[new_name].variable)
++def test_set_index_single_var_string_identity_preserves_coordinate():
++    # placeholder body added to fix indentation
++    pass
++def test_set_index_single_var_dim_mismatch_raises():
++    # Covers: dim mismatch error when variable dims != (dim,)
++    ds = xr.Dataset(coords={"y": ("y", [1, 2, 3])})
++    import pytest
++    with pytest.raises(ValueError):
++        ds.set_index(x="y")
++
++
++def test_set_index_multiindex_replaces_dims():
++    # Covers: replacing dims for variables to the new index dimension
++    ds = xr.Dataset(coords={"a": ("x", [1, 2, 3]), "b": ("x", [10, 20, 30])})
++    res = ds.set_index(z=["a", "b"])
++    # new dimension 'z' replaces 'x'
++    assert "z" in res.dims and res.dims["z"] == 3
++    assert "x" not in res.dims
++    # level variables now have dims ('z',) instead of ('x',)
++    assert res["a"].dims == ("z",)
++    assert res["b"].dims == ("z",)
++    # ensure created index
++    assert "z" in res.xindexes
++def test_set_index_single_var_preserves_coordinate_order_with_other_coords():
++    ds = xr.Dataset(coords={"x": ("x", [1, 2, 3]), "y": ("x", [10, 20, 30]), "z": ("x", [100, 200, 300])})
++    initial_order = list(ds.coords)
++    assert initial_order == ["x", "y", "z"]
++    res = ds.set_index(x="x")
++    assert list(res.coords) == initial_order

@@ -1,0 +1,194 @@
+diff --git a/tests/migrations/test_import_sorting_ext.py b/tests/migrations/test_import_sorting_ext.py
+new file mode 100644
+index 0000000000..6a8ff6d11d
+--- /dev/null
++++ b/tests/migrations/test_import_sorting_ext.py
+@@ -0,0 +1,188 @@
++import datetime
++import time
++import uuid
++
++from django.core.validators import RegexValidator
++from django.db import migrations, models
++from django.db.migrations.writer import MigrationWriter
++from django.test import SimpleTestCase
++
++
++class ImportSortingTests(SimpleTestCase):
++    def test_imports_grouped_and_sorted(self):
++        """
++        Verify that MigrationWriter groups 'import ...' statements before
++        'from ... import ...' statements and sorts each group by the module name.
++        Also ensure expected imports are present and ordered.
++        """
++        migration = type(
++            "Migration",
++            (migrations.Migration,),
++            {
++                "dependencies": [("__setting__", "AUTH_USER_MODEL")],
++                "operations": [
++                    migrations.AddField(
++                        "mymodel",
++                        "dt_field",
++                        models.DateTimeField(
++                            default=datetime.datetime(
++                                2012, 1, 1, 1, 1, tzinfo=datetime.timezone.utc
++                            )
++                        ),
++                    ),
++                    migrations.AddField(
++                        "mymodel",
++                        "uuid_field",
++                        models.UUIDField(default=uuid.uuid4),
++                    ),
++                    migrations.AddField(
++                        "mymodel",
++                        "float_field",
++                        models.FloatField(default=time.time),
++                    ),
++                ],
++            },
++        )
++
++        writer = MigrationWriter(migration)
++        output = writer.as_string()
++
++        # Extract import-related lines.
++        lines = [
++            line for line in output.splitlines() if line.startswith("import ") or line.startswith("from ")
++        ]
++
++        # Ensure all 'import ' lines come before any 'from ' line.
++        first_from_idx = next((i for i, l in enumerate(lines) if l.startswith("from ")), len(lines))
++        import_indices = [i for i, l in enumerate(lines) if l.startswith("import ")]
++        self.assertTrue(all(i < first_from_idx for i in import_indices), msg=f"Import lines not before 'from' lines: {lines}")
++
++        # Verify sorting within each group by module name (second token).
++        import_modules = [l.split()[1] for l in lines if l.startswith("import ")]
++        from_modules = [l.split()[1] for l in lines if l.startswith("from ")]
++
++        self.assertEqual(import_modules, sorted(import_modules), msg=f"Import modules not sorted: {import_modules}")
++        self.assertEqual(from_modules, sorted(from_modules), msg=f"From modules not sorted: {from_modules}")
++
++        # Basic sanity checks for expected imports presence.
++        joined = "\n".join(lines)
++        self.assertIn("import datetime", joined)
++        self.assertIn("import time", joined)
++        self.assertIn("import uuid", joined)
++        self.assertIn("from django.conf import settings", joined)
++        self.assertIn("from django.db import migrations, models", joined)
++
++        # Ensure 'from django.conf' precedes 'from django.db' within the 'from' group.
++        conf_idx = next(i for i, l in enumerate(lines) if l == "from django.conf import settings")
++        db_idx = next(i for i, l in enumerate(lines) if l == "from django.db import migrations, models")
++        self.assertLess(conf_idx, db_idx, msg=f"'from django.conf' should come before 'from django.db': {lines}")
++
++        # No duplicate import lines.
++        self.assertEqual(len(lines), len(set(lines)), msg=f"Duplicate import lines found: {lines}")
++
++    def test_from_group_sorted_without_models_import(self):
++        """
++        When models aren't used, ensure 'from' imports are still sorted correctly,
++        e.g., 'from django.conf' should be before 'from django.db'.
++        """
++        migration = type(
++            "Migration",
++            (migrations.Migration,),
++            {
++                "dependencies": [("__setting__", "AUTH_USER_MODEL")],
++                "operations": [],  # No models usage.
++            },
++        )
++        writer = MigrationWriter(migration)
++        output = writer.as_string()
++
++        lines = [
++            line for line in output.splitlines() if line.startswith("import ") or line.startswith("from ")
++        ]
++        # Only 'from' imports expected; verify sorting order.
++        from_modules = [l.split()[1] for l in lines if l.startswith("from ")]
++        self.assertEqual(from_modules, sorted(from_modules), msg=f"From modules not sorted: {from_modules}")
++        joined = "\n".join(lines)
++        self.assertIn("from django.conf import settings", joined)
++        self.assertIn("from django.db import migrations", joined)
++        conf_idx = next(i for i, l in enumerate(lines) if l == "from django.conf import settings")
++        db_idx = next(i for i, l in enumerate(lines) if l.startswith("from django.db import migrations"))
++        self.assertLess(conf_idx, db_idx, msg=f"'from django.conf' should come before 'from django.db': {lines}")
++
++    def test_multiple_from_imports_sorted(self):
++        """
++        With multiple imports potentially from different sources, ensure:
++        - 'import' group comes before 'from' group.
++        - Each group is sorted by module name.
++        - Within 'from' group, django.conf precedes django.db.
++        - django.core.validators is imported either as a module or via from-import.
++        """
++        migration = type(
++            "Migration",
++            (migrations.Migration,),
++            {
++                "dependencies": [("__setting__", "AUTH_USER_MODEL")],
++                "operations": [
++                    migrations.AddField(
++                        "mymodel",
++                        "name",
++                        models.CharField(
++                            max_length=32,
++                            validators=[RegexValidator(regex=r"^[a-z]+$")],
++                        ),
++                    ),
++                    migrations.AddField(
++                        "mymodel",
++                        "dt_field",
++                        models.DateTimeField(
++                            default=datetime.datetime(
++                                2012, 1, 1, 1, 1, tzinfo=datetime.timezone.utc
++                            )
++                        ),
++                    ),
++                ],
++            },
++        )
++        writer = MigrationWriter(migration)
++        output = writer.as_string()
++
++        lines = [
++            line for line in output.splitlines() if line.startswith("import ") or line.startswith("from ")
++        ]
++
++        # Imports grouped first.
++        first_from_idx = next((i for i, l in enumerate(lines) if l.startswith("from ")), len(lines))
++        self.assertTrue(all(i < first_from_idx for i, l in enumerate(lines) if l.startswith("import ")))
++
++        # Within-group sorting check.
++        import_modules = [l.split()[1] for l in lines if l.startswith("import ")]
++        from_modules = [l.split()[1] for l in lines if l.startswith("from ")]
++        self.assertEqual(import_modules, sorted(import_modules))
++        self.assertEqual(from_modules, sorted(from_modules))
++
++        # Expected core/imports presence.
++        joined = "\n".join(lines)
++        self.assertIn("import datetime", joined)
++        self.assertIn("from django.conf import settings", joined)
++        self.assertRegex(joined, r"from django.db import migrations(, models)?")
++
++        # django.core.validators may be imported as a module or via from-import.
++        has_core_from = any(l.startswith("from django.core.validators ") for l in lines)
++        has_core_import = "import django.core.validators" in lines
++        self.assertTrue(
++            has_core_from or has_core_import,
++            msg=f"django.core.validators should be imported either via 'import' or 'from': {lines}",
++        )
++
++        # If core is a from-import, ensure it sits between django.conf and django.db.
++        conf_idx = next(i for i, l in enumerate(lines) if l == "from django.conf import settings")
++        db_idx = next(i for i, l in enumerate(lines) if l.startswith("from django.db "))
++        if has_core_from:
++            core_idx = next(i for i, l in enumerate(lines) if l.startswith("from django.core.validators "))
++            self.assertLess(conf_idx, core_idx)
++            self.assertLess(core_idx, db_idx)
++        else:
++            # If core is an import, ensure it is in the import group and sorted.
++            core_idx = next(i for i, l in enumerate(lines) if l == "import django.core.validators")
++            self.assertLess(core_idx, first_from_idx)
++            self.assertEqual(import_modules, sorted(import_modules))

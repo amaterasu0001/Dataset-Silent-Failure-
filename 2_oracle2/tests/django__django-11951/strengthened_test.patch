@@ -1,0 +1,72 @@
+diff --git a/tests/bulk_create/test_batch_size_behavior.py b/tests/bulk_create/test_batch_size_behavior.py
+new file mode 100644
+index 0000000000..6697628db1
+--- /dev/null
++++ b/tests/bulk_create/test_batch_size_behavior.py
+@@ -0,0 +1,66 @@
++from math import ceil
++
++from django.db import connection
++from django.test import TestCase, skipUnlessDBFeature
++
++from .models import Country
++
++
++@skipUnlessDBFeature('has_bulk_insert')
++class BulkCreateBatchSizeBehaviorTests(TestCase):
++    def setUp(self):
++        # Use a reasonably large number to exercise batching behavior across DBs.
++        self.objs = [Country() for _ in range(1000)]
++        # Use the same fields list as in the original test patch to compute max batch size.
++        self.fields = ['name', 'iso_two_letter', 'description']
++        self.max_batch_size = max(connection.ops.bulk_batch_size(self.fields, self.objs), 1)
++
++    def test_explicit_batch_size_respects_max_batch_size(self):
++        # Passing batch_size larger than max should cap to max.
++        expected_queries = ceil(len(self.objs) / self.max_batch_size)
++        with self.assertNumQueries(expected_queries):
++            Country.objects.bulk_create(self.objs, batch_size=self.max_batch_size + 1)
++
++    def test_explicit_batch_size_smaller_than_max_is_used(self):
++        # Choose a positive batch size smaller than max_batch_size (fallback to 1 if max is 1).
++        if self.max_batch_size > 1:
++            batch_size = max(1, min(64, self.max_batch_size - 1))
++        else:
++            batch_size = 1
++        expected_queries = ceil(len(self.objs) / batch_size)
++        with self.assertNumQueries(expected_queries):
++            Country.objects.bulk_create(self.objs, batch_size=batch_size)
++
++    def test_explicit_batch_size_equal_to_max(self):
++        expected_queries = ceil(len(self.objs) / self.max_batch_size)
++        with self.assertNumQueries(expected_queries):
++            Country.objects.bulk_create(self.objs, batch_size=self.max_batch_size)
++
++    def test_batch_size_none_defaults_to_max(self):
++        # None means "use the computed max batch size".
++        expected_queries = ceil(len(self.objs) / self.max_batch_size)
++        with self.assertNumQueries(expected_queries):
++            Country.objects.bulk_create(self.objs, batch_size=None)
++
++    def test_batch_size_zero_invalid_raises(self):
++        # Zero batch size is invalid per Django's assertion in QuerySet.bulk_create.
++        with self.assertRaises(AssertionError):
++            Country.objects.bulk_create(self.objs, batch_size=0)
++
++    def test_batch_size_negative_invalid_raises(self):
++        # Negative batch size is invalid per Django's assertion in QuerySet.bulk_create.
++        with self.assertRaises(AssertionError):
++            Country.objects.bulk_create(self.objs, batch_size=-5)
++
++    @skipUnlessDBFeature('supports_ignore_conflicts')
++    def test_respects_max_with_ignore_conflicts(self):
++        # Even with ignore_conflicts=True, batching should be bounded by max.
++        expected_queries = ceil(len(self.objs) / self.max_batch_size)
++        with self.assertNumQueries(expected_queries):
++            Country.objects.bulk_create(self.objs, batch_size=self.max_batch_size * 10, ignore_conflicts=True)
++
++    def test_explicit_batch_size_over_max_with_exact_len(self):
++        objs = [Country() for _ in range(self.max_batch_size)]
++        expected_queries = ceil(len(objs) / self.max_batch_size)
++        with self.assertNumQueries(expected_queries):
++            Country.objects.bulk_create(objs, batch_size=self.max_batch_size + 1)

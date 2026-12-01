@@ -1,0 +1,69 @@
+diff --git a/xarray/tests/test_chunks_no_load.py b/xarray/tests/test_chunks_no_load.py
+new file mode 100644
+index 00000000..517ed2f0
+--- /dev/null
++++ b/xarray/tests/test_chunks_no_load.py
+@@ -0,0 +1,63 @@
++import pytest
++
++import xarray as xr
++from xarray import Dataset, DataArray, open_dataset
++from xarray.tests import has_dask, requires_dask
++from xarray.tests.test_dataset import InaccessibleVariableDataStore, create_test_data
++
++class TestChunksNoLoad:
++    def make_inaccessible_dataset(self):
++        store = InaccessibleVariableDataStore()
++        create_test_data().dump_to_store(store)
++        ds = open_dataset(store)
++        return ds
++
++    def test_dataset_chunks_does_not_load_inaccessible_data(self):
++        ds = self.make_inaccessible_dataset()
++        # Accessing chunks and chunksizes should not access any variable values
++        assert ds.chunks == {}
++        assert ds.chunksizes == {}
++
++    def test_dataset_chunks_with_mixed_vars_dask_and_inaccessible(self):
++        ds = self.make_inaccessible_dataset()
++        if has_dask:
++            # Chunk only one dimension to create dask-backed data in dataset
++            dsch = ds.chunk({"dim1": 4})
++            # Accessing chunks should return dims without loading data
++            chunks = dsch.chunks
++            # Frozen mapping behaves like a mapping; verify expected contents
++            expected = {"dim1": (4, 4), "dim2": (9,), "dim3": (10,)}
++            assert dict(chunks) == expected
++        else:
++            # Without dask, chunks remain empty mapping
++            assert ds.chunks == {}
++
++    def test_dataarray_chunks_does_not_load_inaccessible_data(self):
++        # Get a dataarray from an inaccessible-backed dataset to preserve laziness
++        ds = self.make_inaccessible_dataset()
++        da = ds["var1"]
++        # Accessing chunksizes/chunks should not attempt to index values
++        assert da.chunksizes == {}
++        assert da.chunks is None
++
++    @requires_dask
++    def test_dataarray_chunks_after_chunking_still_avoids_loading(self):
++        ds = self.make_inaccessible_dataset()
++        da = ds["var1"]  # dims: ("dim1","dim2") with lengths 8 and 9
++        dach = da.chunk({"dim1": 2})
++        # Accessing chunks should not index data; also verify expected chunking for 'dim1'
++        chunks = dach.chunksizes
++        assert "dim1" in chunks and "dim2" in chunks
++        assert chunks["dim1"] == (2, 2, 2, 2)
++        assert chunks["dim2"] == (9,)
++
++    def test_inconsistent_chunks_raises_without_loading_inaccessible(self):
++        # Build a dataset with two dask-chunked vars having conflicting chunks
++        ds = self.make_inaccessible_dataset()
++        if not has_dask:
++            pytest.skip("requires dask for rechunking")
++        d1 = ds["var1"].chunk({"dim1": 4})  # dims: ("dim1","dim2")
++        d2 = ds["var2"].chunk({"dim1": 3})
++        mixed = Dataset({"var1": d1, "var2": d2, "var3": ds["var3"]})
++        with pytest.raises(ValueError, match="inconsistent chunks"):
++            _ = mixed.chunks

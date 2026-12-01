@@ -1,0 +1,101 @@
+diff --git a/sympy/sets/tests/test_issue_19378_extended.py b/sympy/sets/tests/test_issue_19378_extended.py
+new file mode 100644
+index 0000000000..55d224bee6
+--- /dev/null
++++ b/sympy/sets/tests/test_issue_19378_extended.py
+@@ -0,0 +1,95 @@
++from sympy import S, Eq, Interval, FiniteSet, ProductSet
++from sympy.abc import x
++from sympy import symbols, Range, pi
++
++def test_issue_19378_core_behaviors():
++    # Reproduce the original issue scenario
++    a = FiniteSet(1, 2)
++    b = ProductSet(a, a)
++    c = FiniteSet((1, 1), (1, 2), (2, 1), (2, 2))
++
++    # Intersection should be symmetric and equal
++    assert b.intersection(c) == c.intersection(b)
++    assert b.is_subset(c) is True
++    assert c.is_subset(b) is True
++
++    # Eq should evaluate correctly and simplify without error
++    assert Eq(b, c) is S.true
++    assert Eq(b, c).simplify() is S.true
++
++    # Negative subset case against a scalar-only FiniteSet
++    d = FiniteSet(1)
++    assert b.is_subset(d) is False
++
++    # Equality between unrelated sets should be false
++    assert Eq(a, c) is S.false
++
++def test_productset_finiteset_partial_subset_and_equality():
++    a = FiniteSet(1, 2)
++    b = ProductSet(a, a)
++
++    # Missing some tuples -> not a subset
++    c_partial = FiniteSet((1, 1), (1, 2))
++    assert b.is_subset(c_partial) is False
++    assert Eq(b, c_partial) is S.false
++
++    # Exact symbolic tuples present -> subset true
++    a_sym = FiniteSet(1, x)
++    b_sym = ProductSet(a_sym, a_sym)
++    c_sym = FiniteSet((1, 1), (1, x), (x, 1), (x, x))
++    assert b_sym.is_subset(c_sym) is True
++    assert Eq(b_sym, c_sym) is S.true
++
++def test_eq_with_interval_and_productset_is_false():
++    # Ensure Set equality fallback via subset checks returns False here
++    assert Eq(ProductSet({1}, {2}), Interval(1, 2)) is S.false
++
++def test_eq_simplify_non_expr_operands_stability():
++    # Ensure simplify does not crash and does not over-evaluate unknown cases
++    assert Eq(FiniteSet(1), FiniteSet(x)).simplify() == Eq(FiniteSet(1), FiniteSet(x))
++
++def test_empty_and_type_mismatch_cases():
++    # Product with empty set is empty -> equal to EmptySet
++    assert Eq(ProductSet(FiniteSet(), FiniteSet(1)), S.EmptySet) is S.true
++    # ProductSet of pairs cannot be subset of a FiniteSet of scalars
++    a = FiniteSet(1, 2)
++    b = ProductSet(a, a)
++    scalars = FiniteSet(1, 2, 3)
++    assert b.is_subset(scalars) is False
++
++def test_equality_simplify_linear_single_var_with_measure():
++    # Hits Equality._eval_simplify lines 571-583 via measure/ratio kwargs
++    # and Relational._eval_simplify linear normalization
++    e = Eq(2*x + 4, 0)
++    es = e.simplify(measure=lambda ex: 1, ratio=1)
++    # Expect isolating x
++    assert es == Eq(x, -2)
++
++def test_relational_simplify_polynomial_normalization_with_gcd():
++    # Exercise polynomial normalization path (Relational._eval_simplify polynomial branch)
++    # dif = 2*x**2 + 4*x + 6; after normalization and moving constant
++    e = Eq(2*x**2 + 4*x + 6, 0)
++    es = e.simplify()
++    # Expect constant moved to RHS and LHS scaled
++    assert es == Eq(x**2 + 2*x, -3)
++
++def test_relational_simplify_multivariable_linear_normalization():
++    # Exercise multivariable linear coefficient handling
++    y = symbols('y', real=True)
++    e = Eq(2*x + 4*y + 6, 0)
++    es = e.simplify()
++    # After dividing by gcd(2,4,6)=2, collect terms on LHS
++    assert es == Eq(x + 2*y, -3)
++
++def test_relational_simplify_numeric_approximation_does_not_error():
++    # Trigger numeric approximation branch in Relational._eval_simplify (dif.n(2))
++    e = Eq(pi, 3)
++    assert e.simplify() is S.false
++
++def test_range_subset_finiteset_symbolic_branch_via_handler():
++    # Directly invoke the handler to cover the symbolic Range vs FiniteSet branch
++    from sympy.sets.handlers.issubset import is_subset_sets
++    xi = symbols("xi", integer=True)
++    r = Range(xi, xi+3)
++    f = FiniteSet(xi, xi+1, xi+2)
++    assert is_subset_sets(r, f) is True

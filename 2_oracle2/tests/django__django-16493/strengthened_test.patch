@@ -1,0 +1,107 @@
+diff --git a/tests/file_storage/test_deconstruct_callable_default.py b/tests/file_storage/test_deconstruct_callable_default.py
+new file mode 100644
+index 0000000000..d57fa89886
+--- /dev/null
++++ b/tests/file_storage/test_deconstruct_callable_default.py
+@@ -0,0 +1,101 @@
++import tempfile
++
++from django.test import SimpleTestCase, override_settings
++from django.core.files.storage import FileSystemStorage, default_storage
++from django.db.models import FileField
++from django.db.models import ImageField
++
++# Helper storages and callables for tests.
++_temp_dir = tempfile.mkdtemp()
++_other_storage = FileSystemStorage(location=_temp_dir)
++
++def return_default_storage():
++    return default_storage
++
++def return_other_storage():
++    return _other_storage
++
++class CallableReturnsDefault(FileSystemStorage):
++    # Subclass of Storage to satisfy FileField.storage requirements.
++    # Passing the class itself should be preserved in deconstruction.
++    pass
++
++class CallableCounter:
++    calls = 0
++    def __call__(self):
++        type(self).calls += 1
++        return default_storage
++
++class FileFieldDeconstructCallableDefaultTests(SimpleTestCase):
++    def test_storage_callable_function_returning_default_included_in_deconstruct(self):
++        field = FileField(storage=return_default_storage, upload_to="callable_default_func")
++        name, path, args, kwargs = field.deconstruct()
++        # storage should be present and equal to the original callable, not the evaluated storage.
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], return_default_storage)
++
++    def test_storage_callable_class_included_in_deconstruct(self):
++        field = FileField(storage=CallableReturnsDefault, upload_to="callable_default_class")
++        name, path, args, kwargs = field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], CallableReturnsDefault)
++
++    def test_direct_default_storage_is_omitted(self):
++        field = FileField(storage=default_storage, upload_to="direct_default")
++        name, path, args, kwargs = field.deconstruct()
++        self.assertNotIn("storage", kwargs)
++
++    def test_storage_callable_function_returning_other_storage_included(self):
++        field = FileField(storage=return_other_storage, upload_to="callable_other_func")
++        name, path, args, kwargs = field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], return_other_storage)
++
++    def test_deconstruct_does_not_reinvoke_storage_callable(self):
++        counter = CallableCounter()
++        # Callable invoked once during FileField __init__.
++        field = FileField(storage=counter, upload_to="callable_counter")
++        self.assertEqual(CallableCounter.calls, 1)
++        # deconstruct should not trigger another evaluation of the callable.
++        name, path, args, kwargs = field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], counter)
++        self.assertEqual(CallableCounter.calls, 1)
++
++    def test_direct_other_storage_instance_included(self):
++        # Directly passing a non-default storage instance of the same class as default_storage
++        # must be preserved in deconstruction. Omitting based on class equality is incorrect.
++        field = FileField(storage=_other_storage, upload_to="direct_other_instance")
++        name, path, args, kwargs = field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], _other_storage)
++
++    @override_settings(
++        STORAGES={
++            "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
++        }
++    )
++    def test_storage_callable_returning_default_under_override_settings(self):
++        # Even with default storage configured via STORAGES, callable returning
++        # default_storage must be included in deconstruction.
++        field = FileField(storage=return_default_storage, upload_to="override_default")
++        name, path, args, kwargs = field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], return_default_storage)
++
++class ImageFieldDeconstructCallableDefaultTests(SimpleTestCase):
++    def test_imagefield_deconstruct_storage_callable_default_included(self):
++        # Ensure ImageField.deconstruct() calls super().deconstruct() and includes
++        # the callable returning default_storage in the deconstructed kwargs,
++        # as well as width/height fields.
++        field = ImageField(
++            storage=return_default_storage,
++            upload_to="img_callable_default",
++            width_field="w",
++            height_field="h",
++        )
++        name, path, args, kwargs = field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], return_default_storage)
++        self.assertEqual(kwargs["width_field"], "w")
++        self.assertEqual(kwargs["height_field"], "h")

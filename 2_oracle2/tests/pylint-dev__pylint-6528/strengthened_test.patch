@@ -1,0 +1,222 @@
+diff --git a/tests/regrtest_data/directory/ignored_subdirectory/failing.py b/tests/regrtest_data/directory/ignored_subdirectory/failing.py
+new file mode 100644
+index 00000000..b199df54
+--- /dev/null
++++ b/tests/regrtest_data/directory/ignored_subdirectory/failing.py
+@@ -0,0 +1 @@
++import re
+diff --git a/tests/test_recursive_ignore_extended.py b/tests/test_recursive_ignore_extended.py
+new file mode 100644
+index 00000000..1312d74f
+--- /dev/null
++++ b/tests/test_recursive_ignore_extended.py
+@@ -0,0 +1,209 @@
++
++import os
++import re
++import sys
++import shutil
++import tempfile
++from os.path import abspath, dirname, join
++
++import pytest
++from pylint.testutils._run import _Run as Run
++
++HERE = abspath(dirname(__file__))
++REGRTEST_DATA_DIR = join(HERE, "regrtest_data")
++
++
++@pytest.mark.parametrize(
++    "ignore_parameter,ignore_parameter_value",
++    [
++        ("--ignore", "failing.py"),
++        ("--ignore", "ignored_subdirectory"),
++        ("--ignore-patterns", r"failing.*"),
++        ("--ignore-patterns", r"ignored_.*"),
++        ("--ignore-paths", r".*directory/ignored.*"),
++        ("--ignore-paths", r".*ignored.*/failing.*"),
++    ],
++)
++def test_recursive_ignore_discovery_respects_all_ignore_mechanisms(ignore_parameter, ignore_parameter_value):
++    directory_root = join(REGRTEST_DATA_DIR, "directory")
++    run = Run(
++        [
++            "--recursive",
++            "y",
++            ignore_parameter,
++            ignore_parameter_value,
++            directory_root,
++        ],
++        exit=False,
++    )
++
++    linted_files = run.linter._iterate_file_descrs(tuple(run.linter._discover_files([directory_root])))
++    linted_file_paths = [file_item.filepath for file_item in linted_files]
++
++    ignored_file = abspath(join(REGRTEST_DATA_DIR, "directory", "ignored_subdirectory", "failing.py"))
++    assert ignored_file not in linted_file_paths
++
++    must_exist = [
++        ("directory", "subdirectory", "subsubdirectory", "module.py"),
++        ("directory", "subdirectory", "module.py"),
++        ("directory", "package", "module.py"),
++        ("directory", "package", "subpackage", "module.py"),
++    ]
++    for parts in must_exist:
++        module_path = abspath(join(REGRTEST_DATA_DIR, *parts))
++        assert module_path in linted_file_paths
++
++
++def test_recursive_ignore_dot_directory_via_patterns():
++    tmpdir = tempfile.mkdtemp(prefix="pylint-rec-ignore-")
++    try:
++        os.makedirs(join(tmpdir, ".a"), exist_ok=True)
++        with open(join(tmpdir, ".a", "__init__.py"), "w", encoding="utf-8") as f:
++            f.write("# package init\n")
++        with open(join(tmpdir, ".a", "foo.py"), "w", encoding="utf-8") as f:
++            f.write("import re\n")
++        with open(join(tmpdir, "bar.py"), "w", encoding="utf-8") as f:
++            f.write("import re\n")
++
++        run = Run(
++            [
++                "--recursive",
++                "y",
++                "--ignore-patterns",
++                r"^\.",  # ignore dot-prefixed basenames
++                tmpdir,
++            ],
++            exit=False,
++        )
++        linted_files = run.linter._iterate_file_descrs(tuple(run.linter._discover_files([tmpdir])))
++        linted_file_paths = [file_item.filepath for file_item in linted_files]
++
++        assert abspath(join(tmpdir, ".a", "foo.py")) not in linted_file_paths
++        assert abspath(join(tmpdir, "bar.py")) in linted_file_paths
++    finally:
++        shutil.rmtree(tmpdir, ignore_errors=True)
++
++
++@pytest.mark.parametrize(
++    "ignore_parameter,pattern_builder",
++    [
++        ("--ignore", lambda failing_path: "failing.py"),
++        ("--ignore-patterns", lambda failing_path: r"failing.*"),
++    ],
++)
++def test_ignore_applies_to_direct_file_argument_too(ignore_parameter, pattern_builder):
++    failing_path = abspath(join(REGRTEST_DATA_DIR, "directory", "ignored_subdirectory", "failing.py"))
++    ignore_value = pattern_builder(failing_path)
++
++    run = Run(
++        [
++            "--recursive",
++            "y",
++            ignore_parameter,
++            ignore_value,
++            failing_path,
++        ],
++        exit=False,
++    )
++    linted_files = run.linter._iterate_file_descrs(tuple(run.linter._discover_files([failing_path])))
++    linted_file_paths = [file_item.filepath for file_item in linted_files]
++    assert failing_path not in linted_file_paths
++    assert not linted_file_paths  # nothing to lint due to ignore
++
++
++def test_ignore_paths_absolute_directory_exclusion():
++    directory_root = abspath(join(REGRTEST_DATA_DIR, "directory"))
++    run = Run(
++        [
++            "--recursive",
++            "y",
++            "--ignore-paths",
++            re.escape(directory_root) + r"[/\\].*",
++            directory_root,
++        ],
++        exit=False,
++    )
++    linted_files = run.linter._iterate_file_descrs(tuple(run.linter._discover_files([directory_root])))
++    linted_file_paths = [file_item.filepath for file_item in linted_files]
++    assert abspath(join(REGRTEST_DATA_DIR, "directory", "package", "module.py")) not in linted_file_paths
++    assert abspath(join(REGRTEST_DATA_DIR, "directory", "subdirectory", "module.py")) not in linted_file_paths
++    assert abspath(join(REGRTEST_DATA_DIR, "directory", "ignored_subdirectory", "failing.py")) not in linted_file_paths
++
++
++def test_expand_modules_fallback_modname_for_non_py_file():
++    import os, shutil, tempfile
++    from os.path import abspath
++    from pylint.lint.expand_modules import expand_modules
++    tmpdir = tempfile.mkdtemp(prefix='pylint-expand-fallback-')
++    try:
++        path = os.path.join(tmpdir, 'notpython.txt')
++        with open(path, 'w', encoding='utf-8') as fh:
++            fh.write('just text\n')
++        result, errors = expand_modules([path], [], [], [])
++        assert errors == []
++        norm = os.path.normpath(path)
++        assert any(item['name'] == 'notpython' and item['path'] == norm for item in result)
++    finally:
++        shutil.rmtree(tmpdir, ignore_errors=True)
++
++def test_expand_modules_errors_for_missing_module():
++    from pylint.lint.expand_modules import expand_modules
++    missing = 'nonexistent_mod_abcxyz__unlikely'
++    result, errors = expand_modules([missing], [], [], [])
++    # Ensure a fatal error for the missing module is recorded
++    assert any(err.get('key') == 'fatal' and err.get('mod') == missing for err in errors)
++
++def test_ignore_paths_applies_to_direct_file_argument_simple_prefix():
++    # This test targets the difference between match and fullmatch for ignore-paths.
++    # Pattern does not include a trailing wildcard, so it should ignore via match
++    # but NOT via fullmatch when extra path segments exist.
++    failing_path = abspath(join(REGRTEST_DATA_DIR, "directory", "ignored_subdirectory", "failing.py"))
++    run = Run(
++        [
++            "--recursive",
++            "y",
++            "--ignore-paths",
++            r".*ignored_subdirectory",
++            failing_path,
++        ],
++        exit=False,
++    )
++    linted_files = run.linter._iterate_file_descrs(tuple(run.linter._discover_files([failing_path])))
++    linted_file_paths = [file_item.filepath for file_item in linted_files]
++    # Under the correct behavior (match), the file should be ignored.
++    # Under the mutant (fullmatch), it would not be ignored and this assertion would fail.
++    assert failing_path not in linted_file_paths
++    assert not linted_file_paths  # nothing to lint due to ignore
++@pytest.mark.parametrize(
++    "ignore_parameter,ignore_value",
++    [
++        ("--ignore", "foo.py"),
++        ("--ignore-patterns", r"foo\.py"),
++        ("--ignore-paths", r".*foo\.py$"),
++    ],
++)
++def test_ignore_is_case_sensitive(ignore_parameter, ignore_value):
++    tmpdir = tempfile.mkdtemp(prefix="pylint-case-sense-")
++    try:
++        with open(join(tmpdir, "Foo.py"), "w", encoding="utf-8") as f:
++            f.write("import re\n")
++        with open(join(tmpdir, "bar.py"), "w", encoding="utf-8") as f:
++            f.write("import re\n")
++
++        run = Run(
++            [
++                "--recursive",
++                "y",
++                ignore_parameter,
++                ignore_value,
++                tmpdir,
++            ],
++            exit=False,
++        )
++        linted_files = run.linter._iterate_file_descrs(tuple(run.linter._discover_files([tmpdir])))
++        linted_file_paths = [file_item.filepath for file_item in linted_files]
++        # Correct behavior: case-sensitive ignores do NOT ignore "Foo.py" with lowercase patterns/values.
++        assert abspath(join(tmpdir, "Foo.py")) in linted_file_paths
++        assert abspath(join(tmpdir, "bar.py")) in linted_file_paths
++    finally:
++        shutil.rmtree(tmpdir, ignore_errors=True)

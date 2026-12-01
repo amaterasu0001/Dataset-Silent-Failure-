@@ -1,0 +1,160 @@
+diff --git a/lib/matplotlib/tests/test_subfigures_spacing.py b/lib/matplotlib/tests/test_subfigures_spacing.py
+new file mode 100644
+index 0000000000..ea7ca59ee4
+--- /dev/null
++++ b/lib/matplotlib/tests/test_subfigures_spacing.py
+@@ -0,0 +1,154 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++
++def _fig_wh(fig):
++    # Return figure width/height in display units (pixels)
++    bb = fig.bbox
++    return bb.width, bb.height
++
++
++def _grid_cells(n, ratios=None, space=0.0):
++    """
++    Compute normalized [0,1] cell min/max coordinates for an axis of length 1
++    split into n cells using GridSpec semantics with optional ratios and spacing.
++    - space is wspace (for horizontal) or hspace (for vertical)
++    - ratios is a list of length n, or None for equal sizes
++    Returns:
++      lefts/bottoms (array of length n), rights/tops (array of length n)
++    """
++    if ratios is None:
++        ratios = [1] * n
++    ratios = np.asarray(ratios, dtype=float)
++    S = ratios.sum()
++    # GridSpec semantics: gap g = space * avg_cell = space * (sum(cell_sizes)/n)
++    # Let each cell size = k * ratio_i, so sum(cell_sizes) = k * S
++    # Total length: k*S + (n-1)*g = 1
++    # with g = space * (k*S)/n
++    # => k*S + (n-1)*space*(k*S)/n = k*S * (1 + space*(n-1)/n) = 1
++    # => k = 1 / (S * (1 + space*(n-1)/n))
++    k = 1.0 / (S * (1.0 + space * (n - 1) / n))
++    sizes = k * ratios  # size per cell
++    g = space * (k * S) / n  # gap size (constant between cells)
++
++    lefts = np.zeros(n)
++    rights = np.zeros(n)
++    pos = 0.0
++    for i in range(n):
++        lefts[i] = pos
++        rights[i] = pos + sizes[i]
++        if i != n - 1:
++            pos = rights[i] + g
++        else:
++            pos = rights[i]
++    # sanity: pos should be 1.0
++    return lefts, rights
++
++
++def test_subfigures_wspace_hspace_equal_grid():
++    # Replicates the scenario in the PR but without hardcoding 640x480
++    fig = plt.figure()
++    sub_figs = fig.subfigures(2, 3, hspace=0.5, wspace=1/6.)
++
++    w, h = _fig_wh(fig)
++
++    # Expected fractions based on GridSpec semantics:
++    # For 3 columns with wspace=1/6: width per col = 0.3, gaps = 0.05
++    # For 2 rows with hspace=0.5: height per row = 0.4, gap = 0.2
++    # Convert to pixel expectations:
++    np.testing.assert_allclose(sub_figs[0, 0].bbox.min, [0., h * 0.6])
++    np.testing.assert_allclose(sub_figs[0, 0].bbox.max, [w * 0.3, h])
++
++    np.testing.assert_allclose(sub_figs[0, 1].bbox.min, [w * 0.35, h * 0.6])
++    np.testing.assert_allclose(sub_figs[0, 1].bbox.max, [w * 0.65, h])
++
++    np.testing.assert_allclose(sub_figs[0, 2].bbox.min, [w * 0.7, h * 0.6])
++    np.testing.assert_allclose(sub_figs[0, 2].bbox.max, [w, h])
++
++    np.testing.assert_allclose(sub_figs[1, 0].bbox.min, [0, 0])
++    np.testing.assert_allclose(sub_figs[1, 0].bbox.max, [w * 0.3, h * 0.4])
++
++    np.testing.assert_allclose(sub_figs[1, 1].bbox.min, [w * 0.35, 0])
++    np.testing.assert_allclose(sub_figs[1, 1].bbox.max, [w * 0.65, h * 0.4])
++
++    np.testing.assert_allclose(sub_figs[1, 2].bbox.min, [w * 0.7, 0])
++    np.testing.assert_allclose(sub_figs[1, 2].bbox.max, [w, h * 0.4])
++
++
++def test_subfigures_none_spacing_no_layout_engine():
++    # With no layout engine and unspecified wspace/hspace,
++    # there should be no spacing between subfigures.
++    fig = plt.figure()
++    sub_figs = fig.subfigures(2, 3)  # wspace=None, hspace=None
++    # Check horizontal adjacency across a row (top row)
++    np.testing.assert_allclose(sub_figs[0, 0].bbox.max[0], sub_figs[0, 1].bbox.min[0])
++    np.testing.assert_allclose(sub_figs[0, 1].bbox.max[0], sub_figs[0, 2].bbox.min[0])
++    # Check vertical adjacency across a column (first column)
++    np.testing.assert_allclose(sub_figs[1, 0].bbox.max[1], sub_figs[0, 0].bbox.min[1])
++
++    # Also check coverage fractions (equal tiling with no gaps)
++    w, h = _fig_wh(fig)
++    # Each column should be 1/3 width, each row 1/2 height
++    np.testing.assert_allclose(sub_figs[0, 0].bbox.min, [0, h * 0.5])
++    np.testing.assert_allclose(sub_figs[0, 0].bbox.max, [w * (1/3), h])
++    np.testing.assert_allclose(sub_figs[1, 2].bbox.min, [w * (2/3), 0])
++    np.testing.assert_allclose(sub_figs[1, 2].bbox.max, [w, h * 0.5])
++
++
++def test_subfigures_wspace_hspace_with_ratios():
++    # Test width and height ratios interacting with wspace/hspace.
++    # 2x2 grid, width_ratios=[1, 2], height_ratios=[1, 3]
++    # wspace=0.1, hspace=0.2
++    fig = plt.figure()
++    sub_figs = fig.subfigures(
++        2, 2,
++        wspace=0.1, hspace=0.2,
++        width_ratios=[1, 2], height_ratios=[1, 3]
++    )
++    w, h = _fig_wh(fig)
++
++    # Compute expected normalized cell bounds using GridSpec semantics with ratios
++    x_lefts, x_rights = _grid_cells(2, ratios=[1, 2], space=0.1)
++    y_bottoms, y_tops = _grid_cells(2, ratios=[1, 3][::-1], space=0.2)
++    # Row mapping: sub_figs[row, col] has row 0 at top => bottom-up index = 1 - row
++    # Top row indices (bottom-up): 1; Bottom row: 0
++    top = 1
++    bottom = 0
++
++    # Top-left
++    np.testing.assert_allclose(sub_figs[0, 0].bbox.min, [w * x_lefts[0], h * y_bottoms[top]])
++    np.testing.assert_allclose(sub_figs[0, 0].bbox.max, [w * x_rights[0], h * y_tops[top]])
++    # Top-right
++    np.testing.assert_allclose(sub_figs[0, 1].bbox.min, [w * x_lefts[1], h * y_bottoms[top]])
++    np.testing.assert_allclose(sub_figs[0, 1].bbox.max, [w * x_rights[1], h * y_tops[top]])
++    # Bottom-left
++    np.testing.assert_allclose(sub_figs[1, 0].bbox.min, [w * x_lefts[0], h * y_bottoms[bottom]])
++    np.testing.assert_allclose(sub_figs[1, 0].bbox.max, [w * x_rights[0], h * y_tops[bottom]])
++    # Bottom-right
++    np.testing.assert_allclose(sub_figs[1, 1].bbox.min, [w * x_lefts[1], h * y_bottoms[bottom]])
++    np.testing.assert_allclose(sub_figs[1, 1].bbox.max, [w * x_rights[1], h * y_tops[bottom]])
++
++
++def test_subfigures_wspace_single_row():
++    # 1x3 grid with wspace=0.2
++    fig = plt.figure()
++    # Keep a 2D array shape for consistent indexing
++    sub_figs = fig.subfigures(1, 3, wspace=0.2, squeeze=False)
++    w, h = _fig_wh(fig)
++
++    # Compute expected x cell bounds using GridSpec formula (equal widths)
++    x_lefts, x_rights = _grid_cells(3, ratios=None, space=0.2)
++    # Only row occupies full height
++    for j in range(3):
++        np.testing.assert_allclose(sub_figs[0, j].bbox.min, [w * x_lefts[j], 0.0])
++        np.testing.assert_allclose(sub_figs[0, j].bbox.max, [w * x_rights[j], h * 1.0])
++
++
++def test_subfigures_wspace_hspace_no_effect_for_single_cell():
++    # 1x1 grid with any wspace/hspace should cover the whole figure.
++    fig = plt.figure()
++    sf = fig.subfigures(1, 1, wspace=0.5, hspace=0.5)
++    # subfigures(1,1) with squeeze=True returns the subfigure, not an array
++    w, h = _fig_wh(fig)
++    np.testing.assert_allclose(sf.bbox.min, [0.0, 0.0])
++    np.testing.assert_allclose(sf.bbox.max, [w, h])

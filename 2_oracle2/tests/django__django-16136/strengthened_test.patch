@@ -1,0 +1,127 @@
+diff --git a/tests/async/tests.py b/tests/async/tests.py
+index 66eece4b97..5502cef252 100644
+--- a/tests/async/tests.py
++++ b/tests/async/tests.py
+@@ -6,8 +6,8 @@ from asgiref.sync import async_to_sync
+ 
+ from django.core.cache import DEFAULT_CACHE_ALIAS, caches
+ from django.core.exceptions import ImproperlyConfigured, SynchronousOnlyOperation
+-from django.http import HttpResponse
+-from django.test import SimpleTestCase
++from django.http import HttpResponse, HttpResponseNotAllowed
++from django.test import RequestFactory, SimpleTestCase
+ from django.utils.asyncio import async_unsafe
+ from django.views.generic.base import View
+ 
+@@ -74,11 +74,24 @@ class AsyncView(View):
+         return HttpResponse("Hello (async) world!")
+ 
+ 
++class AsyncPostOnlyView(View):
++    """
++    Helper view mirroring the bug description: only async POST is implemented.
++    """
++
++    async def post(self, request, *args, **kwargs):
++        return HttpResponse("ok")
++
++
+ class ViewTests(SimpleTestCase):
++    def setUp(self):
++        self.request_factory = RequestFactory()
++
+     def test_views_are_correctly_marked(self):
+         tests = [
+             (SyncView, False),
+             (AsyncView, True),
++            (AsyncPostOnlyView, True),
+         ]
+         for view_cls, is_async in tests:
+             with self.subTest(view_cls=view_cls, is_async=is_async):
+@@ -119,6 +132,86 @@ class ViewTests(SimpleTestCase):
+ 
+                 self.assertIsInstance(response, HttpResponse)
+ 
++    def test_http_method_not_allowed_responds_correctly(self):
++        """
++        http_method_not_allowed() should:
++
++        - Return a plain HttpResponseNotAllowed instance for sync views.
++        - Return a coroutine for async views that resolves to HttpResponseNotAllowed.
++        """
++        tests = [
++            (SyncView, False),
++            (AsyncView, True),
++            (AsyncPostOnlyView, True),
++        ]
++        for view_cls, is_coroutine in tests:
++            with self.subTest(view_cls=view_cls, is_coroutine=is_coroutine):
++                instance = view_cls()
++                request = self.request_factory.post("/")
++                response = instance.http_method_not_allowed(request)
++                self.assertIs(asyncio.iscoroutine(response), is_coroutine)
++                if is_coroutine:
++                    response = asyncio.run(response)
++                self.assertIsInstance(response, HttpResponseNotAllowed)
++
++                # Ensure Allow header matches the handlers defined on the view.
++                allowed = set(m.upper() for m in instance.http_method_names if hasattr(instance, m))
++                self.assertEqual(
++                    set(map(str.upper, response.headers["Allow"].split(", "))),
++                    allowed,
++                )
++
++    def test_dispatch_to_disallowed_method_sync_view(self):
++        """
++        Sync views should return HttpResponseNotAllowed directly when a method
++        handler is missing and must not be awaited.
++        """
++        callback = SyncView.as_view()
++        request = self.request_factory.post("/")
++        response = callback(request)
++        self.assertIsInstance(response, HttpResponseNotAllowed)
++        self.assertFalse(asyncio.iscoroutine(response))
++        self.assertIn("GET", response.headers["Allow"])
++
++    def test_dispatch_to_disallowed_method_async_view(self):
++        """
++        Async views should return a coroutine from as_view(), and dispatching a
++        request to an unsupported method should yield HttpResponseNotAllowed
++        once awaited.
++        """
++        callback = AsyncView.as_view()
++        request = self.request_factory.post("/")
++        self.assertTrue(asyncio.iscoroutinefunction(callback))
++        response_coro = callback(request)
++        self.assertTrue(asyncio.iscoroutine(response_coro))
++        response = asyncio.run(response_coro)
++        self.assertIsInstance(response, HttpResponseNotAllowed)
++        self.assertIn("GET", response.headers["Allow"])
++        # The response object itself must not be awaitable.
++        self.assertFalse(asyncio.iscoroutine(response))
++
++    def test_dispatch_to_disallowed_method_async_post_only_view(self):
++        """
++        Regression test for the reported bug: async view with only POST handler.
++
++        A GET request must:
++        - Not crash with "object HttpResponseNotAllowed can't be used in 'await'"
++        - Produce an HttpResponseNotAllowed instance once the coroutine from
++          as_view() is awaited.
++        """
++        callback = AsyncPostOnlyView.as_view()
++        request = self.request_factory.get("/demo")
++        self.assertTrue(asyncio.iscoroutinefunction(callback))
++        response_coro = callback(request)
++        self.assertTrue(asyncio.iscoroutine(response_coro))
++
++        # This should not raise TypeError.
++        response = asyncio.run(response_coro)
++
++        self.assertIsInstance(response, HttpResponseNotAllowed)
++        self.assertIn("POST", response.headers["Allow"])
++        self.assertFalse(asyncio.iscoroutine(response))
++
+     def test_base_view_class_is_sync(self):
+         """
+         View and by extension any subclasses that don't define handlers are

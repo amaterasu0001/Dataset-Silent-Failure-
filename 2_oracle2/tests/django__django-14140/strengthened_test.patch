@@ -1,0 +1,230 @@
+diff --git a/tests/queries/test_q.py b/tests/queries/test_q.py
+index 6dcf36ce02..69b4a8ef9d 100644
+--- a/tests/queries/test_q.py
++++ b/tests/queries/test_q.py
+@@ -39,15 +39,14 @@ class QTests(SimpleTestCase):
+         q = Q(price__gt=F('discounted_price'))
+         path, args, kwargs = q.deconstruct()
+         self.assertEqual(path, 'django.db.models.Q')
+-        self.assertEqual(args, ())
+-        self.assertEqual(kwargs, {'price__gt': F('discounted_price')})
++        self.assertEqual(args, (('price__gt', F('discounted_price')),))
++        self.assertEqual(kwargs, {})
+ 
+     def test_deconstruct_negated(self):
+         q = ~Q(price__gt=F('discounted_price'))
+         path, args, kwargs = q.deconstruct()
+-        self.assertEqual(args, ())
++        self.assertEqual(args, (('price__gt', F('discounted_price')),))
+         self.assertEqual(kwargs, {
+-            'price__gt': F('discounted_price'),
+             '_negated': True,
+         })
+ 
+diff --git a/tests/queries/test_q_boolean_expressions.py b/tests/queries/test_q_boolean_expressions.py
+new file mode 100644
+index 0000000000..422a288e3f
+--- /dev/null
++++ b/tests/queries/test_q_boolean_expressions.py
+@@ -0,0 +1,201 @@
++from django.db import models
++from django.db.models import Exists, OuterRef, Q, Subquery, F
++from django.test import TestCase
++
++from .models import Tag, NamedCategory
++
++
++class QBooleanExpressionDeconstructTests(TestCase):
++    def test_deconstruct_preserves_empty_q_child_single(self):
++        q = Q(Q())
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, "django.db.models.Q")
++        self.assertEqual(len(args), 1)
++        self.assertIsInstance(args[0], Q)
++        self.assertEqual(args[0].children, [])
++
++    def test_deconstruct_preserves_empty_q_child_among_others(self):
++        q = Q(Q(), name="t1")
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, "django.db.models.Q")
++        # The empty Q child must be preserved alongside the lookup.
++        self.assertEqual(len(args), 2)
++        self.assertTrue(any(isinstance(child, Q) and not child.children for child in args))
++        self.assertTrue(any(isinstance(child, tuple) and child[0] == "name" and child[1] == "t1" for child in args))
++
++    def test_deconstruct_single_child_lookup_with_explicit_or_connector(self):
++        q = Q(name="t1", _connector="OR")
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, "django.db.models.Q")
++        self.assertIn("_connector", kwargs)
++        self.assertEqual(kwargs["_connector"], "OR")
++        q2 = Q(*args, **kwargs)
++        self.assertEqual(q2.connector, "OR")
++
++    def test_deconstruct_single_child_boolean_expr_with_explicit_or_connector(self):
++        tagged = Tag.objects.filter(category=OuterRef("pk"))
++        q = Q(Exists(tagged), _connector="OR")
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, "django.db.models.Q")
++        self.assertIn("_connector", kwargs)
++        self.assertEqual(kwargs["_connector"], "OR")
++        q2 = Q(*args, **kwargs)
++        self.assertEqual(q2.connector, "OR")
++
++    @classmethod
++    def setUpTestData(cls):
++        cls.cat1 = NamedCategory.objects.create(name='c1')
++        cls.cat2 = NamedCategory.objects.create(name='c2')
++        cls.tag1 = Tag.objects.create(name='t1', category=cls.cat1)
++        cls.tag2 = Tag.objects.create(name='t2', category=cls.cat2)
++        cls.tag3 = Tag.objects.create(name='t3', category=None)
++
++    def assert_q_equivalent_filter(self, q1, q2):
++        """
++        Assert that q1 and q2 produce the same results when filtering Tag.
++        This checks semantic behavior instead of internal args/kwargs layout.
++        """
++        ids1 = list(
++            Tag.objects.filter(q1).order_by('pk').values_list('pk', flat=True)
++        )
++        ids2 = list(
++            Tag.objects.filter(q2).order_by('pk').values_list('pk', flat=True)
++        )
++        self.assertEqual(ids1, ids2)
++
++    def test_deconstruct_single_child_lookup_and_reconstruct(self):
++        q = Q(name='t1')
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, 'django.db.models.Q')
++        q2 = Q(*args, **kwargs)
++        self.assert_q_equivalent_filter(q, q2)
++
++    def test_deconstruct_multiple_lookups_and_reconstruct(self):
++        q = Q(name='t1', category=self.cat1)
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, 'django.db.models.Q')
++        q2 = Q(*args, **kwargs)
++        self.assert_q_equivalent_filter(q, q2)
++
++    def test_deconstruct_nested_q_child_and_reconstruct(self):
++        inner = Q(name='t1')
++        q = Q(inner)
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, 'django.db.models.Q')
++        q2 = Q(*args, **kwargs)
++        self.assert_q_equivalent_filter(q, q2)
++
++    def test_deconstruct_single_child_exists_boolean_expression(self):
++        tagged = Tag.objects.filter(category=OuterRef('pk'))
++        # Q around a boolean expression with a non-subscriptable child.
++        q = Q(Exists(tagged))
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, 'django.db.models.Q')
++        # Reconstruction should preserve behavior.
++        q2 = Q(*args, **kwargs)
++
++        # Apply to NamedCategory queryset to ensure both queries behave the same.
++        qs1 = NamedCategory.objects.filter(q).order_by('pk')
++        qs2 = NamedCategory.objects.filter(q2).order_by('pk')
++        self.assertQuerysetEqual(qs1, qs2, ordered=True)
++
++    def test_deconstruct_single_child_subquery_boolean_expression(self):
++        # Subquery is also non-subscriptable and should be handled correctly.
++        sub = Subquery(
++            Tag.objects.filter(category=OuterRef('pk')).values('pk')[:1]
++        )
++        q = Q(pk=sub)
++        path, args, kwargs = q.deconstruct()
++        self.assertEqual(path, 'django.db.models.Q')
++        q2 = Q(*args, **kwargs)
++        qs1 = NamedCategory.objects.filter(q).order_by('pk')
++        qs2 = NamedCategory.objects.filter(q2).order_by('pk')
++        self.assertQuerysetEqual(qs1, qs2, ordered=True)
++
++    def test_deconstruct_negated_single_child_lookup_and_reconstruct(self):
++        q = ~Q(name='t1')
++        path, args, kwargs = q.deconstruct()
++        q2 = Q(*args, **kwargs)
++        self.assert_q_equivalent_filter(q, q2)
++
++    def test_deconstruct_negated_boolean_expression(self):
++        tagged = Tag.objects.filter(category=OuterRef('pk'))
++        q = ~Q(Exists(tagged))
++        path, args, kwargs = q.deconstruct()
++        q2 = Q(*args, **kwargs)
++        qs1 = NamedCategory.objects.filter(q).order_by('pk')
++        qs2 = NamedCategory.objects.filter(q2).order_by('pk')
++        self.assertQuerysetEqual(qs1, qs2, ordered=True)
++
++    def test_deconstruct_or_and_and_with_boolean_expressions(self):
++        tagged = Tag.objects.filter(category=OuterRef('pk'))
++        exists_q = Q(Exists(tagged))
++        lookup_q = Q(name='t1')
++
++        # AND connector: combine and ensure deconstruct/reconstruct works.
++        q_and = exists_q & lookup_q
++        _, args_and, kwargs_and = q_and.deconstruct()
++        q_and2 = Q(*args_and, **kwargs_and)
++        self.assert_q_equivalent_filter(q_and, q_and2)
++
++        # OR connector.
++        q_or = exists_q | lookup_q
++        _, args_or, kwargs_or = q_or.deconstruct()
++        q_or2 = Q(*args_or, **kwargs_or)
++        self.assert_q_equivalent_filter(q_or, q_or2)
++
++    def test_boolean_expression_combined_with_empty_q_does_not_crash(self):
++        tagged = Tag.objects.filter(category=OuterRef('pk'))
++        exists_expr = Exists(tagged)
++        tests = [
++            exists_expr & Q(),
++            Q() & exists_expr,
++            exists_expr | Q(),
++            Q() | exists_expr,
++            Q(exists_expr) & Q(),
++            Q() & Q(exists_expr),
++            Q(exists_expr) | Q(),
++            Q() | Q(exists_expr),
++        ]
++        for conditions in tests:
++            with self.subTest(conditions=conditions):
++                # Applying the condition should not raise errors.
++                list(NamedCategory.objects.filter(conditions))
++
++
++class QBooleanExpressionPickleTests(TestCase):
++    def test_pickle_queryset_filtered_by_q_exists(self):
++        """
++        A queryset filtered with Q(Exists(...)) should be picklable and still
++        usable after unpickling.
++        """
++        import pickle
++
++        cat = NamedCategory.objects.create(name='pc')
++        Tag.objects.create(name='pt', category=cat)
++
++        tagged = Tag.objects.filter(category=OuterRef('pk'))
++        q = Q(Exists(tagged))
++
++        qs = NamedCategory.objects.filter(q)
++        self.assertQuerysetEqual(qs, [cat], ordered=False)
++
++        data = pickle.dumps(qs)
++        qs2 = pickle.loads(data)
++        self.assertQuerysetEqual(qs2, [cat], ordered=False)
++
++    def test_pickle_q_with_boolean_expression_directly(self):
++        """
++        Directly pickle/unpickle Q instances involving boolean expressions and
++        ensure they remain usable in filters.
++        """
++        import pickle
++
++        tagged = Tag.objects.filter(category=OuterRef('pk'))
++        q = Q(Exists(tagged)) | (~Q(name='x') & Q(name__icontains=F('name')))
++
++        data = pickle.dumps(q)
++        q2 = pickle.loads(data)
++
++        # The deserialized Q should be usable in filters without errors.
++        list(NamedCategory.objects.filter(q2))

@@ -1,0 +1,208 @@
+diff --git a/tests/test_extension.py b/tests/test_extension.py
+new file mode 100644
+index 000000000..e6f3969a4
+--- /dev/null
++++ b/tests/test_extension.py
+@@ -0,0 +1,202 @@
++"""
++    test_extension
++    ~~~~~~~~~~~~~~
++
++    Tests for sphinx.extension module and the verify_needs_extensions helper.
++"""
++
++import re
++
++import pytest
++
++from sphinx.errors import VersionRequirementError
++from sphinx.extension import Extension, verify_needs_extensions
++
++
++def test_needs_extensions_basic_behaviour(app):
++    # empty needs_extensions -> nothing happens
++    assert app.config.needs_extensions == {}
++    verify_needs_extensions(app, app.config)
++
++    # needs_extensions fulfilled: numeric-looking versions, required < actual
++    app.config.needs_extensions = {'test.extension': '3.9'}
++    app.extensions['test.extension'] = Extension(
++        'test.extension', 'test.extension', version='3.10'
++    )
++    verify_needs_extensions(app, app.config)
++
++    # needs_extensions not fulfilled: required > actual
++    app.config.needs_extensions = {'test.extension': '3.11'}
++    app.extensions['test.extension'] = Extension(
++        'test.extension', 'test.extension', version='3.10'
++    )
++    with pytest.raises(VersionRequirementError) as excinfo:
++        verify_needs_extensions(app, app.config)
++    # message should mention the extension name and both versions
++    msg = str(excinfo.value)
++    assert 'test.extension' in msg
++    assert '3.11' in msg
++    assert '3.10' in msg
++
++
++def test_needs_extensions_none_config(app):
++    # If needs_extensions is explicitly set to None, it should be ignored.
++    app.config.needs_extensions = None
++    verify_needs_extensions(app, app.config)
++
++
++def test_needs_extensions_equal_version(app):
++    # Required version equal to the loaded one should be accepted.
++    app.config.needs_extensions = {'test.extension': '1.0'}
++    app.extensions['test.extension'] = Extension(
++        'test.extension', 'test.extension', version='1.0'
++    )
++    verify_needs_extensions(app, app.config)
++
++
++def test_needs_extensions_pep440_newer_version(app):
++    # Regression for string comparison vs version comparison.
++    # '0.10.0' is numerically newer than '0.6.0' but is "smaller" as a string.
++    app.config.needs_extensions = {'sphinx_gallery.gen_gallery': '0.6.0'}
++    app.extensions['sphinx_gallery.gen_gallery'] = Extension(
++        'sphinx_gallery.gen_gallery', 'sphinx_gallery.gen_gallery', version='0.10.0'
++    )
++    verify_needs_extensions(app, app.config)
++
++
++@pytest.mark.parametrize(
++    "required, actual",
++    [
++        ("0.6", "0.10"),       # simple 2-part versions
++        ("1.0", "1.0.1"),      # patch increment
++        ("1.0", "1.0.post1"),  # post release is newer
++        ("1.0a1", "1.0"),      # final is newer than alpha
++        ("1.0rc1", "1.0"),     # final is newer than rc
++        ("1.0", "1.0+local"),  # local version segment should not make it older
++    ],
++)
++def test_needs_extensions_pep440_matrix_fulfilled(app, required, actual):
++    app.config.needs_extensions = {'ext.pep440': required}
++    app.extensions['ext.pep440'] = Extension(
++        'ext.pep440', 'ext.pep440', version=actual
++    )
++    verify_needs_extensions(app, app.config)
++
++
++@pytest.mark.parametrize(
++    "required, actual",
++    [
++        ("0.10", "0.6"),       # opposite of main regression
++        ("1.0.1", "1.0"),      # older patch
++        ("1.0.post1", "1.0"),  # older than post release
++        ("1.0", "1.0a1"),      # alpha is older than final
++        ("1.0", "0.9"),        # obvious downgrade
++    ],
++)
++def test_needs_extensions_pep440_matrix_unfulfilled(app, required, actual):
++    app.config.needs_extensions = {'ext.pep440': required}
++    app.extensions['ext.pep440'] = Extension(
++        'ext.pep440', 'ext.pep440', version=actual
++    )
++    with pytest.raises(VersionRequirementError):
++        verify_needs_extensions(app, app.config)
++
++
++def test_needs_extensions_unknown_version(app):
++    # If the extension's version is "unknown version", requirement should fail.
++    app.config.needs_extensions = {'mystery.ext': '1.0'}
++    app.extensions['mystery.ext'] = Extension(
++        'mystery.ext', 'mystery.ext',  # do not pass an explicit version
++    )
++    assert app.extensions['mystery.ext'].version == 'unknown version'
++    with pytest.raises(VersionRequirementError) as excinfo:
++        verify_needs_extensions(app, app.config)
++    assert 'mystery.ext' in str(excinfo.value)
++
++
++def test_needs_extensions_invalid_version_fallback_both_invalid(app):
++    # When both sides are invalid PEP 440 versions, string comparison is used.
++    app.config.needs_extensions = {'ext.invalid': 'v2'}
++    app.extensions['ext.invalid'] = Extension(
++        'ext.invalid', 'ext.invalid', version='v10'
++    )
++    # lexicographically "v2" < "v10" so requirement is fulfilled
++    verify_needs_extensions(app, app.config)
++
++
++def test_needs_extensions_invalid_version_fallback_required_newer(app):
++    # Still in invalid-version mode, but make the required version lexicographically newer.
++    app.config.needs_extensions = {'ext.invalid': 'v10'}
++    app.extensions['ext.invalid'] = Extension(
++        'ext.invalid', 'ext.invalid', version='v2'
++    )
++    # "v10" > "v2" as strings, so requirement not fulfilled
++    with pytest.raises(VersionRequirementError):
++        verify_needs_extensions(app, app.config)
++
++
++def test_needs_extensions_invalid_version_mixed(app):
++    # One side valid, one side invalid -> packaging.version.Version will raise
++    # for the invalid one and code should fall back to string comparison.
++    # In that fallback path the original strings are compared, so here the
++    # requirement is *fulfilled* because '1.0' < 'not-a-version'
++    # lexicographically.
++    app.config.needs_extensions = {'ext.mixed': '1.0'}
++    app.extensions['ext.mixed'] = Extension(
++        'ext.mixed', 'ext.mixed', version='not-a-version'
++    )
++    verify_needs_extensions(app, app.config)
++
++
++def test_needs_extensions_multiple_entries_and_missing_extension(app):
++    # The helper should skip missing extensions with a logged warning,
++    # but still validate the ones that are present.
++    app.config.needs_extensions = {
++        'present.ext': '1.0',
++        'missing.ext': '1.0',
++    }
++    app.extensions['present.ext'] = Extension(
++        'present.ext', 'present.ext', version='2.0'
++    )
++
++    # The present extension fulfills its requirement, and the missing one
++    # should not cause a VersionRequirementError.
++    verify_needs_extensions(app, app.config)
++
++    # As a sanity check, if we now downgrade the present extension,
++    # the same call should fail even though the other one is still missing.
++    app.extensions['present.ext'] = Extension(
++        'present.ext', 'present.ext', version='0.5'
++    )
++    with pytest.raises(VersionRequirementError):
++        verify_needs_extensions(app, app.config)
++
++
++def test_error_message_format_contains_versions(app):
++    # Ensure error message mentions both required and actual versions in a stable way
++    app.config.needs_extensions = {'ext.msg': '2.0'}
++    app.extensions['ext.msg'] = Extension(
++        'ext.msg', 'ext.msg', version='1.0'
++    )
++    with pytest.raises(VersionRequirementError) as excinfo:
++        verify_needs_extensions(app, app.config)
++
++    message = str(excinfo.value)
++    # generic structure check: extension name and both versions present
++    assert 'ext.msg' in message
++    assert '2.0' in message
++    assert '1.0' in message
++    # quick structural smoke test (don't rely on exact full string)
++    assert re.search(r'needs the extension .* at least in version', message)
++
++
++def test_needs_extensions_invalid_version_mixed_required_greater(app):
++    # Mixed valid/invalid: required is valid PEP 440, extension version is invalid.
++    # This triggers the InvalidVersion fallback path and, since '1.0' > '1-blah'
++    # lexicographically, the requirement should be considered unfulfilled.
++    app.config.needs_extensions = {'ext.mixed2': '1.0'}
++    app.extensions['ext.mixed2'] = Extension(
++        'ext.mixed2', 'ext.mixed2', version='1-blah'
++    )
++    with pytest.raises(VersionRequirementError):
++        verify_needs_extensions(app, app.config)

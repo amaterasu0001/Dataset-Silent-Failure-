@@ -1,0 +1,222 @@
+diff --git a/astropy/io/fits/tests/test_card_float_format.py b/astropy/io/fits/tests/test_card_float_format.py
+new file mode 100644
+index 000000000..7bedf07e9
+--- /dev/null
++++ b/astropy/io/fits/tests/test_card_float_format.py
+@@ -0,0 +1,216 @@
++from io import BytesIO
++import pytest
++import warnings
++
++from astropy.io import fits
++from astropy.io.fits.verify import VerifyWarning
++
++
++def _extract_value_str(card_str):
++    """
++    Extract the value substring from a card image string.
++    Assumes the substring follows '= ' and ends before ' / ' or trailing spaces.
++    """
++    eq_idx = card_str.find("=")
++    assert eq_idx != -1, "Card string missing '='"
++    # Skip '= ' (equals and one space)
++    start = eq_idx + 2
++    # End before the comment if present, otherwise before trailing spaces
++    slash_idx = card_str.find(" / ", start)
++    end = slash_idx if slash_idx != -1 else len(card_str)
++    return card_str[start:end].strip()
++
++
++def _extract_comment(card_str):
++    """
++    Extract the comment substring from a card image string,
++    which follows ' / ' until the end, excluding trailing spaces.
++    """
++    idx = card_str.find(" / ")
++    return card_str[idx + 3 :].rstrip() if idx != -1 else ""
++
++
++def test_float_string_representation_no_unnecessary_expansion():
++    """
++    Ensure short float representations from Python are preserved, avoiding comment truncation.
++    Regression coverage for the reported cases in PR description.
++    """
++    k = "SHORTKEY"
++    com = "short comment"
++
++    # Values that used to be expanded unnecessarily
++    for val, expected in [
++        (0.009125, "0.009125"),
++        (8.95, "8.95"),
++        (-99.9, "-99.9"),
++        (1.0, "1.0"),  # decimal point preserved
++    ]:
++        c = fits.Card(k, val, com)
++        s = str(c)
++        # Ensure the extracted value matches expected and is short
++        value_str = _extract_value_str(s)
++        assert value_str == expected
++        assert len(value_str) <= 20
++        # Ensure the comment is preserved fully
++        assert _extract_comment(s) == com
++
++
++@pytest.mark.parametrize(
++    "val, exp_suffix",
++    [
++        (1e-9, "E-09"),
++        (1e-20, "E-20"),
++        (1e+20, "E+20"),
++        (1.2345678901234567e+308, "E+308"),
++        (9.876543210123456e-300, "E-300"),
++    ],
++)
++def test_scientific_notation_uppercase_and_limit(val, exp_suffix):
++    """
++    Ensure scientific notation uses uppercase 'E' and value string is capped at 20 chars.
++    Also verify that the exponent part is preserved if truncation occurs.
++    """
++    k = "SCINOTE"
++    com = "c"
++    c = fits.Card(k, val, com)
++    s = str(c)
++    value_str = _extract_value_str(s)
++
++    # Uppercase 'E' must be present for scientific notation and lowercase 'e' absent.
++    assert "E" in value_str
++    assert "e" not in value_str
++
++    # Value must be at most 20 characters
++    assert len(value_str) <= 20
++
++    # Exponent part must be preserved exactly
++    assert value_str.endswith(exp_suffix)
++
++
++def test_scientific_notation_mantissa_truncation_preserves_exponent():
++    """
++    For very long scientific notation strings, verify mantissa is truncated to meet the 20-char limit
++    while the exponent remains intact.
++    """
++    k = "SCIMANT"
++    com = "c"
++    val = 1.2345678901234567e+308
++    c = fits.Card(k, val, com)
++    s = str(c)
++    value_str = _extract_value_str(s)
++
++    assert value_str.endswith("E+308")
++    assert value_str.startswith("1.")
++    assert len(value_str) <= 20
++
++    # Ensure the comment remains intact
++    assert _extract_comment(s) == com
++
++
++def test_comment_not_truncated_for_short_values_no_warning():
++    """
++    When the float value string is short, the comment should not be truncated and
++    no VerifyWarning should be raised.
++    """
++    k = "SHORTKEY"
++    com = "short comment"
++    val = 0.009125
++
++    # No warning expected and comment should be preserved fully
++    with warnings.catch_warnings(record=True) as rec:
++        warnings.simplefilter("always", VerifyWarning)
++        c = fits.Card(k, val, com)
++    # No VerifyWarning emitted
++    assert not any(isinstance(w.message, VerifyWarning) for w in rec)
++
++    s = str(c)
++    assert _extract_value_str(s) == "0.009125"
++    assert _extract_comment(s) == com
++
++
++def test_value_field_limit_enforced_even_without_comment():
++    """
++    If there is no comment, the float value string should still be at most 20 characters.
++    """
++    k = "VALUELIM"
++    val = 9.876543210123456e-300  # long scientific representation
++    c = fits.Card(k, val)
++    value_str = _extract_value_str(str(c))
++    assert len(value_str) <= 20
++    assert "E" in value_str and "e" not in value_str
++
++
++def test_non_hierarch_keyword_behavior():
++    """
++    Verify similar behavior for non-HIERARCH keywords regarding float formatting,
++    uppercase 'E', and value string length limits.
++    """
++    k = "FLOATFMT"
++    com = "standard keyword behavior"
++
++    # A value that uses scientific notation
++    val = 1e-30
++    c = fits.Card(k, val, com)
++    s = str(c)
++    value_str = _extract_value_str(s)
++    assert "E" in value_str and "e" not in value_str
++    assert len(value_str) <= 20
++
++    # A value that should not require scientific notation and stays short
++    val2 = 12.375
++    c2 = fits.Card(k, val2, com)
++    s2 = str(c2)
++    value_str2 = _extract_value_str(s2)
++    assert value_str2 == "12.375"
++    assert len(value_str2) <= 20
++    # Comment preserved
++    assert _extract_comment(s2) == com
++
++
++def test_round_trip_preserves_value_for_short_reprs():
++    """
++    Writing a header with short float representations should preserve the value upon reading.
++    """
++    hdr = fits.Header()
++    hdr["HIERARCH SHORT VAL"] = (0.009125, "short float")
++    hdr["FLOATFMT"] = (8.95, "short float 2")
++    # Write to an in-memory buffer
++    hdu = fits.PrimaryHDU()
++    hdu.header.extend(hdr.cards)
++    buff = fits.HDUList([hdu])
++    bio = BytesIO()
++    buff.writeto(bio)
++    bio.seek(0)
++    hdul = fits.HDUList.fromfile(bio)
++    h = hdul[0].header
++    assert h["HIERARCH SHORT VAL"] == 0.009125
++    assert h.comments["HIERARCH SHORT VAL"] == "short float"
++    assert h["FLOATFMT"] == 8.95
++    assert h.comments["FLOATFMT"] == "short float 2"
++
++
++def test_fixed_point_long_value_truncated_no_scientific():
++    """
++    Exercise the branch where the float string has no 'E' and exceeds 20 chars,
++    so it is truncated to 20 characters. Use a float subclass to provide a long
++    fixed-point representation without scientific notation.
++    """
++    class LongStrFloat(float):
++        def __new__(cls, x=0.0):
++            return super().__new__(cls, x)
++
++        def __str__(self):
++            # 0. + 35 digits ensures > 20 chars without scientific notation
++            return "0." + "1234567890" * 3 + "12345"
++
++    k = "FIXEDVAL"  # 8 characters, avoid HIERARCH warning
++    com = "c"
++    val = LongStrFloat(0.0)
++    c = fits.Card(k, val, com)
++    s = str(c)
++    value_str = _extract_value_str(s)
++    # Ensure no scientific notation and enforcement of 20-char cap
++    assert "E" not in value_str and "e" not in value_str
++    assert len(value_str) <= 20
++    # Comment preserved
++    assert _extract_comment(s) == com

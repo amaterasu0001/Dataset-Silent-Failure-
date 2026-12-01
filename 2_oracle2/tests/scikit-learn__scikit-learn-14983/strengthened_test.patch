@@ -1,0 +1,163 @@
+diff --git a/sklearn/model_selection/tests/test_repeated_cv_repr.py b/sklearn/model_selection/tests/test_repeated_cv_repr.py
+new file mode 100644
+index 000000000..d16b98333
+--- /dev/null
++++ b/sklearn/model_selection/tests/test_repeated_cv_repr.py
+@@ -0,0 +1,157 @@
++import numpy as np
++import pytest
++
++from sklearn.model_selection import RepeatedKFold, RepeatedStratifiedKFold
++
++
++@pytest.mark.parametrize("RepeatedCV", [RepeatedKFold, RepeatedStratifiedKFold])
++def test_repeated_cv_repr_defaults_show_all_key_params(RepeatedCV):
++    """Default repr should expose core configuration parameters.
++
++    This targets the original bug where repr fell back to a low-level object repr.
++    We avoid strict ordering or exact full-string matching and only assert that
++    the essential parameters and class name are present with expected defaults.
++    """
++    cv = RepeatedCV()
++    r = repr(cv)
++
++    # Not the default object repr
++    assert "object at 0x" not in r
++
++    # Class name present
++    assert cv.__class__.__name__ in r
++
++    # Presence of essential parameters with default values
++    assert "n_splits=5" in r
++    assert "n_repeats=10" in r
++    assert "random_state=None" in r
++
++    # Basic structure
++    assert r.startswith(cv.__class__.__name__ + "(")
++    assert r.endswith(")")
++
++
++@pytest.mark.parametrize("RepeatedCV", [RepeatedKFold, RepeatedStratifiedKFold])
++@pytest.mark.parametrize("random_state", [0, 123, np.random.RandomState(42)])
++def test_repeated_cv_repr_respects_explicit_parameters(RepeatedCV, random_state):
++    """repr must reflect explicitly provided parameters.
++
++    This verifies that parameters stored via cvargs, such as n_splits,
++    n_repeats and random_state, are surfaced through the custom __repr__.
++    """
++    n_splits = 7
++    n_repeats = 3
++    cv = RepeatedCV(n_splits=n_splits, n_repeats=n_repeats, random_state=random_state)
++    r = repr(cv)
++
++    # Basic structure checks
++    assert r.startswith(cv.__class__.__name__ + "(")
++    assert r.endswith(")")
++
++    # Check core parameter values appear
++    assert f"n_splits={n_splits}" in r
++    assert f"n_repeats={n_repeats}" in r
++
++    # random_state=int should be shown with that value
++    if isinstance(random_state, (int, np.integer)):
++        assert f"random_state={int(random_state)}" in r
++    else:
++        # For RandomState, just ensure the field is present and not rendered as None
++        assert "random_state=" in r
++        assert "random_state=None" not in r
++from sklearn.model_selection._split import _build_repr
++
++
++def test_internal_build_repr_handles_object_init():
++    """_build_repr should handle classes whose __init__ is object.__init__.
++
++    In this case, there are no constructor parameters to display, and the repr
++    should be simply 'ClassName()'. This exercises the branch where args = [].
++    """
++    class Dummy:
++        pass
++
++    obj = Dummy()
++    assert _build_repr(obj) == "Dummy()"
++
++def test_internal_build_repr_includes_zero_values():
++    """_build_repr must include zero-valued numeric parameters in repr.
++
++    This targets a potential bug where zero values might be wrongly omitted.
++    It also exercises handling of numpy scalar zeros.
++    """
++    class DummyWithZero:
++        def __init__(self, a=0, b=1, c=np.int64(0), flag=False, random_state=0):
++            # Ensure attributes match constructor params so _build_repr can fetch them
++            self.a = a
++            self.b = b
++            self.c = c
++            self.flag = flag
++            self.random_state = random_state
++
++    obj = DummyWithZero()
++    r = _build_repr(obj)
++    # Basic structure
++    assert r.startswith("DummyWithZero(") and r.endswith(")")
++    # Zero-valued numeric parameters must be included
++    assert "a=0" in r
++    assert "c=0" in r
++    # Non-zero numeric and boolean should also be present
++    assert "b=1" in r
++    assert "flag=False" in r
++    # Zero-valued random_state should be included and not omitted
++    assert "random_state=0" in r
++import warnings
++
++def test_internal_build_repr_ignores_non_deprecation_warnings():
++    """_build_repr must not drop parameters when a non-deprecation warning is raised.
++
++    Accessing a parameter while building repr may emit warnings. Only DeprecationWarning
++    should cause the parameter to be hidden from repr. UserWarning and other warnings
++    must not suppress the parameter.
++    """
++    from sklearn.model_selection._split import _build_repr
++
++    class DummyWarn:
++        def __init__(self, x=1, y=2):
++            # store backing fields
++            self._x = x
++            self.y = y
++
++        @property
++        def x(self):
++            # Emit a non-deprecation warning during attribute access
++            warnings.warn("non-deprecation access warning", UserWarning)
++            return self._x
++
++    obj = DummyWarn()
++    r = _build_repr(obj)
++
++    # Both parameters should be included; specifically, x must not be suppressed
++    # due to the non-deprecation warning.
++    assert r.startswith("DummyWarn(") and r.endswith(")")
++    assert "x=1" in r
++    assert "y=2" in r
++def test_internal_build_repr_non_deprecation_warnings_do_not_suppress_when_recorded():
++    """Even when non-deprecation warnings are recorded, parameters must not be suppressed."""
++    import warnings
++    from sklearn.model_selection._split import _build_repr
++
++    class DummyWarnRecorded:
++        def __init__(self, x=1, y=2):
++            self._x = x
++            self.y = y
++
++        @property
++        def x(self):
++            warnings.warn("non-deprecation access warning", UserWarning)
++            return self._x
++
++    with warnings.catch_warnings():
++        warnings.simplefilter("always", UserWarning)
++        obj = DummyWarnRecorded()
++        r = _build_repr(obj)
++
++    assert r.startswith("DummyWarnRecorded(") and r.endswith(")")
++    assert "x=1" in r
++    assert "y=2" in r

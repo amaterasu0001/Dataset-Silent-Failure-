@@ -1,0 +1,111 @@
+diff --git a/tests/user_commands/management/commands/outputwrapper.py b/tests/user_commands/management/commands/outputwrapper.py
+new file mode 100644
+index 0000000000..bafc30d128
+--- /dev/null
++++ b/tests/user_commands/management/commands/outputwrapper.py
+@@ -0,0 +1,8 @@
++from django.core.management.base import BaseCommand
++
++
++class Command(BaseCommand):
++    def handle(self, **options):
++        self.stdout.write('Working...')
++        self.stdout.flush()
++        self.stdout.write('OK')
+diff --git a/tests/user_commands/management/commands/outputwrapper_err.py b/tests/user_commands/management/commands/outputwrapper_err.py
+new file mode 100644
+index 0000000000..b39d2fd440
+--- /dev/null
++++ b/tests/user_commands/management/commands/outputwrapper_err.py
+@@ -0,0 +1,8 @@
++from django.core.management.base import BaseCommand
++
++
++class Command(BaseCommand):
++    def handle(self, **options):
++        self.stderr.write('ErrWorking...')
++        self.stderr.flush()
++        self.stderr.write('ErrOK')
+diff --git a/tests/user_commands/management/commands/outputwrapper_multi.py b/tests/user_commands/management/commands/outputwrapper_multi.py
+new file mode 100644
+index 0000000000..4a0325f26a
+--- /dev/null
++++ b/tests/user_commands/management/commands/outputwrapper_multi.py
+@@ -0,0 +1,13 @@
++from django.core.management.base import BaseCommand
++
++
++class Command(BaseCommand):
++    def handle(self, **options):
++        # Multiple flushes on stdout to ensure forwarding occurs and no-ops otherwise.
++        self.stdout.write('X')
++        self.stdout.flush()
++        self.stdout.flush()
++        self.stdout.write('Y')
++        # Also exercise stderr flush once.
++        self.stderr.write('Z')
++        self.stderr.flush()
+diff --git a/tests/user_commands/test_outputwrapper_flush.py b/tests/user_commands/test_outputwrapper_flush.py
+new file mode 100644
+index 0000000000..520bcf11e8
+--- /dev/null
++++ b/tests/user_commands/test_outputwrapper_flush.py
+@@ -0,0 +1,58 @@
++from io import StringIO
++from unittest import mock
++
++from django.core import management
++from django.test import SimpleTestCase, override_settings
++
++
++@override_settings(
++    INSTALLED_APPS=[
++        'django.contrib.auth',
++        'django.contrib.contenttypes',
++        'user_commands',
++    ],
++)
++class OutputWrapperFlushTests(SimpleTestCase):
++    def test_stdout_flush_calls_underlying(self):
++        out = StringIO()
++        with mock.patch.object(out, 'flush') as mocked_flush:
++            management.call_command('outputwrapper', stdout=out)
++        self.assertIn('Working...', out.getvalue())
++        self.assertTrue(mocked_flush.called)
++
++    def test_stderr_flush_calls_underlying(self):
++        err = StringIO()
++        with mock.patch.object(err, 'flush') as mocked_flush:
++            management.call_command('outputwrapper_err', stderr=err, stdout=StringIO())
++        self.assertIn('ErrWorking...', err.getvalue())
++        self.assertTrue(mocked_flush.called)
++
++    def test_flush_on_stream_without_flush_attribute(self):
++        class NoFlushIO:
++            def __init__(self):
++                self._buf = ''
++            def write(self, s):
++                self._buf += s
++            def getvalue(self):
++                return self._buf
++        out = NoFlushIO()
++        management.call_command('outputwrapper', stdout=out)
++        self.assertIn('Working...', out.getvalue())
++        self.assertIn('OK', out.getvalue())
++
++    def test_flush_exception_propagates(self):
++        out = StringIO()
++        with mock.patch.object(out, 'flush', side_effect=RuntimeError('boom')):
++            with self.assertRaises(RuntimeError):
++                management.call_command('outputwrapper', stdout=out)
++
++    def test_multiple_flush_calls_do_not_fail_and_are_forwarded(self):
++        out = StringIO()
++        err = StringIO()
++        with mock.patch.object(out, 'flush') as mocked_stdout_flush, mock.patch.object(err, 'flush') as mocked_stderr_flush:
++            management.call_command('outputwrapper_multi', stdout=out, stderr=err)
++        self.assertIn('X', out.getvalue())
++        self.assertIn('Y', out.getvalue())
++        self.assertIn('Z', err.getvalue())
++        self.assertGreaterEqual(mocked_stdout_flush.call_count, 2)
++        self.assertGreaterEqual(mocked_stderr_flush.call_count, 1)

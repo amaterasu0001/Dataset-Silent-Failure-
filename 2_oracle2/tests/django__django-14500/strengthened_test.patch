@@ -1,0 +1,203 @@
+diff --git a/tests/migrations/test_migrations_squashed_only/0001_squashed_0002.py b/tests/migrations/test_migrations_squashed_only/0001_squashed_0002.py
+new file mode 100644
+index 0000000000..1ba7f45e41
+--- /dev/null
++++ b/tests/migrations/test_migrations_squashed_only/0001_squashed_0002.py
+@@ -0,0 +1,32 @@
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    replaces = [
++        ("migrations", "0001_initial"),
++        ("migrations", "0002_second"),
++    ]
++
++    operations = [
++
++        migrations.CreateModel(
++            "Author",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("name", models.CharField(max_length=255)),
++                ("slug", models.SlugField(null=True)),
++                ("age", models.IntegerField(default=0)),
++                ("rating", models.IntegerField(default=0)),
++            ],
++        ),
++
++        migrations.CreateModel(
++            "Book",
++            [
++                ("id", models.AutoField(primary_key=True)),
++                ("author", models.ForeignKey("migrations.Author", models.SET_NULL, null=True)),
++            ],
++        ),
++
++    ]
+diff --git a/tests/migrations/test_migrations_squashed_only/__init__.py b/tests/migrations/test_migrations_squashed_only/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/tests/migrations/test_squashed_unapply.py b/tests/migrations/test_squashed_unapply.py
+new file mode 100644
+index 0000000000..7ce59ba5a1
+--- /dev/null
++++ b/tests/migrations/test_squashed_unapply.py
+@@ -0,0 +1,156 @@
++from django.db import connection
++from django.db.migrations.executor import MigrationExecutor
++from django.db.migrations.recorder import MigrationRecorder
++from django.test import override_settings
++
++from .test_base import MigrationTestBase
++
++
++class SquashedUnapplyTests(MigrationTestBase):
++    """
++    Tests ensuring that unapplying a squashed migration records both the
++    squashed migration and all of its replaced migrations as unapplied.
++    """
++
++    @override_settings(MIGRATION_MODULES={"migrations": "migrations.test_migrations_squashed"})
++    def test_unapply_records_squashed_and_replaced_after_direct_apply(self):
++        """
++        Applying a squashed migration directly and then unapplying should
++        mark the squashed migration and all replaced migrations as unapplied.
++        """
++        executor = MigrationExecutor(connection)
++        # Apply squashed migration directly.
++        executor.migrate([("migrations", "0001_squashed_0002")])
++        try:
++            self.assertIn(
++                ("migrations", "0001_squashed_0002"),
++                executor.recorder.applied_migrations(),
++            )
++        finally:
++            # Unapply back to zero (real unapply).
++            executor.loader.build_graph()
++            executor.migrate([("migrations", None)])
++
++        # After unapply, neither the squashed nor replaced migrations should be applied.
++        recorder = MigrationRecorder(connection)
++        applied = recorder.applied_migrations()
++        self.assertNotIn(("migrations", "0001_squashed_0002"), applied)
++        self.assertNotIn(("migrations", "0001_initial"), applied)
++        self.assertNotIn(("migrations", "0002_second"), applied)
++
++    @override_settings(MIGRATION_MODULES={"migrations": "migrations.test_migrations_squashed"})
++    def test_unapply_records_when_replaced_pre_applied_and_squashed_marked(self):
++        """
++        If the replaced migrations were already applied and the squashed migration
++        is marked applied (no-op), a fake unapply should still record the squashed
++        and all replaced migrations as unapplied.
++        """
++        recorder = MigrationRecorder(connection)
++        # Simulate replaced migrations already applied.
++        recorder.record_applied("migrations", "0001_initial")
++        recorder.record_applied("migrations", "0002_second")
++
++        executor = MigrationExecutor(connection)
++        # Mark the squashed migration as applied (no schema changes performed).
++        executor.migrate([("migrations", "0001_squashed_0002")])
++        self.assertIn(
++            ("migrations", "0001_squashed_0002"),
++            executor.recorder.applied_migrations(),
++        )
++
++        # Fake unapply to avoid schema modifications (since nothing was applied).
++        executor.loader.build_graph()
++        executor.migrate([("migrations", None)], fake=True)
++
++        applied = executor.recorder.applied_migrations()
++        # All should be recorded as unapplied.
++        self.assertNotIn(("migrations", "0001_squashed_0002"), applied)
++        self.assertNotIn(("migrations", "0001_initial"), applied)
++        self.assertNotIn(("migrations", "0002_second"), applied)
++
++    @override_settings(MIGRATION_MODULES={"migrations": "migrations.test_migrations_squashed"})
++    def test_fake_unapply_records_but_keeps_schema_then_real_unapply_cleans(self):
++        """
++        Fake unapply should record both squashed and replaced migrations as unapplied
++        without touching the schema. Re-marking the squashed as applied (fake) and then
++        unapplying for real should clean up the schema.
++        """
++        executor = MigrationExecutor(connection)
++        # Apply squashed migration (creates schema).
++        executor.migrate([("migrations", "0001_squashed_0002")])
++        self.assertTableExists("migrations_author")
++        self.assertTableExists("migrations_book")
++
++        # Fake unapply: records cleared, schema remains.
++        executor.loader.build_graph()
++        executor.migrate([("migrations", None)], fake=True)
++
++        applied = executor.recorder.applied_migrations()
++        self.assertNotIn(("migrations", "0001_squashed_0002"), applied)
++        self.assertNotIn(("migrations", "0001_initial"), applied)
++        self.assertNotIn(("migrations", "0002_second"), applied)
++        # Schema should still exist after fake unapply.
++        self.assertTableExists("migrations_author")
++        self.assertTableExists("migrations_book")
++
++        # Re-mark squashed as applied (fake) so that a real unapply can drop schema.
++        executor.loader.build_graph()
++        executor.migrate([("migrations", "0001_squashed_0002")], fake=True)
++        executor.loader.build_graph()
++        executor.migrate([("migrations", None)])
++
++        # Schema cleaned up.
++        self.assertTableNotExists("migrations_author")
++        self.assertTableNotExists("migrations_book")
++
++    @override_settings(MIGRATION_MODULES={"migrations": "migrations.test_migrations_squashed_complex"})
++    def test_unapply_complex_squashed_records_all_replaced(self):
++        """
++        Unapplying a complex squashed migration records the squashed and all
++        of its replaced migrations as unapplied.
++        """
++        executor = MigrationExecutor(connection)
++        # Apply the complex squashed migration.
++        executor.migrate([("migrations", "3_squashed_5")])
++        try:
++            self.assertIn(
++                ("migrations", "3_squashed_5"),
++                executor.recorder.applied_migrations(),
++            )
++        finally:
++            executor.loader.build_graph()
++            executor.migrate([("migrations", None)], fake=True)
++
++        # After unapply, ensure squashed and all replaced are unapplied.
++        applied = MigrationRecorder(connection).applied_migrations()
++        for name in ("3_squashed_5", "3_auto", "4_auto", "5_auto"):
++            self.assertNotIn(("migrations", name), applied)
++
++
++class SquashedUnapplyMissingReplacedTests(MigrationTestBase):
++    @override_settings(MIGRATION_MODULES={"migrations": "migrations.test_migrations_squashed_only"})
++    def test_unapply_records_squashed_when_replaced_missing(self):
++        """
++        Unapplying a squashed migration should record the squashed migration
++        as unapplied even when the replaced migration files are absent from disk.
++        This ensures behavior doesn't depend on loader.disk_migrations content.
++        """
++        executor = MigrationExecutor(connection)
++        # Apply squashed migration even though replaced files aren't present.
++        executor.migrate([("migrations", "0001_squashed_0002")])
++        self.assertIn(
++            ("migrations", "0001_squashed_0002"),
++            executor.recorder.applied_migrations(),
++        )
++
++        # Unapply back to zero (real unapply).
++        executor.loader.build_graph()
++        executor.migrate([("migrations", None)])
++
++        # Squashed migration must be recorded as unapplied regardless of replaced files' presence.
++        applied = MigrationRecorder(connection).applied_migrations()
++        self.assertNotIn(("migrations", "0001_squashed_0002"), applied)
++
++        # Schema should be cleaned up after real unapply.
++        self.assertTableNotExists("migrations_author")
++        self.assertTableNotExists("migrations_book")

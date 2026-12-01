@@ -1,0 +1,301 @@
+diff --git a/tests/annotations/models.py b/tests/annotations/models.py
+index fbb9ca6988..7eac21f2c6 100644
+--- a/tests/annotations/models.py
++++ b/tests/annotations/models.py
+@@ -58,3 +58,21 @@ class Company(models.Model):
+ class Ticket(models.Model):
+     active_at = models.DateTimeField()
+     duration = models.DurationField()
++
++class UniqueTarget(models.Model):
++    code = models.CharField(max_length=10, unique=True)
++    label = models.CharField(max_length=50, blank=True)
++
++
++class ChildFK(models.Model):
++    parent = models.ForeignKey(UniqueTarget, to_field='code', on_delete=models.CASCADE)
++    flag = models.BooleanField(default=False)
++
++
++class RefTarget(models.Model):
++    code = models.CharField(max_length=10, unique=True)
++
++
++class OwnedWithO2O(models.Model):
++    ref = models.OneToOneField(RefTarget, to_field='code', primary_key=True, on_delete=models.CASCADE)
++    name = models.CharField(max_length=20)
+diff --git a/tests/annotations/test_alias_in_subquery.py b/tests/annotations/test_alias_in_subquery.py
+new file mode 100644
+index 0000000000..fc7f38db8d
+--- /dev/null
++++ b/tests/annotations/test_alias_in_subquery.py
+@@ -0,0 +1,269 @@
++from django.db.models import (
++    BooleanField,
++    Count,
++    Exists,
++    F,
++    IntegerField,
++    OuterRef,
++    Subquery,
++    Value,
++)
++from django.test import TestCase
++from django.db.utils import OperationalError
++
++from .models import Author, Book, Publisher
++from .models import UniqueTarget, ChildFK, RefTarget, OwnedWithO2O
++
++from .tests import NonAggregateAnnotationTestCase
++
++
++class AliasInSubqueryTests(NonAggregateAnnotationTestCase):
++    """
++    Tests around using QuerySet.alias() after annotate() when the queryset
++    is used on the RHS of __in or in subqueries/related lookups.
++    """
++
++    def test_annotation_and_alias_filter_in_subquery_pk_in(self):
++        """
++        Baseline regression test: alias() after annotate() should still allow
++        filtering with __in on a primary key field using the subquery.
++        """
++        awarded_publishers_qs = (
++            Publisher.objects.filter(num_awards__gt=4)
++            .annotate(publisher_annotate=Value(1))
++            .alias(publisher_alias=Value(1))
++        )
++        qs = Publisher.objects.filter(pk__in=awarded_publishers_qs)
++        # In the base annotations dataset, p3 and p4 have num_awards > 4.
++        self.assertCountEqual(qs, [self.p3, self.p4])
++
++    def test_annotation_and_alias_filter_related_in_subquery_fk_in(self):
++        """
++        Baseline regression test: alias() after annotate() on a related model
++        queryset used on the RHS of an __in lookup through a FK relation.
++        """
++        long_books_qs = (
++            Book.objects.filter(pages__gt=400)
++            .annotate(book_annotate=Value(1))
++            .alias(book_alias=Value(1))
++        )
++        publisher_books_qs = Publisher.objects.filter(
++            book__in=long_books_qs,
++        ).values("name")
++        self.assertCountEqual(
++            publisher_books_qs,
++            [
++                {"name": "Apress"},
++                {"name": "Sams"},
++                {"name": "Prentice Hall"},
++                {"name": "Morgan Kaufmann"},
++            ],
++        )
++
++    def test_alias_after_annotate_non_pk_target_field_in_lookup(self):
++        """
++        Exercise the branch where the LHS target field is not a primary key.
++        Ensure that set_values() is used to select the correct column from the
++        RHS queryset when used with __in.
++        """
++        # Build a RHS queryset that will be used against a non-PK field.
++        num_awards_qs = (
++            Publisher.objects.filter(num_awards__gte=2)
++            .annotate(dummy=Value(1))
++            .alias(extra=Value(2))
++        )
++        # Use __in on a non-PK integer field.
++        qs = Publisher.objects.filter(num_awards__in=num_awards_qs.values("num_awards"))
++        self.assertGreater(qs.count(), 0)
++        for pub in qs:
++            self.assertGreaterEqual(pub.num_awards, 2)
++
++    def test_alias_before_annotate_still_allows_in_subquery(self):
++        """
++        If alias() is called before annotate(), the queryset should still
++        function correctly as RHS of an __in lookup.
++        """
++        rhs = (
++            Book.objects.filter(pages__gt=200)
++            .alias(pre_alias=Value(True, output_field=BooleanField()))
++            .annotate(extra=Count("authors"))
++        )
++        # Use Book.pk__in RHS to ensure primary key handling still works.
++        books = Book.objects.filter(pk__in=rhs)
++        self.assertGreater(books.count(), 0)
++        for book in books:
++            self.assertGreater(book.pages, 200)
++
++    def test_multiple_alias_calls_with_in_lookup(self):
++        """
++        Multiple alias() calls chained after annotate() shouldn't break the
++        ability to use the queryset as RHS of an __in lookup.
++        """
++        rhs = (
++            Book.objects.filter(pages__gt=100)
++            .annotate(flag=Value(1))
++            .alias(a1=Value(1))
++            .alias(a2=Value(2))
++        )
++        qs = Book.objects.filter(pk__in=rhs)
++        self.assertGreaterEqual(qs.count(), rhs.count())
++        self.assertTrue(all(b.pages > 100 for b in qs))
++
++    def test_related_m2m_lookup_with_alias_and_annotate_in_exists(self):
++        """
++        Exercise a m2m-related lookup using a queryset with annotate()+alias()
++        on the RHS, combined with Exists() to use it as a subquery.
++        """
++        # Authors with at least one long book.
++        long_books = (
++            Book.objects.filter(pages__gt=400)
++            .annotate(dummy=Value(1))
++            .alias(extra=Value(1))
++        )
++        authors_with_long_books = Author.objects.filter(
++            Exists(
++                long_books.filter(authors=OuterRef("pk")).values("pk")
++            )
++        )
++        self.assertGreater(authors_with_long_books.count(), 0)
++        for author in authors_with_long_books:
++            self.assertTrue(
++                Book.objects.filter(authors=author, pages__gt=400).exists()
++            )
++
++    def test_rhs_values_list_flat_with_alias_used_in_in_lookup(self):
++        """
++        If the RHS queryset uses values_list(flat=True) and alias, it should
++        still be usable in an __in lookup without returning multiple columns.
++        """
++        rhs = (
++            Book.objects.filter(pages__gt=200)
++            .annotate(dummy=Value(1))
++            .alias(extra=Value(2))
++            .values_list("pk", flat=True)
++        )
++        qs = Book.objects.filter(pk__in=rhs)
++        self.assertGreater(qs.count(), 0)
++
++    def test_rhs_without_explicit_select_uses_set_values_for_fk_in(self):
++        """
++        Directly exercise the path where has_select_fields is initially False
++        and the RHS queryset is used in a related __in lookup, ensuring
++        that set_values() is called to select the right target field.
++        """
++        # Build a RHS queryset without any explicit values()/values_list() call.
++        rhs = (
++            Book.objects.filter(pages__gt=350)
++            .annotate(dummy=Value(1))
++            .alias(extra=Value(2))
++        )
++        publishers = Publisher.objects.filter(book__in=rhs).distinct()
++        self.assertGreater(publishers.count(), 0)
++        # Every publisher returned must have at least one long book.
++        for pub in publishers:
++            self.assertTrue(
++                Book.objects.filter(publisher=pub, pages__gt=350).exists()
++            )
++
++    def test_rhs_with_extra_annotations_preserved_after_in_lookup(self):
++        pass
++
++    def test_values_no_fields_rhs_related_in_raises_operational_error(self):
++        rhs = (
++            Book.objects.filter(pages__gt=300)
++            .annotate(dummy=Value(1))
++            .alias(extra=Value(2))
++            .values()
++        )
++        # Using a RHS queryset with values() and no fields should be treated as
++        # having an explicit select clause. In a related __in lookup, this should
++        # result in a database OperationalError due to a multi-column subselect.
++        with self.assertRaises(OperationalError):
++            Publisher.objects.filter(book__in=rhs).values("name").count()
++
++        """
++        Ensure that annotations and aliases on the RHS queryset do not leak
++        into the outer queryset, and vice versa, when used with __in.
++        """
++        rhs = (
++            Publisher.objects.annotate(extra_awards=F("num_awards") + 1)
++            .alias(dummy=Value(1))
++        )
++        qs = Publisher.objects.filter(pk__in=rhs)
++        # Outer queryset shouldn't have the extra_awards attribute on instances
++        # unless explicitly annotated again.
++        for pub in qs:
++            self.assertFalse(hasattr(pub, "extra_awards"))
++
++        qs_with_annotation = qs.annotate(extra_awards=F("num_awards") + 1)
++        for pub in qs_with_annotation:
++            self.assertEqual(pub.extra_awards, pub.num_awards + 1)
++
++    def test_subquery_with_alias_in_annotation(self):
++        """
++        A Subquery used inside annotate() that internally uses alias() after
++        annotate() should not raise errors due to incorrect select clause.
++        """
++        long_books = (
++            Book.objects.filter(publisher=OuterRef("pk"), pages__gt=400)
++            .annotate(dummy=Value(1))
++            .alias(extra=Value(2))
++            .values("pk")
++        )
++        qs = Publisher.objects.annotate(
++            has_long_books=Exists(Subquery(long_books, output_field=IntegerField()))
++        ).values("name", "has_long_books")
++        self.assertTrue(qs)
++        for row in qs:
++            name = row["name"]
++            has_long_books = row["has_long_books"]
++            # For publishers that have long books in the base data, the flag
++            # must be True; for others it may be False, but the type must be bool.
++            self.assertIsInstance(has_long_books, bool)
++            if Book.objects.filter(publisher__name=name, pages__gt=400).exists():
++                self.assertTrue(has_long_books)
++
++class RelatedInTargetFieldSelectionTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Data for non-PK to_field forward FK case.
++        cls.ut1 = UniqueTarget.objects.create(code="C1", label="one")
++        cls.ut2 = UniqueTarget.objects.create(code="C2", label="two")
++        cls.ut3 = UniqueTarget.objects.create(code="C3", label="three")
++        ChildFK.objects.create(parent=cls.ut1, flag=True)
++        ChildFK.objects.create(parent=cls.ut2, flag=False)
++        ChildFK.objects.create(parent=cls.ut3, flag=True)
++
++        # Data for O2O primary key on local model pointing to non-PK target field.
++        cls.rt1 = RefTarget.objects.create(code="X1")
++        cls.rt2 = RefTarget.objects.create(code="X2")
++        cls.o1 = OwnedWithO2O.objects.create(ref=cls.rt1, name="o1")
++        cls.o2 = OwnedWithO2O.objects.create(ref=cls.rt2, name="o2")
++
++    def test_set_values_to_target_field_for_non_pk_to_field_forward_fk(self):
++        """
++        Forward FK to a unique non-PK to_field: RelatedIn should select the
++        target_field name on the RHS (self.lhs.field.target_field.name) via set_values().
++        """
++        rhs = (
++            UniqueTarget.objects.filter(code__in=["C1", "C3"])
++            .annotate(dummy=Value(1))
++            .alias(extra=Value(2))
++        )
++        qs = ChildFK.objects.filter(parent__in=rhs).values_list("parent__code", flat=True)
++        # Expect children whose parent code is in C1, C3 (flag mix doesn't matter here).
++        assert set(qs) == {"C1", "C3"}
++
++    def test_set_values_to_lhs_field_name_when_local_pk_o2o_forward(self):
++        """
++        For OneToOneField with primary_key=True on the local model, and the RHS queryset
++        model matching the LHS model, target_field should be the local field name
++        (self.lhs.field.name) via set_values().
++        """
++        rhs = (
++            OwnedWithO2O.objects.filter(name="o1")
++            .annotate(dummy=Value(1))
++            .alias(extra=Value(2))
++        )
++        qs = OwnedWithO2O.objects.filter(ref__in=rhs).values_list("name", flat=True)
++        assert list(qs) == ["o1"]

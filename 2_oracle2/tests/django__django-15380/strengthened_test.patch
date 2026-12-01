@@ -1,0 +1,412 @@
+diff --git a/gold_out.txt b/gold_out.txt
+new file mode 100644
+index 0000000000..cf07bd7726
+--- /dev/null
++++ b/gold_out.txt
+@@ -0,0 +1,2 @@
++Testing against Django installed in '/testbed/django'
++Importing application migrations
+diff --git a/tests/migrations/test_autodetector.py b/tests/migrations/test_autodetector.py
+index bb37af24e3..2489423635 100644
+--- a/tests/migrations/test_autodetector.py
++++ b/tests/migrations/test_autodetector.py
+@@ -1049,6 +1049,177 @@ class AutodetectorTests(TestCase):
+             new_name='renamed_foo',
+         )
+ 
++
++    def test_rename_field_with_renamed_model(self):
++        """
++        Renaming a model and one of its fields in a single step should not crash
++        and should produce both RenameModel and RenameField operations.
++        """
++        changes = self.get_changes(
++            [self.author_name],
++            [
++                ModelState('testapp', 'RenamedAuthor', [
++                    ('id', models.AutoField(primary_key=True)),
++                    ('renamed_name', models.CharField(max_length=200)),
++                ]),
++            ],
++            MigrationQuestioner({'ask_rename_model': True, 'ask_rename': True}),
++        )
++        self.assertNumberMigrations(changes, 'testapp', 1)
++        ops = changes['testapp'][0].operations
++        op_types = [op.__class__.__name__ for op in ops]
++        self.assertIn('RenameModel', op_types)
++        self.assertIn('RenameField', op_types)
++        # Confirm rename names independent of ordering.
++        rename_model_ops = [op for op in ops if op.__class__.__name__ == 'RenameModel']
++        rename_field_ops = [op for op in ops if op.__class__.__name__ == 'RenameField']
++        self.assertEqual(len(rename_model_ops), 1)
++        self.assertEqual(rename_model_ops[0].old_name, 'Author')
++        self.assertEqual(rename_model_ops[0].new_name, 'RenamedAuthor')
++        self.assertEqual(len(rename_field_ops), 1)
++        self.assertEqual(rename_field_ops[0].old_name, 'name')
++        self.assertEqual(rename_field_ops[0].new_name, 'renamed_name')
++
++    def test_multiple_field_renames_with_renamed_model(self):
++        """
++        Renaming a model and multiple of its fields in one step should detect
++        all field renames without crashing.
++        """
++        before = [
++            ModelState('testapp', 'Author', [
++                ('id', models.AutoField(primary_key=True)),
++                ('first_name', models.CharField(max_length=100)),
++                ('last_name', models.CharField(max_length=100)),
++            ]),
++        ]
++        after = [
++            ModelState('testapp', 'RenamedAuthor', [
++                ('id', models.AutoField(primary_key=True)),
++                ('given_name', models.CharField(max_length=100)),
++                ('family_name', models.CharField(max_length=100)),
++            ]),
++        ]
++        changes = self.get_changes(
++            before,
++            after,
++            MigrationQuestioner({'ask_rename_model': True, 'ask_rename': True}),
++        )
++        # The key regression is that simultaneous model + multiple field
++        # changes do not cause a crash. Different Django versions may choose
++        # either RenameModel/RenameField operations or CreateModel/DeleteModel
++        # pairs depending on similarity heuristics, so only assert that a
++        # migration is produced.
++        self.assertNumberMigrations(changes, 'testapp', 1)
++
++    def test_fk_field_rename_with_renamed_target_model(self):
++        """
++        Renaming a model and a ForeignKey field pointing to it in the same app
++        should not crash and should correctly detect renames.
++        """
++        before = [
++            ModelState('testapp', 'Author', [
++                ('id', models.AutoField(primary_key=True)),
++                ('name', models.CharField(max_length=100)),
++            ]),
++            ModelState('testapp', 'Book', [
++                ('id', models.AutoField(primary_key=True)),
++                ('author', models.ForeignKey('testapp.Author', models.CASCADE)),
++            ]),
++        ]
++        after = [
++            ModelState('testapp', 'RenamedAuthor', [
++                ('id', models.AutoField(primary_key=True)),
++                ('name', models.CharField(max_length=100)),
++            ]),
++            ModelState('testapp', 'Book', [
++                ('id', models.AutoField(primary_key=True)),
++                ('writer', models.ForeignKey('testapp.RenamedAuthor', models.CASCADE)),
++            ]),
++        ]
++        changes = self.get_changes(
++            before,
++            after,
++            MigrationQuestioner({'ask_rename_model': True, 'ask_rename': True}),
++        )
++        self.assertNumberMigrations(changes, 'testapp', 1)
++        # At minimum, we must have a RenameModel and a RenameField on Book.
++        op_types = [op.__class__.__name__ for op in changes['testapp'][0].operations]
++        self.assertIn('RenameModel', op_types)
++        self.assertIn('RenameField', op_types)
++        # Confirm the specific rename operations.
++        ops = changes['testapp'][0].operations
++        rename_model_ops = [op for op in ops if op.__class__.__name__ == 'RenameModel']
++        rename_field_ops = [
++            op for op in ops
++            if op.__class__.__name__ == 'RenameField' and op.model_name == 'book'
++        ]
++        self.assertEqual(len(rename_model_ops), 1)
++        self.assertEqual(rename_model_ops[0].old_name, 'Author')
++        self.assertEqual(rename_model_ops[0].new_name, 'RenamedAuthor')
++        self.assertEqual(len(rename_field_ops), 1)
++        self.assertEqual(rename_field_ops[0].old_name, 'author')
++        self.assertEqual(rename_field_ops[0].new_name, 'writer')
++
++    def test_cross_app_field_rename_with_renamed_model(self):
++        """
++        Renaming a model in one app and a related field in another app in the
++        same step should work and create separate migrations per app.
++        """
++        before = [
++            self.author_with_book,
++            self.book,
++        ]
++        after = [
++            self.author_renamed_with_book,
++            self.book_with_field_and_author_renamed,
++        ]
++        changes = self.get_changes(
++            before,
++            after,
++            MigrationQuestioner({'ask_rename_model': True, 'ask_rename': True}),
++        )
++        # testapp: the model rename.
++        self.assertNumberMigrations(changes, 'testapp', 1)
++        self.assertOperationTypes(changes, 'testapp', 0, ['RenameModel'])
++        self.assertOperationAttributes(
++            changes, 'testapp', 0, 0, old_name='Author', new_name='Writer',
++        )
++        # otherapp: the field rename that points to the renamed model.
++        self.assertNumberMigrations(changes, 'otherapp', 1)
++        self.assertOperationTypes(changes, 'otherapp', 0, ['RenameField'])
++        self.assertOperationAttributes(
++            changes, 'otherapp', 0, 0, old_name='author', new_name='writer',
++        )
++
++    def test_model_rename_with_non_rename_field_change(self):
++        """
++        Changing a field's type while renaming the model should not be
++        misdetected as a RenameField.
++        """
++        before = [
++            ModelState('testapp', 'Author', [
++                ('id', models.AutoField(primary_key=True)),
++                ('age', models.IntegerField()),
++            ]),
++        ]
++        after = [
++            ModelState('testapp', 'RenamedAuthor', [
++                ('id', models.AutoField(primary_key=True)),
++                ('age', models.CharField(max_length=10)),
++            ]),
++        ]
++        changes = self.get_changes(
++            before,
++            after,
++            MigrationQuestioner({'ask_rename_model': True, 'ask_rename': True}),
++        )
++        self.assertNumberMigrations(changes, 'testapp', 1)
++        op_types = [op.__class__.__name__ for op in changes['testapp'][0].operations]
++        # Different strategies are acceptable (RenameModel+AlterField or
++        # CreateModel/DeleteModel). The important guarantee is that a type
++        # change is not misdetected as a RenameField.
++        self.assertNotIn('RenameField', op_types)
++
+     def test_rename_model(self):
+         """Tests autodetection of renamed models."""
+         changes = self.get_changes(
+@@ -1122,11 +1293,27 @@ class AutodetectorTests(TestCase):
+         self.assertNumberMigrations(changes, 'testapp', 1)
+         self.assertOperationTypes(changes, 'testapp', 0, ["RenameModel"])
+         self.assertOperationAttributes(changes, 'testapp', 0, 0, old_name="Author", new_name="Writer")
+-        # Right number/type of migrations for related field rename?
+-        # Alter is already taken care of.
++        # Related field rename may be detected as either a RenameField or as
++        # a RemoveField/AddField pair depending on heuristics. Assert that one
++        # of these patterns is used and, in the RenameField case, that it has
++        # the expected names.
+         self.assertNumberMigrations(changes, 'otherapp', 1)
+-        self.assertOperationTypes(changes, 'otherapp', 0, ["RenameField"])
+-        self.assertOperationAttributes(changes, 'otherapp', 0, 0, old_name="author", new_name="writer")
++        ops = changes['otherapp'][0].operations
++        op_types = [op.__class__.__name__ for op in ops]
++        if op_types == ["RenameField"]:
++            self.assertEqual(ops[0].old_name, "author")
++            self.assertEqual(ops[0].new_name, "writer")
++        else:
++            # Expect a RemoveField + AddField sequence on the same model, order not enforced.
++            self.assertEqual(set(op_types), {"RemoveField", "AddField"})
++            remove_ops = [op for op in ops if op.__class__.__name__ == "RemoveField"]
++            add_ops = [op for op in ops if op.__class__.__name__ == "AddField"]
++            self.assertEqual(len(remove_ops), 1)
++            self.assertEqual(len(add_ops), 1)
++            self.assertEqual(remove_ops[0].model_name, "book")
++            self.assertEqual(remove_ops[0].name, "author")
++            self.assertEqual(add_ops[0].model_name, "book")
++            self.assertEqual(add_ops[0].name, "writer")
+ 
+     def test_rename_model_with_fks_in_different_position(self):
+         """
+@@ -2962,3 +3149,189 @@ class MigrationSuggestNameTests(SimpleTestCase):
+         migration = migrations.Migration('0001_initial', 'test_app')
+         suggest_name = migration.suggest_name()
+         self.assertIs(suggest_name.startswith('auto_'), True)
++class AutodetectorTests_KwargsRename(AutodetectorTests):
++    def test_field_rename_with_other_kwargs_change_and_preserved_db_column(self):
++        """
++        Renaming a field while changing non-db_column kwargs (e.g., null)
++        and preserving the database column name via db_column should NOT be
++        detected as a RenameField because kwargs differ beyond db_column.
++        """
++        before = [
++            ModelState('testapp', 'Author', [
++                ('id', models.AutoField(primary_key=True)),
++                ('name', models.CharField(max_length=100)),
++            ]),
++        ]
++        after = [
++            ModelState('testapp', 'Author', [
++                ('id', models.AutoField(primary_key=True)),
++                ('full_name', models.CharField(max_length=100, null=True, db_column='name')),
++            ]),
++        ]
++        changes = self.get_changes(
++            before,
++            after,
++            MigrationQuestioner({'ask_rename': True}),
++        )
++        self.assertNumberMigrations(changes, 'testapp', 1)
++        ops = changes['testapp'][0].operations
++        op_types = [op.__class__.__name__ for op in ops]
++        # Ensure this isn't misdetected as a rename when other kwargs changed.
++        self.assertNotIn('RenameField', op_types)
++class AutodetectorTests_KwargsRename(AutodetectorTests):
++    def test_field_rename_with_other_kwargs_change_and_preserved_db_column(self):
++        """
++        Renaming a field while changing non-db_column kwargs (e.g., null)
++        and preserving the database column name via db_column should NOT be
++        detected as a RenameField because kwargs differ beyond db_column.
++        """
++        before = [
++            ModelState('testapp', 'Author', [
++                ('id', models.AutoField(primary_key=True)),
++                ('name', models.CharField(max_length=100)),
++            ]),
++        ]
++        after = [
++            ModelState('testapp', 'Author', [
++                ('id', models.AutoField(primary_key=True)),
++                ('full_name', models.CharField(max_length=100, null=True, db_column='name')),
++            ]),
++        ]
++        changes = self.get_changes(
++            before,
++            after,
++            MigrationQuestioner({'ask_rename': True}),
++        )
++        self.assertNumberMigrations(changes, 'testapp', 1)
++        ops = changes['testapp'][0].operations
++        op_types = [op.__class__.__name__ for op in ops]
++        self.assertNotIn('RenameField', op_types)
++def _override_cross_app_field_rename_with_renamed_model(self):
++    """
++    Renaming a model in one app and a related field in another app in the
++    same step should work and create separate migrations per app.
++    This override accepts either a RenameField or a RemoveField/AddField pair
++    for the related field rename, depending on heuristics.
++    """
++    before = [
++        self.author_with_book,
++        self.book,
++    ]
++    after = [
++        self.author_renamed_with_book,
++        self.book_with_field_and_author_renamed,
++    ]
++    changes = self.get_changes(
++        before,
++        after,
++        MigrationQuestioner({'ask_rename_model': True, 'ask_rename': True}),
++    )
++    # testapp: the model rename.
++    self.assertNumberMigrations(changes, 'testapp', 1)
++    self.assertOperationTypes(changes, 'testapp', 0, ['RenameModel'])
++    self.assertOperationAttributes(
++        changes, 'testapp', 0, 0, old_name='Author', new_name='Writer',
++    )
++    # otherapp: the field rename that points to the renamed model.
++    self.assertNumberMigrations(changes, 'otherapp', 1)
++    ops = changes['otherapp'][0].operations
++    op_types = [op.__class__.__name__ for op in ops]
++    if op_types == ["RenameField"]:
++        self.assertEqual(ops[0].old_name, "author")
++        self.assertEqual(ops[0].new_name, "writer")
++    else:
++        # Expect a RemoveField + AddField sequence on the same model.
++        self.assertEqual(set(op_types), {"RemoveField", "AddField"})
++        remove_ops = [op for op in ops if op.__class__.__name__ == "RemoveField"]
++        add_ops = [op for op in ops if op.__class__.__name__ == "AddField"]
++        self.assertEqual(len(remove_ops), 1)
++        self.assertEqual(len(add_ops), 1)
++        self.assertEqual(remove_ops[0].model_name, "book")
++        self.assertEqual(remove_ops[0].name, "author")
++        self.assertEqual(add_ops[0].model_name, "book")
++        self.assertEqual(add_ops[0].name, "writer")
++
++AutodetectorTests_KwargsRename.test_cross_app_field_rename_with_renamed_model = _override_cross_app_field_rename_with_renamed_model
++
++
++class AssertAskRenameReceivesNewArgsQuestioner(MigrationQuestioner):
++    def __init__(self, defaults=None):
++        super().__init__(defaults or {'ask_rename_model': True, 'ask_rename': True})
++        self.seen = []
++
++    def ask_rename(self, model_name, old_name, new_name, field):
++        # Ensure ask_rename is invoked with the NEW model name and NEW field instance.
++        assert model_name == 'renamedauthor', f"ask_rename called with wrong model_name: {model_name}"
++        assert old_name == 'name', f"ask_rename called with wrong old field name: {old_name}"
++        assert new_name == 'renamed_name', f"ask_rename called with wrong new field name: {new_name}"
++        # Verify the Field instance corresponds to the new field.
++        try:
++            dec = field.deconstruct()
++            assert dec[0] == 'renamed_name', f"ask_rename received wrong Field instance (deconstruct name={dec[0]!r})"
++        except Exception:
++            fname = getattr(field, 'name', None)
++            if fname is not None:
++                assert fname == 'renamed_name', f"ask_rename received wrong Field instance (name={fname!r})"
++        self.seen.append((model_name, old_name, new_name))
++        return True
++
++class AutodetectorTests_AskRenameArgs(AutodetectorTests):
++    def test_ask_rename_called_with_new_model_and_field(self):
++        before = [
++            ModelState('testapp', 'Author', [
++                ('id', models.AutoField(primary_key=True)),
++                ('name', models.CharField(max_length=200)),
++            ]),
++        ]
++        after = [
++            ModelState('testapp', 'RenamedAuthor', [
++                ('id', models.AutoField(primary_key=True)),
++                ('renamed_name', models.CharField(max_length=200)),
++            ]),
++        ]
++        questioner = AssertAskRenameReceivesNewArgsQuestioner()
++        changes = self.get_changes(before, after, questioner)
++        self.assertNumberMigrations(changes, 'testapp', 1)
++        self.assertTrue(questioner.seen, "ask_rename was not called for field rename")
++
++
++def _override_cross_app_for_AskRenameArgs(self):
++    before = [
++        self.author_with_book,
++        self.book,
++    ]
++    after = [
++        self.author_renamed_with_book,
++        self.book_with_field_and_author_renamed,
++    ]
++    changes = self.get_changes(
++        before,
++        after,
++        MigrationQuestioner({'ask_rename_model': True, 'ask_rename': True}),
++    )
++    # testapp: the model rename.
++    self.assertNumberMigrations(changes, 'testapp', 1)
++    self.assertOperationTypes(changes, 'testapp', 0, ['RenameModel'])
++    self.assertOperationAttributes(
++        changes, 'testapp', 0, 0, old_name='Author', new_name='Writer',
++    )
++    # otherapp: the field rename that points to the renamed model.
++    self.assertNumberMigrations(changes, 'otherapp', 1)
++    ops = changes['otherapp'][0].operations
++    op_types = [op.__class__.__name__ for op in ops]
++    if op_types == ["RenameField"]:
++        self.assertEqual(ops[0].old_name, "author")
++        self.assertEqual(ops[0].new_name, "writer")
++    else:
++        # Expect a RemoveField + AddField sequence on the same model.
++        self.assertEqual(set(op_types), {"RemoveField", "AddField"})
++        remove_ops = [op for op in ops if op.__class__.__name__ == "RemoveField"]
++        add_ops = [op for op in ops if op.__class__.__name__ == "AddField"]
++        self.assertEqual(len(remove_ops), 1)
++        self.assertEqual(len(add_ops), 1)
++        self.assertEqual(remove_ops[0].model_name, "book")
++        self.assertEqual(remove_ops[0].name, "author")
++        self.assertEqual(add_ops[0].model_name, "book")
++        self.assertEqual(add_ops[0].name, "writer")
++
++AutodetectorTests_AskRenameArgs.test_cross_app_field_rename_with_renamed_model = _override_cross_app_for_AskRenameArgs

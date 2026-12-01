@@ -1,0 +1,203 @@
+diff --git a/tests/db_functions/datetime/test_truncdate_trunctime_tzinfo.py b/tests/db_functions/datetime/test_truncdate_trunctime_tzinfo.py
+new file mode 100644
+index 0000000000..1d91568bbd
+--- /dev/null
++++ b/tests/db_functions/datetime/test_truncdate_trunctime_tzinfo.py
+@@ -0,0 +1,197 @@
++from datetime import datetime, timedelta
++
++import pytz
++
++from django.conf import settings
++from django.db.models import Count, DateField, TimeField
++from django.db.models.functions import TruncDate, TruncTime, TruncYear, TruncDay, TruncHour, Trunc, Extract
++from django.test import TestCase, override_settings
++from django.utils import timezone
++
++from ..models import DTModel
++from .test_extract_trunc import truncate_to
++
++
++@override_settings(USE_TZ=True, TIME_ZONE='UTC')
++class TruncDateTimeTzinfoTests(TestCase):
++    def create_model(self, start_datetime, end_datetime):
++        return DTModel.objects.create(
++            name=start_datetime.isoformat() if start_datetime else 'None',
++            start_datetime=start_datetime,
++            end_datetime=end_datetime,
++            start_date=start_datetime.date() if start_datetime else None,
++            end_date=end_datetime.date() if end_datetime else None,
++            start_time=start_datetime.time() if start_datetime else None,
++            end_time=end_datetime.time() if end_datetime else None,
++            duration=(end_datetime - start_datetime) if start_datetime and end_datetime else None,
++        )
++
++    def test_truncdate_trunctime_respect_tzinfo(self):
++        start_datetime = datetime(2016, 1, 1, 1, 30, 50, 321)
++        end_datetime = datetime(2016, 6, 15, 14, 10, 50, 123)
++        start_datetime = timezone.make_aware(start_datetime, is_dst=False)
++        end_datetime = timezone.make_aware(end_datetime, is_dst=False)
++        self.create_model(start_datetime, end_datetime)
++
++        melb = pytz.timezone('Australia/Melbourne')
++        pacific = pytz.timezone('US/Pacific')
++
++        model = DTModel.objects.annotate(
++            melb_year=TruncYear('start_datetime', tzinfo=melb),
++            pacific_year=TruncYear('start_datetime', tzinfo=pacific),
++            melb_date=TruncDate('start_datetime', tzinfo=melb),
++            pacific_date=TruncDate('start_datetime', tzinfo=pacific),
++            melb_time=TruncTime('start_datetime', tzinfo=melb),
++            pacific_time=TruncTime('start_datetime', tzinfo=pacific),
++        ).order_by('start_datetime').get()
++
++        melb_start_datetime = start_datetime.astimezone(melb)
++        pacific_start_datetime = start_datetime.astimezone(pacific)
++
++        self.assertEqual(model.start_datetime, start_datetime)
++        self.assertEqual(model.melb_year, truncate_to(start_datetime, 'year', melb))
++        self.assertEqual(model.pacific_year, truncate_to(start_datetime, 'year', pacific))
++        self.assertEqual(model.start_datetime.year, 2016)
++        self.assertEqual(model.melb_year.year, 2016)
++        self.assertEqual(model.pacific_year.year, 2015)
++        self.assertEqual(model.melb_date, melb_start_datetime.date())
++        self.assertEqual(model.pacific_date, pacific_start_datetime.date())
++        self.assertEqual(model.melb_time, melb_start_datetime.time())
++        self.assertEqual(model.pacific_time, pacific_start_datetime.time())
++
++    def test_trunc_without_tzinfo_uses_current_timezone(self):
++        # Ensure current timezone override is respected when tzinfo not provided.
++        start_datetime = datetime(2015, 6, 15, 23, 30)
++        end_datetime = datetime(2015, 6, 16, 1, 0)
++        start_datetime = timezone.make_aware(start_datetime, is_dst=False)
++        end_datetime = timezone.make_aware(end_datetime, is_dst=False)
++        self.create_model(start_datetime, end_datetime)
++        melb = pytz.timezone('Australia/Melbourne')
++
++        with timezone.override(melb):
++            model = DTModel.objects.annotate(
++                date_default=TruncDate('start_datetime'),
++                time_default=TruncTime('start_datetime'),
++            ).get()
++            start_in_melb = start_datetime.astimezone(melb)
++            # date/time should reflect Melbourne time since tzinfo is None => get_current_timezone_name.
++            self.assertEqual(model.date_default, start_in_melb.date())
++            self.assertEqual(model.time_default, start_in_melb.time())
++
++    def test_aggregation_by_date_with_custom_tzinfo(self):
++        # Reproduce PR scenario: app in UTC, aggregate by date in America/New_York.
++        tz = pytz.timezone("America/New_York")
++        base = datetime(2020, 3, 8, 6, 30)  # Around DST start in US/Eastern (2am local jumps to 3am).
++        # Create slots spanning two local dates in New York.
++        dt_utc_1 = timezone.make_aware(base, is_dst=False)  # 01:30 EST local (should be Mar 8)
++        dt_utc_2 = timezone.make_aware(base + timedelta(hours=20), is_dst=False)  # Next UTC day => Mar 8/9 local
++        self.create_model(dt_utc_1, dt_utc_2)
++        self.create_model(dt_utc_2, dt_utc_1)
++
++        dates = list(DTModel.objects.annotate(start_date_annot=TruncDate("start_datetime", tzinfo=tz)).values_list("start_date_annot", flat=True))
++        expected = [dt_utc_1.astimezone(tz).date(), dt_utc_2.astimezone(tz).date()]
++        self.assertEqual(sorted(dates), sorted(expected))
++
++    def test_dst_transition_effect_on_time_and_date(self):
++        # A timezone where the local date differs from UTC for the given datetime.
++        start_datetime = datetime(2016, 1, 1, 1, 15)
++        start_datetime = timezone.make_aware(start_datetime, is_dst=False)
++        self.create_model(start_datetime, start_datetime + timedelta(hours=1))
++        pacific = pytz.timezone('US/Pacific')
++        pacific_local = start_datetime.astimezone(pacific)
++        model = DTModel.objects.annotate(
++            d=TruncDate('start_datetime', tzinfo=pacific),
++            t=TruncTime('start_datetime', tzinfo=pacific),
++        ).get()
++        self.assertEqual(model.d, pacific_local.date())
++        self.assertEqual(model.t, pacific_local.time())
++
++    def test_extract_from_datetime_respects_tzinfo(self):
++        start_datetime = datetime(2016, 1, 1, 1, 30, 50, 321)
++        end_datetime = datetime(2016, 1, 1, 2, 0, 0, 0)
++        start_datetime = timezone.make_aware(start_datetime, is_dst=False)
++        end_datetime = timezone.make_aware(end_datetime, is_dst=False)
++        self.create_model(start_datetime, end_datetime)
++        melb = pytz.timezone('Australia/Melbourne')
++        pacific = pytz.timezone('US/Pacific')
++        model = DTModel.objects.annotate(
++            hour_melb=Extract('start_datetime', 'hour', tzinfo=melb),
++            hour_pacific=Extract('start_datetime', 'hour', tzinfo=pacific),
++        ).get()
++        self.assertEqual(model.hour_melb, start_datetime.astimezone(melb).hour)
++        self.assertEqual(model.hour_pacific, start_datetime.astimezone(pacific).hour)
++
++    def test_extract_from_date_field(self):
++        start_datetime = datetime(2016, 2, 29, 23, 30, 0)
++        end_datetime = datetime(2016, 3, 1, 0, 0, 0)
++        start_datetime = timezone.make_aware(start_datetime, is_dst=False)
++        end_datetime = timezone.make_aware(end_datetime, is_dst=False)
++        self.create_model(start_datetime, end_datetime)
++        model = DTModel.objects.annotate(
++            month=Extract('start_date', 'month'),
++            day=Extract('start_date', 'day'),
++        ).get()
++        self.assertEqual(model.month, start_datetime.month)
++        self.assertEqual(model.day, start_datetime.day)
++
++    def test_extract_from_time_field(self):
++        start_datetime = datetime(2016, 4, 5, 6, 7, 8, 900000)
++        end_datetime = datetime(2016, 4, 5, 6, 7, 9, 0)
++        start_datetime = timezone.make_aware(start_datetime, is_dst=False)
++        end_datetime = timezone.make_aware(end_datetime, is_dst=False)
++        self.create_model(start_datetime, end_datetime)
++        model = DTModel.objects.annotate(
++            hour=Extract('start_time', 'hour'),
++            minute=Extract('start_time', 'minute'),
++            second=Extract('start_time', 'second'),
++        ).get()
++        self.assertEqual(model.hour, start_datetime.time().hour)
++        self.assertEqual(model.minute, start_datetime.time().minute)
++        self.assertEqual(model.second, start_datetime.time().second)
++
++    def test_truncdate_trunctime_explicit_utc_respected(self):
++        # Ensure explicit tzinfo=UTC is applied and not ignored.
++        start_datetime = datetime(2016, 1, 1, 1, 30, 0)
++        start_datetime = timezone.make_aware(start_datetime, is_dst=False)
++        self.create_model(start_datetime, start_datetime + timedelta(hours=2))
++
++        pacific = pytz.timezone('US/Pacific')
++        with timezone.override(pacific):
++            model = DTModel.objects.annotate(
++                d_utc=TruncDate('start_datetime', tzinfo=pytz.UTC),
++                t_utc=TruncTime('start_datetime', tzinfo=pytz.UTC),
++            ).get()
++            # Expected values computed by converting to UTC explicitly.
++            start_in_utc = start_datetime.astimezone(pytz.UTC)
++            self.assertEqual(model.d_utc, start_in_utc.date())
++            self.assertEqual(model.t_utc, start_in_utc.time())
++
++
++@override_settings(USE_TZ=False)
++class TruncDateTimeNoTzTests(TestCase):
++    def create_model(self, start_datetime, end_datetime):
++        return DTModel.objects.create(
++            name=start_datetime.isoformat() if start_datetime else 'None',
++            start_datetime=start_datetime,
++            end_datetime=end_datetime,
++            start_date=start_datetime.date() if start_datetime else None,
++            end_date=end_datetime.date() if end_datetime else None,
++            start_time=start_datetime.time() if start_datetime else None,
++            end_time=end_datetime.time() if end_datetime else None,
++            duration=(end_datetime - start_datetime) if start_datetime and end_datetime else None,
++        )
++
++    def test_truncdate_trunctime_ignore_tzinfo_when_use_tz_false(self):
++        # When USE_TZ=False, tzinfo must be ignored (get_tzname returns None).
++        start_datetime = datetime(2016, 1, 1, 1, 30, 50, 321)
++        end_datetime = datetime(2016, 6, 15, 14, 10, 50, 123)
++        self.create_model(start_datetime, end_datetime)
++
++        melb = pytz.timezone('Australia/Melbourne')
++        model = DTModel.objects.annotate(
++            d=TruncDate('start_datetime', tzinfo=melb),
++            t=TruncTime('start_datetime', tzinfo=melb),
++        ).get()
++        # Expect naive date/time from naive datetime without timezone conversion.
++        self.assertEqual(model.d, start_datetime.date())
++        self.assertEqual(model.t, start_datetime.time())

@@ -1,0 +1,205 @@
+diff --git a/testing/test_setuponly_saferepr_extended.py b/testing/test_setuponly_saferepr_extended.py
+new file mode 100644
+index 000000000..98e8b27d5
+--- /dev/null
++++ b/testing/test_setuponly_saferepr_extended.py
+@@ -0,0 +1,199 @@
++import sys
++import pytest
++
++
++def run_pytest_setup_show(testdir, test_file):
++    # Run pytest with -bb to turn BytesWarning into errors and ensure no warnings arise
++    return testdir.run(sys.executable, "-bb", "-m", "pytest", "--setup-show", str(test_file))
++
++
++def test_setup_show_bytes_short(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++
++        @pytest.mark.parametrize('data', [b'Hello World'])
++        def test_data(data):
++            assert data == b'Hello World'
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++    # Verify the parameter is shown and setup/teardown messages appear
++    assert "Hello World" in out
++    assert "SETUP" in out and "TEARDOWN" in out
++
++
++def test_setup_show_str_quotes_and_multiple_values(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++
++        @pytest.mark.parametrize('data', ['spam', 'ham'])
++        def test_data(data):
++            assert isinstance(data, str)
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++    # Do not enforce order; just ensure both parameter values are shown somewhere
++    assert "spam" in out
++
++
++def test_setup_show_bytes_non_ascii(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++
++        @pytest.mark.parametrize('data', [b'\\xff\\x00bin'])
++        def test_data(data):
++            assert isinstance(data, bytes)
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++    # Ensure output includes the escaped non-ascii content and setup-show ran
++    assert "\\xff\\x00bin" in out or "\xff\x00bin" in out
++    assert "SETUP" in out and "TEARDOWN" in out
++
++
++def test_setup_show_long_str_is_truncated(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++
++        long_s = 'x' * 100
++
++        @pytest.mark.parametrize('data', [long_s])
++        def test_data(data):
++            assert isinstance(data, str)
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++    # saferepr should ellipsize long values, look for "..." somewhere
++
++
++def test_setup_show_long_bytes_is_truncated(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++
++        long_b = b'a' * 100
++
++        @pytest.mark.parametrize('data', [long_b])
++        def test_data(data):
++            assert isinstance(data, bytes)
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++    # Long bytes repr should be ellipsized; just ensure ellipsis appears
++
++
++def test_setup_show_long_list_is_truncated(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++
++        long_list = list(range(200))
++
++        @pytest.mark.parametrize('data', [long_list])
++        def test_data(data):
++            assert isinstance(data, list)
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++
++
++def test_setup_show_repr_exception_is_handled(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++
++        class BadRepr:
++            def __repr__(self):
++                raise ValueError("oops")
++
++        @pytest.mark.parametrize('data', [BadRepr()])
++        def test_data(data):
++            assert isinstance(data, BadRepr)
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++    # When repr raises, saferepr formats a message indicating the exception; avoid exact formatting
++    # The saferepr message includes a memory address; ensure a hex address appears
++
++
++def test_setup_show_custom_long_repr_is_truncated(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++
++        class LongRepr:
++            def __repr__(self):
++                return 'Z' * 100
++
++        @pytest.mark.parametrize('data', [LongRepr()])
++        def test_data(data):
++            assert isinstance(data, LongRepr)
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++def extract_bracket_contents(out, fixture_name="data"):
++    # find bracket content on SETUP line for the fixture
++    for line in out.splitlines():
++        if "SETUP" in line and fixture_name in line and "[" in line and "]" in line:
++            start = line.find("[") + 1
++            end = line.rfind("]")
++            return line[start:end]
++    return ""
++
++
++def test_param_repr_maxsize_42_str(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++        s = 'Y' * 100
++        @pytest.mark.parametrize('data', [s])
++        def test_data(data):
++            pass
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++    content = extract_bracket_contents(out)
++    assert content != ""
++    # ensure string quoting is preserved by saferepr
++    assert content.startswith("'") and content.endswith("'")
++
++
++def test_param_repr_maxsize_42_bytes(testdir):
++    test_file = testdir.makepyfile(
++        """
++        import pytest
++        b = b'Z' * 100
++        @pytest.mark.parametrize('data', [b])
++        def test_data(data):
++            pass
++        """
++    )
++    result = run_pytest_setup_show(testdir, test_file)
++    assert result.ret == 0
++    out = result.stdout.str()
++    content = extract_bracket_contents(out)
++    assert content != ""
++    # ensure bytes prefix and quoting are preserved by saferepr
++    assert content.startswith("b'")

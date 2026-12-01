@@ -1,0 +1,152 @@
+diff --git a/tests/ordering/models.py b/tests/ordering/models.py
+index 8b71983c44..298873ae11 100644
+--- a/tests/ordering/models.py
++++ b/tests/ordering/models.py
+@@ -59,3 +59,23 @@ class Reference(models.Model):
+ 
+     class Meta:
+         ordering = ('article',)
++class ChildArticle(Article):
++    pass
++
++
++class GrandChildArticle(ChildArticle):
++
++    pass
++
++class NullsOrderingBase(models.Model):
++    author = models.ForeignKey(Author, models.SET_NULL, null=True)
++    headline = models.CharField(max_length=100)
++    pub_date = models.DateTimeField()
++
++    class Meta:
++        # Explicitly request NULLs to be sorted last for author__name.
++        ordering = (models.F('author__name').asc(nulls_last=True),)
++
++
++class ChildNullsOrderingArticle(NullsOrderingBase):
++    pass
+diff --git a/tests/ordering/test_mti_ordering_expressions.py b/tests/ordering/test_mti_ordering_expressions.py
+new file mode 100644
+index 0000000000..ddb6099ef4
+--- /dev/null
++++ b/tests/ordering/test_mti_ordering_expressions.py
+@@ -0,0 +1,118 @@
++from datetime import datetime
++
++from django.test import TestCase
++
++from .models import Author, ChildArticle, GrandChildArticle, ChildNullsOrderingArticle
++
++
++class OrderingExpressionsMtiTests(TestCase):
++    def setUp(self):
++        self.author_1 = Author.objects.create(name='Name 1')
++        self.author_2 = Author.objects.create(name='Name 2')
++
++    def create_articles(self):
++        ca1 = ChildArticle.objects.create(
++            headline='h2',
++            pub_date=datetime(2005, 7, 27),
++            author=self.author_2,
++        )
++        ca2 = ChildArticle.objects.create(
++            headline='h2',
++            pub_date=datetime(2005, 7, 27),
++            author=self.author_1,
++        )
++        ca3 = ChildArticle.objects.create(
++            headline='h3',
++            pub_date=datetime(2005, 7, 27),
++            author=self.author_1,
++        )
++        ca4 = ChildArticle.objects.create(
++            headline='h1',
++            pub_date=datetime(2005, 7, 28),
++        )
++        return ca1, ca2, ca3, ca4
++
++    def create_grandchildren(self):
++        ga1 = GrandChildArticle.objects.create(
++            headline='h2',
++            pub_date=datetime(2005, 7, 27),
++            author=self.author_2,
++        )
++        ga2 = GrandChildArticle.objects.create(
++            headline='h2',
++            pub_date=datetime(2005, 7, 27),
++            author=self.author_1,
++        )
++        ga3 = GrandChildArticle.objects.create(
++            headline='h3',
++            pub_date=datetime(2005, 7, 27),
++            author=self.author_1,
++        )
++        ga4 = GrandChildArticle.objects.create(
++            headline='h1',
++            pub_date=datetime(2005, 7, 28),
++        )
++        return ga1, ga2, ga3, ga4
++
++    def test_order_by_parent_ptr_with_default_ordering_by_expression(self):
++        ca1, ca2, ca3, ca4 = self.create_articles()
++        # Ordering by the parent pointer should use the parent model's Meta.ordering,
++        # which includes F() and OrderBy() expressions.
++        articles = ChildArticle.objects.order_by('article_ptr')
++        self.assertSequenceEqual(list(articles), [ca4, ca2, ca1, ca3])
++
++    def test_order_by_parent_ptr_desc_with_default_ordering_by_expression(self):
++        ca1, ca2, ca3, ca4 = self.create_articles()
++        # Descending order by the parent pointer should reverse the parent model's Meta.ordering.
++        articles = ChildArticle.objects.order_by('-article_ptr')
++        self.assertSequenceEqual(list(articles), [ca3, ca2, ca1, ca4])
++
++    def test_order_by_deep_parent_ptr_with_default_ordering_by_expression(self):
++        ga1, ga2, ga3, ga4 = self.create_grandchildren()
++        # For a grandchild model, ordering by the deep parent pointer path should
++        # still respect the top-level parent (Article) Meta.ordering with expressions.
++        articles = GrandChildArticle.objects.order_by('childarticle_ptr__article_ptr')
++        self.assertSequenceEqual(list(articles), [ga4, ga2, ga1, ga3])
++
++    def test_order_by_deep_parent_ptr_desc_with_default_ordering_by_expression(self):
++        ga1, ga2, ga3, ga4 = self.create_grandchildren()
++        articles = GrandChildArticle.objects.order_by('-childarticle_ptr__article_ptr')
++        self.assertSequenceEqual(list(articles), [ga3, ga2, ga1, ga4])
++
++    def test_order_by_parent_ptr_ties_broken_by_orderby_expression(self):
++        # Ensure that an OrderBy(F('second_author__name')) in parent's Meta.ordering
++        # participates in ordering when earlier fields tie.
++        second_a = Author.objects.create(name='A Second')
++        second_b = Author.objects.create(name='B Second')
++        # Same headline and pub_date and same author to tie on earlier fields.
++        x = ChildArticle.objects.create(
++            headline='same',
++            pub_date=datetime(2005, 7, 27),
++            author=self.author_1,
++            second_author=second_b,
++        )
++        y = ChildArticle.objects.create(
++            headline='same',
++            pub_date=datetime(2005, 7, 27),
++            author=self.author_1,
++            second_author=second_a,
++        )
++        # When ordering by article_ptr (parent), the parent's Meta.ordering should apply:
++        # -pub_date (same), then headline (same), then author__name (same), then second_author__name asc
++        # Thus, y (second_author name 'A Second') should come before x ('B Second').
++        articles = ChildArticle.objects.order_by('article_ptr')
++        self.assertSequenceEqual(list(articles.filter(headline='same')), [y, x])
++
++class OrderingExpressionsNullsFlagsTests(TestCase):
++    def test_parent_ptr_respects_nulls_last_in_expression(self):
++        # Create authors: names 'A' and 'B', and one NULL.
++        author_a = Author.objects.create(name="A")
++        author_b = Author.objects.create(name="B")
++        # Create three instances: A, B, and NULL for author.
++        c1 = ChildNullsOrderingArticle.objects.create(headline="h", pub_date=datetime(2005, 7, 27), author=author_a)
++        c2 = ChildNullsOrderingArticle.objects.create(headline="h", pub_date=datetime(2005, 7, 27), author=author_b)
++        c3 = ChildNullsOrderingArticle.objects.create(headline="h", pub_date=datetime(2005, 7, 27), author=None)
++        # Ordering by the parent pointer should apply Meta.ordering with nulls_last on author__name.
++        qs = ChildNullsOrderingArticle.objects.order_by("nullsorderingbase_ptr")
++        # Expect 'A', then 'B', then NULL last due to nulls_last=True.
++        assert list(qs) == [c1, c2, c3]

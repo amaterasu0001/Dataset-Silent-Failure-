@@ -1,0 +1,148 @@
+diff --git a/tests/test_content_length.py b/tests/test_content_length.py
+new file mode 100644
+index 0000000..ba160a0
+--- /dev/null
++++ b/tests/test_content_length.py
+@@ -0,0 +1,142 @@
++import io
++import os
++import sys
++import importlib
++import pytest
++
++# Ensure we import the local 'requests' package from the repository
++sys.modules.pop('requests', None)
++ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
++if ROOT not in sys.path:
++    sys.path.insert(0, ROOT)
++requests = importlib.import_module('requests')
++
++URL = "http://example.com/"
++
++def test_no_content_length_on_get_head_without_body():
++    get_req = requests.Request('GET', URL).prepare()
++    head_req = requests.Request('HEAD', URL).prepare()
++    assert 'Content-Length' not in get_req.headers
++    assert 'Transfer-Encoding' not in get_req.headers
++    assert 'Content-Length' not in head_req.headers
++    assert 'Transfer-Encoding' not in head_req.headers
++
++def test_no_content_length_on_get_with_params_only():
++    req = requests.Request('GET', URL, params={'a': 'b'}).prepare()
++    assert 'Content-Length' not in req.headers
++
++def test_content_length_on_get_head_with_str_body():
++    get_req = requests.Request('GET', URL, data='abc').prepare()
++    head_req = requests.Request('HEAD', URL, data='abc').prepare()
++    assert get_req.headers.get('Content-Length') == '3'
++    assert head_req.headers.get('Content-Length') == '3'
++    assert get_req.body == 'abc'
++    assert head_req.body == 'abc'
++
++def test_content_length_on_get_head_with_empty_str_body():
++    get_req = requests.Request('GET', URL, data='').prepare()
++    head_req = requests.Request('HEAD', URL, data='').prepare()
++    assert 'Content-Length' not in get_req.headers
++    assert 'Content-Length' not in head_req.headers
++
++def test_content_length_zero_on_non_get_head_without_body():
++    for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
++        req = requests.Request(method, URL).prepare()
++        assert req.headers.get('Content-Length') == '0'
++
++def test_content_length_on_non_get_head_with_body():
++    for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
++        req = requests.Request(method, URL, data='abc').prepare()
++        assert req.headers.get('Content-Length') == '3'
++
++def test_content_length_on_bytes_body():
++    for method in ('GET', 'HEAD', 'POST'):
++        req = requests.Request(method, URL, data=b'xyz').prepare()
++        assert req.headers.get('Content-Length') == '3'
++
++class FakeFile(object):
++    def __init__(self, data: bytes):
++        self._b = io.BytesIO(data)
++    def read(self, *a, **k):
++        return self._b.read(*a, **k)
++    def seek(self, *a, **k):
++        return self._b.seek(*a, **k)
++    def tell(self):
++        return self._b.tell()
++
++def test_content_length_seekable_filelike():
++    # Use FakeFile to avoid UnsupportedOperation from fileno()
++    ff = FakeFile(b'hello')
++    for method in ('GET', 'HEAD', 'POST'):
++        req = requests.Request(method, URL, data=ff).prepare()
++        assert req.headers.get('Content-Length') == str(len(b'hello'))
++    # ensure seekable object was rewound to 0 by prepare_content_length
++    assert ff.tell() == 0
++    assert ff.read() == b'hello'
++
++def test_stream_with_known_length_sets_content_length():
++    class KnownLenIter(object):
++        def __iter__(self):
++            yield b'a'
++            yield b'b'
++        def __len__(self):
++            return 2
++    for method in ('GET', 'HEAD', 'POST'):
++        req = requests.Request(method, URL, data=KnownLenIter()).prepare()
++        assert req.headers.get('Content-Length') == '2'
++        assert 'Transfer-Encoding' not in req.headers
++
++def test_auth_recomputes_content_length_no_body_get_head():
++    class DummyAuth(object):
++        def __call__(self, r):
++            r.headers['X-Dummy'] = '1'
++            return r
++    get_req = requests.Request('GET', URL, auth=DummyAuth()).prepare()
++    head_req = requests.Request('HEAD', URL, auth=DummyAuth()).prepare()
++    assert 'Content-Length' not in get_req.headers
++    assert 'Content-Length' not in head_req.headers
++    # For non-GET/HEAD with no body, should remain '0'
++    post_req = requests.Request('POST', URL, auth=DummyAuth()).prepare()
++    assert post_req.headers.get('Content-Length') == '0'
++
++def test_multipart_files_set_content_type_and_length():
++    f = io.BytesIO(b'abc123')
++    req = requests.Request('POST', URL, files={'file': f}, data={'k': 'v'}).prepare()
++    # Content-Type set for multipart and Content-Length equals byte size of body
++    assert 'Content-Type' in req.headers
++    ct = req.headers['Content-Type']
++    if isinstance(ct, bytes):
++        assert ct.startswith(b'multipart/form-data')
++    else:
++        assert ct.startswith('multipart/form-data')
++    body_len = len(req.body)
++    assert req.headers.get('Content-Length') == str(body_len)
++
++def test_get_with_files_sets_content_length_and_type():
++    f = io.BytesIO(b'data')
++    req = requests.Request('GET', URL, files={'file': f}, data={'a': 'b'}).prepare()
++    assert 'Content-Type' in req.headers
++    ct = req.headers['Content-Type']
++    if isinstance(ct, bytes):
++        assert ct.startswith(b'multipart/form-data')
++    else:
++        assert ct.startswith('multipart/form-data')
++    assert req.headers.get('Content-Length') == str(len(req.body))
++def test_content_length_zero_on_non_get_head_with_empty_str_body():
++    for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
++        req = requests.Request(method, URL, data='').prepare()
++        assert req.headers.get('Content-Length') == '0'
++
++def test_content_length_zero_on_non_get_head_with_empty_bytes_body():
++    for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
++        req = requests.Request(method, URL, data=b'').prepare()
++        assert req.headers.get('Content-Length') == '0'
++def test_non_get_head_truthy_empty_mapping_sets_content_length_zero():
++    class TruthyEmptyDict(dict):
++        def __bool__(self):
++            return True  # Make empty mapping truthy to trigger _encode_params
++        def __len__(self):
++            return 0
++    for method in ('POST', 'PUT', 'PATCH', 'DELETE'):
++        req = requests.Request(method, URL, data=TruthyEmptyDict()).prepare()
++        assert req.headers.get('Content-Length') == '0'

@@ -1,0 +1,168 @@
+diff --git a/tests/responses/test_fileresponse_compressed_extra.py b/tests/responses/test_fileresponse_compressed_extra.py
+new file mode 100644
+index 0000000000..991cf8a001
+--- /dev/null
++++ b/tests/responses/test_fileresponse_compressed_extra.py
+@@ -0,0 +1,162 @@
++import io
++import tempfile
++
++from django.core.files.base import ContentFile
++from django.http import FileResponse
++from django.test import SimpleTestCase
++from django.utils.encoding import force_bytes
++
++
++class FileResponseCompressedExtraTests(SimpleTestCase):
++    def _make_tempfile(self, suffix):
++        """
++        Helper to create a NamedTemporaryFile with the given suffix.
++        """
++        return tempfile.NamedTemporaryFile(suffix=suffix)
++
++    def test_known_compression_extensions_are_mapped_to_binary_mime_types(self):
++        """
++        FileResponse should detect known compression extensions at the end of
++        the filename and use a binary Content-Type so that browsers do not try
++        to transparently uncompress the content.
++        """
++        test_tuples = (
++            (".tar.gz", "application/gzip"),
++            (".data.gz", "application/gzip"),
++            (".tar.bz2", "application/x-bzip"),
++            (".data.bz2", "application/x-bzip"),
++            (".tar.xz", "application/x-xz"),
++            (".data.xz", "application/x-xz"),
++            (".tar.br", "application/x-brotli"),
++            (".data.br", "application/x-brotli"),
++            (".tar.Z", "application/x-compress"),
++            (".data.Z", "application/x-compress"),
++        )
++        for extension, mimetype in test_tuples:
++            with self.subTest(ext=extension):
++                with self._make_tempfile(suffix=extension) as tmp:
++                    response = FileResponse(tmp)
++                self.assertEqual(response.headers["Content-Type"], mimetype)
++                # FileResponse must not set a Content-Encoding for these as
++                # the content is already compressed on disk.
++                self.assertFalse(response.has_header("Content-Encoding"))
++
++    def test_only_compression_extension_without_base_type(self):
++        """
++        A filename that only has a compression extension (e.g. ".gz", ".br",
++        ".Z") should still be treated as binary compressed content with the
++        appropriate MIME type.
++        """
++        test_tuples = (
++            (".gz", "application/gzip"),
++            (".bz2", "application/x-bzip"),
++            (".xz", "application/x-xz"),
++            (".br", "application/x-brotli"),
++            (".Z", "application/x-compress"),
++        )
++        for extension, mimetype in test_tuples:
++            with self.subTest(ext=extension):
++                with self._make_tempfile(suffix=extension) as tmp:
++                    response = FileResponse(tmp)
++                self.assertEqual(response.headers["Content-Type"], mimetype)
++                self.assertFalse(response.has_header("Content-Encoding"))
++
++    def test_unknown_last_extension_does_not_use_compression_mime(self):
++        """
++        If the last extension is unknown as a compression encoding, the
++        Content-Type should not be forcibly set to one of the compressed
++        binary types.
++        """
++        compressed_mime_types = {
++            "application/gzip",
++            "application/x-bzip",
++            "application/x-xz",
++            "application/x-brotli",
++            "application/x-compress",
++        }
++        with self._make_tempfile(suffix=".tar.zzz") as tmp:
++            response = FileResponse(tmp)
++        self.assertNotIn(response.headers["Content-Type"], compressed_mime_types)
++        self.assertFalse(response.has_header("Content-Encoding"))
++
++    def test_compressed_extension_with_explicit_content_type_is_respected(self):
++        """
++        When a content_type is explicitly provided to FileResponse, it should
++        not be overridden by the compression detection logic.
++        """
++        test_tuples = (
++            (".tar.gz", "text/plain"),
++            (".tar.br", "text/html; charset=utf-8"),
++            (".tar.Z", "application/json"),
++        )
++        for extension, explicit_type in test_tuples:
++            with self.subTest(ext=extension):
++                with self._make_tempfile(suffix=extension) as tmp:
++                    response = FileResponse(tmp, content_type=explicit_type)
++                self.assertEqual(response.headers["Content-Type"], explicit_type)
++                self.assertFalse(response.has_header("Content-Encoding"))
++
++    def test_filename_argument_uses_compression_detection(self):
++        """
++        If a FileResponse is created from a file-like object without a useful
++        name attribute, the optional filename argument should still benefit
++        from compression extension detection.
++        """
++        buffer = io.BytesIO(b"binary content")
++        if hasattr(buffer, "name"):
++            delattr(buffer, "name")
++
++        test_tuples = (
++            ("example.tar.gz", "application/gzip"),
++            ("example.tar.br", "application/x-brotli"),
++            ("example.tar.bz2", "application/x-bzip"),
++            ("example.tar.xz", "application/x-xz"),
++            ("example.tar.Z", "application/x-compress"),
++        )
++        for filename, mimetype in test_tuples:
++            with self.subTest(filename=filename):
++                response = FileResponse(buffer, filename=filename)
++                self.assertEqual(response.headers["Content-Type"], mimetype)
++                self.assertFalse(response.has_header("Content-Encoding"))
++
++    def test_content_file_name_with_compression_extension(self):
++        """
++        ContentFile instances use the provided name to infer the MIME type.
++        This should also obey the compression extension rules.
++        """
++        test_tuples = (
++            ("test.html.gz", "application/gzip"),
++            ("test.html.br", "application/x-brotli"),
++            ("test.html.bz2", "application/x-bzip"),
++            ("test.html.xz", "application/x-xz"),
++            ("test.html.Z", "application/x-compress"),
++        )
++        for name, mimetype in test_tuples:
++            with self.subTest(name=name):
++                content = ContentFile(force_bytes("data"), name=name)
++                response = FileResponse(content)
++                self.assertEqual(response.headers["Content-Type"], mimetype)
++                self.assertFalse(response.has_header("Content-Encoding"))
++
++    def test_html_compressed_vs_uncompressed(self):
++        """
++        Ensure that plain '.html' is served as text/html while compressed
++        variants are served as the appropriate compressed MIME types.
++        """
++        with self._make_tempfile(suffix=".html") as tmp_html:
++            response_html = FileResponse(tmp_html)
++        self.assertTrue(
++            response_html.headers["Content-Type"].startswith("text/html"),
++            response_html.headers["Content-Type"],
++        )
++
++        for suffix, expected in (
++            (".html.gz", "application/gzip"),
++            (".html.br", "application/x-brotli"),
++            (".html.Z", "application/x-compress"),
++        ):
++            with self.subTest(suffix=suffix):
++                with self._make_tempfile(suffix=suffix) as tmp_comp:
++                    response_comp = FileResponse(tmp_comp)
++                self.assertEqual(response_comp.headers["Content-Type"], expected)
++                self.assertFalse(response_comp.has_header("Content-Encoding"))

@@ -1,0 +1,131 @@
+diff --git a/sympy/solvers/tests/test_diophantine_permute_syms_order.py b/sympy/solvers/tests/test_diophantine_permute_syms_order.py
+new file mode 100644
+index 0000000000..ad6aff8b6c
+--- /dev/null
++++ b/sympy/solvers/tests/test_diophantine_permute_syms_order.py
+@@ -0,0 +1,125 @@
++from sympy import Eq
++from sympy.solvers.diophantine import diophantine
++from sympy.abc import x, y, z, a, b, c, d, e
++
++def reorder_set(solution_set, order_map):
++    # order_map is a tuple of indices indicating the new order
++    return {tuple(sol[i] for i in order_map) for sol in solution_set}
++
++def test_even_powers_two_vars_order_consistency_with_permute():
++    # Original reported issue: incomplete results depending on syms order with permute=True
++    eq = y**4 + x**4 - 2**4 - 3**4
++
++    # baseline with explicit syms order (x, y)
++    s_xy = diophantine(eq, syms=(x, y), permute=True)
++    # with explicit reversed syms order (y, x)
++    s_yx = diophantine(eq, syms=(y, x), permute=True)
++
++    # reversing syms should correspond to swapping tuple entries
++    assert s_yx == reorder_set(s_xy, (1, 0))
++
++def test_binary_quadratic_order_consistency_with_permute():
++    # A binary quadratic that supports permute behavior
++    eq = 10*x**2 + 12*x*y + 12*y**2 - 34
++
++    s_xy = diophantine(eq, syms=(x, y), permute=True)
++    s_yx = diophantine(eq, syms=(y, x), permute=True)
++
++    assert s_yx == reorder_set(s_xy, (1, 0))
++
++def test_sum_of_squares_two_vars_order_consistency_with_permute_and_without():
++    # x^2 + y^2 = 13 has small solution set
++    eq = x**2 + y**2 - 13
++
++    # permute=True
++    s_default_p = diophantine(eq, syms=(x, y), permute=True)
++    s_yx_p = diophantine(eq, syms=(y, x), permute=True)
++    assert s_yx_p == reorder_set(s_default_p, (1, 0))
++
++    # permute=False
++    s_default = diophantine(eq, syms=(x, y))
++    s_yx = diophantine(eq, syms=(y, x))
++    assert s_yx == reorder_set(s_default, (1, 0))
++
++def test_three_vars_sum_of_squares_arbitrary_syms_permutation_with_permute():
++    # Use three variables to check arbitrary permutation
++    eq = a**2 + b**2 + c**2 - 5
++
++    # Baseline with explicit syms order (a, b, c)
++    s_abc = diophantine(eq, syms=(a, b, c), permute=True)
++
++    # Try a few permutations of (a, b, c)
++    perms = [
++        (a, b, c),
++        (b, a, c),
++        (c, a, b),
++        (b, c, a),
++    ]
++    # corresponding index maps relative to baseline var order [a, b, c]
++    index_maps = {
++        (a, b, c): (0, 1, 2),
++        (b, a, c): (1, 0, 2),
++        (c, a, b): (2, 0, 1),
++        (b, c, a): (1, 2, 0),
++    }
++
++    for sy in perms:
++        s_perm = diophantine(eq, syms=sy, permute=True)
++        idx_map = index_maps[sy]
++        assert s_perm == reorder_set(s_abc, idx_map)
++
++def test_Eq_input_and_extraneous_syms_filtered_with_permute():
++    # Provide Eq form and include an extraneous symbol in syms list which should be ignored
++    eq_Eq = Eq(x**4 + y**4, 2**4 + 3**4)
++
++    # baseline with explicit syms order
++    s_default = diophantine(eq_Eq, syms=(x, y), permute=True)
++
++    # syms includes extraneous z which should be filtered out; order of remaining (y, x)
++    s_with_extra = diophantine(eq_Eq, syms=(z, y, x), permute=True)
++
++    # After filtering, syms acts like (y, x), so expect swapped order relative to default
++    assert s_with_extra == reorder_set(s_default, (1, 0))
++
++def test_homogeneous_ternary_quadratic_order_consistency_with_permute():
++    # A homogeneous ternary quadratic form where permute logic may adjust signs
++    # Example: x^2 + 2*y^2 - 2*z^2 = 0 has parametric solutions; we test ordering consistency
++    eq = x**2 + 2*y**2 - 2*z**2
++
++    s_default = diophantine(eq, syms=(x, y, z), permute=True)
++
++    # Swap first two variables in syms
++    s_yxz = diophantine(eq, syms=(y, x, z), permute=True)
++    assert s_yxz == reorder_set(s_default, (1, 0, 2))
++
++def test_general_sum_of_even_powers_with_permute_syms_order_consistency_using_Eq():
++    # Another even powers equation using Eq and reversed syms
++    eq = Eq(a**4 + b**4, 2**4 + 3**4)
++
++    s_default = diophantine(eq, syms=(a, b), permute=True)
++    s_ba = diophantine(eq, syms=(b, a), permute=True)
++
++    assert s_ba == reorder_set(s_default, (1, 0))
++def test_even_powers_two_vars_order_consistency_without_permute():
++    # Without permute, solutions should not be expanded based on syms order.
++    eq = x**4 + y**4 - 2**4 - 3**4
++
++    s_xy = diophantine(eq, syms=(x, y), permute=False)
++    s_yx = diophantine(eq, syms=(y, x), permute=False)
++
++    # Expect swapping only, and same cardinality (should be exactly one solution)
++    assert s_yx == reorder_set(s_xy, (1, 0))
++    assert len(s_xy) == 1 and len(s_yx) == 1
++
++def test_Eq_input_even_powers_extraneous_syms_without_permute():
++    # Provide Eq form and include an extraneous symbol in syms list which should be ignored
++    # and should not cause forced permutation when permute=False
++    eq_Eq = Eq(x**4 + y**4, 2**4 + 3**4)
++
++    s_default = diophantine(eq_Eq, syms=(x, y), permute=False)
++    s_with_extra = diophantine(eq_Eq, syms=(z, y, x), permute=False)
++
++    # After filtering, syms acts like (y, x), so expect swapped order relative to default,
++    # and no expansion of solutions since permute=False
++    assert s_with_extra == reorder_set(s_default, (1, 0))
++    assert len(s_default) == 1 and len(s_with_extra) == 1

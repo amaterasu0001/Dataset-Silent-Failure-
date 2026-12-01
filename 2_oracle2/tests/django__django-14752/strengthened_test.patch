@@ -1,0 +1,180 @@
+diff --git a/tests/admin_views/test_autocomplete_serialize_result.py b/tests/admin_views/test_autocomplete_serialize_result.py
+new file mode 100644
+index 0000000000..82163370d0
+--- /dev/null
++++ b/tests/admin_views/test_autocomplete_serialize_result.py
+@@ -0,0 +1,174 @@
++import json
++import datetime
++
++from django.contrib.admin.views.autocomplete import AutocompleteJsonView
++from django.test import RequestFactory
++
++from .models import Question, Answer
++from .test_autocomplete_view import site as autocomplete_site
++from .tests import AdminViewBasicTestCase
++
++PAGINATOR_SIZE = AutocompleteJsonView.paginate_by
++
++
++class AutocompleteSerializeResultTests(AdminViewBasicTestCase):
++    as_view_args = {'admin_site': autocomplete_site}
++    factory = RequestFactory()
++    url = '/test_admin/autocomplete_admin/autocomplete/'
++
++    def _response_json(self, view_cls, qs_params, user=None):
++        request = self.factory.get(self.url, qs_params)
++        request.user = user or self.superuser
++        response = view_cls.as_view(**self.as_view_args)(request)
++        self.assertEqual(response.status_code, 200)
++        return json.loads(response.content.decode('utf-8'))
++
++    def test_default_serialize_result_behavior(self):
++        """
++        By default, serialize_result returns id as str(to_field) and text as str(obj).
++        """
++        q = Question.objects.create(question='Default serialization test')
++        data = self._response_json(AutocompleteJsonView, {
++            'term': 'Default',
++            'app_label': Answer._meta.app_label,
++            'model_name': Answer._meta.model_name,
++            'field_name': 'question',
++        })
++        self.assertEqual(data['pagination'], {'more': False})
++        self.assertEqual(data['results'], [{'id': str(q.pk), 'text': q.question}])
++
++    def test_override_serialize_result_adds_field_and_respects_ordering(self):
++        """
++        Override serialize_result to add an extra field and ensure ordering by '-posted' is respected.
++        """
++        class CustomView(AutocompleteJsonView):
++            def serialize_result(self, obj, to_field_name):
++                base = super().serialize_result(obj, to_field_name)
++                return {**base, 'posted': str(obj.posted)}
++
++        q1 = Question.objects.create(question='Question 1', posted=datetime.date(2021, 8, 9))
++        q2 = Question.objects.create(question='Question 2', posted=datetime.date(2021, 8, 7))
++        data = self._response_json(CustomView, {
++            'term': 'Question',
++            'app_label': Answer._meta.app_label,
++            'model_name': Answer._meta.model_name,
++            'field_name': 'question',
++        })
++        expected = [
++            {'id': str(q.pk), 'text': q.question, 'posted': str(q.posted)}
++            for q in Question.objects.order_by('-posted')
++        ]
++        self.assertEqual(data['results'], expected)
++        self.assertEqual(data['pagination'], {'more': False})
++
++    def test_override_with_custom_to_field_uuid(self):
++        """
++        Ensure serialize_result uses the provided to_field_name (uuid) and extra fields are included.
++        """
++        class CustomView(AutocompleteJsonView):
++            def serialize_result(self, obj, to_field_name):
++                base = super().serialize_result(obj, to_field_name)
++                return {**base, 'meta': {'year': obj.posted.year}}
++
++        q = Question.objects.create(question='UUID to_field', posted=datetime.date(2022, 1, 2))
++        data = self._response_json(CustomView, {
++            'term': 'UUID',
++            'app_label': Answer._meta.app_label,
++            'model_name': Answer._meta.model_name,
++            'field_name': 'question_with_to_field',
++        })
++        self.assertEqual(data['pagination'], {'more': False})
++        self.assertEqual(data['results'], [{
++            'id': str(q.uuid),
++            'text': q.question,
++            'meta': {'year': q.posted.year},
++        }])
++
++    def test_unicode_text_serialization(self):
++        """
++        Ensure Unicode text is preserved in the 'text' field after serialization.
++        """
++        q = Question.objects.create(question='¿Quién?', posted=datetime.date(2020, 5, 4))
++        data = self._response_json(AutocompleteJsonView, {
++            'term': '¿Quién?',
++            'app_label': Answer._meta.app_label,
++            'model_name': Answer._meta.model_name,
++            'field_name': 'question',
++        })
++        self.assertEqual(data['results'], [{'id': str(q.pk), 'text': q.question}])
++        self.assertEqual(data['pagination'], {'more': False})
++
++    def test_empty_results(self):
++        """
++        When no objects match, results should be empty and pagination.more False.
++        """
++        data = self._response_json(AutocompleteJsonView, {
++            'term': 'no-match',
++            'app_label': Answer._meta.app_label,
++            'model_name': Answer._meta.model_name,
++            'field_name': 'question',
++        })
++        self.assertEqual(data['results'], [])
++        self.assertEqual(data['pagination'], {'more': False})
++
++    def test_pagination_with_override(self):
++        """
++        Verify pagination works when serialize_result is overridden (first and second page).
++        """
++        class CustomView(AutocompleteJsonView):
++            def serialize_result(self, obj, to_field_name):
++                base = super().serialize_result(obj, to_field_name)
++                return {**base, 'posted': str(obj.posted)}
++
++        base_date = datetime.date(2021, 1, 1)
++        for i in range(PAGINATOR_SIZE + 5):
++            Question.objects.create(question=f'Q{i}', posted=base_date + datetime.timedelta(days=i))
++        # First page
++        data_page1 = self._response_json(CustomView, {
++            'term': 'Q',
++            'app_label': Answer._meta.app_label,
++            'model_name': Answer._meta.model_name,
++            'field_name': 'question',
++        })
++        first_page_qs = list(Question.objects.order_by('-posted')[:PAGINATOR_SIZE])
++        self.assertEqual(len(data_page1['results']), PAGINATOR_SIZE)
++        self.assertEqual(data_page1['pagination'], {'more': True})
++        self.assertEqual(data_page1['results'], [
++            {'id': str(q.pk), 'text': q.question, 'posted': str(q.posted)} for q in first_page_qs
++        ])
++        # Second page
++        data_page2 = self._response_json(CustomView, {
++            'term': 'Q',
++            'page': '2',
++            'app_label': Answer._meta.app_label,
++            'model_name': Answer._meta.model_name,
++            'field_name': 'question',
++        })
++        second_page_qs = list(Question.objects.order_by('-posted')[PAGINATOR_SIZE:])
++        self.assertEqual(len(data_page2['results']), len(second_page_qs))
++        self.assertEqual(data_page2['pagination'], {'more': False})
++        self.assertEqual(data_page2['results'], [
++            {'id': str(q.pk), 'text': q.question, 'posted': str(q.posted)} for q in second_page_qs
++        ])
++    def test_serialize_result_uses_str_even_if_text_attr_present(self):
++        """
++        serialize_result must use str(obj) for the 'text' field even if the
++        model instances have a 'text' attribute present (e.g., via annotation).
++        """
++        from django.db.models import Value
++
++        class AnnotatingView(AutocompleteJsonView):
++            def get_queryset(self):
++                qs = super().get_queryset()
++                # Annotate a 'text' attribute that differs from str(obj).
++                return qs.annotate(text=Value('ANNOTATED-TEXT'))
++
++        q = Question.objects.create(question='Annotated vs str', posted=datetime.date(2023, 2, 3))
++        data = self._response_json(AnnotatingView, {
++            'term': 'Annotated',
++            'app_label': Answer._meta.app_label,
++            'model_name': Answer._meta.model_name,
++            'field_name': 'question',
++        })
++        # The default should be str(obj) for 'text', not the annotated 'text' attribute.
++        self.assertEqual(data['results'], [{'id': str(q.pk), 'text': str(q)}])

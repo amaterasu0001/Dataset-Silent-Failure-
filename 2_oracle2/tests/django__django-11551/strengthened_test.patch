@@ -1,0 +1,229 @@
+diff --git a/tests/modeladmin/test_list_display_instance_access.py b/tests/modeladmin/test_list_display_instance_access.py
+new file mode 100644
+index 0000000000..a167225ad3
+--- /dev/null
++++ b/tests/modeladmin/test_list_display_instance_access.py
+@@ -0,0 +1,223 @@
++from django.contrib.admin.options import ModelAdmin
++from django.contrib.admin.sites import AdminSite
++from django.db import models
++from django.db.models import Field
++from django.test import SimpleTestCase
++
++
++class LocalCheckTestCase(SimpleTestCase):
++    def assertIsValid(self, model_admin, model):
++        admin_obj = model_admin(model, AdminSite())
++        self.assertEqual(admin_obj.check(), [])
++
++    def assertHasErrorId(self, model_admin, model, expected_id):
++        admin_obj = model_admin(model, AdminSite())
++        errors = admin_obj.check()
++        self.assertTrue(errors, "Expected at least one error, got none.")
++        self.assertIn(expected_id, {e.id for e in errors})
++
++
++class ListDisplayAccessibleInstanceTests(LocalCheckTestCase):
++    def test_valid_field_accessible_via_instance(self):
++        class PositionField(Field):
++            """Custom field accessible only via instance (raises on class)."""
++            def contribute_to_class(self, cls, name):
++                super().contribute_to_class(cls, name)
++                setattr(cls, self.name, self)
++
++            def __get__(self, instance, owner):
++                if instance is None:
++                    # Simulate descriptor that raises when accessed via the class.
++                    raise AttributeError()
++
++        class InstanceOnlyFieldModel(models.Model):
++            field = PositionField()
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        class InstanceOnlyFieldModelAdmin(ModelAdmin):
++            list_display = ('field',)
++
++        self.assertIsValid(InstanceOnlyFieldModelAdmin, InstanceOnlyFieldModel)
++
++    def test_non_existent_field_raises_e108(self):
++        class MissingFieldModel(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        class MissingFieldModelAdmin(ModelAdmin):
++            list_display = ('missing',)
++
++        self.assertHasErrorId(MissingFieldModelAdmin, MissingFieldModel, 'admin.E108')
++
++    def test_many_to_many_field_raises_e109(self):
++        class Related(models.Model):
++            label = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        class ManyToManyModel(models.Model):
++            items = models.ManyToManyField(Related)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        class ManyToManyModelAdmin(ModelAdmin):
++            list_display = ('items',)
++
++        self.assertHasErrorId(ManyToManyModelAdmin, ManyToManyModel, 'admin.E109')
++
++    def test_model_descriptor_attribute_allowed(self):
++        class Descriptor:
++            def __get__(self, instance, owner):
++                # On class access, return the descriptor itself to avoid AttributeError.
++                if instance is None:
++                    return self
++                return 'value'
++
++        class DescriptorModel(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        # Attach a non-field, non-callable descriptor to the model class.
++        DescriptorModel.descriptor = Descriptor()
++
++        class DescriptorModelAdmin(ModelAdmin):
++            list_display = ('descriptor',)
++
++        self.assertIsValid(DescriptorModelAdmin, DescriptorModel)
++
++    def test_model_descriptor_returning_none_allowed(self):
++        class DescriptorNone:
++            def __get__(self, instance, owner):
++                # Return None on class access to simulate original 28490 scenario.
++                if instance is None:
++                    return None
++                return 'val'
++
++        class DescriptorNoneModel(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        DescriptorNoneModel.desc_none = DescriptorNone()
++
++        class DescriptorNoneModelAdmin(ModelAdmin):
++            list_display = ('desc_none',)
++
++        self.assertIsValid(DescriptorNoneModelAdmin, DescriptorNoneModel)
++
++    def test_model_descriptor_raising_attribute_error_on_class_access_e108(self):
++        class RaisingDescriptor:
++            def __get__(self, instance, owner):
++                # Simulate descriptor that raises on class access, not a model field.
++                if instance is None:
++                    raise AttributeError()
++                return 'desc'
++
++        class RaisingDescriptorModel(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        # Attach descriptor attribute that is NOT a model field.
++        RaisingDescriptorModel.raise_desc = RaisingDescriptor()
++
++        class RaisingDescriptorModelAdmin(ModelAdmin):
++            list_display = ('raise_desc',)
++
++        # get_field('raise_desc') fails and getattr(model, 'raise_desc') raises AttributeError.
++        # This must return E108.
++        self.assertHasErrorId(RaisingDescriptorModelAdmin, RaisingDescriptorModel, 'admin.E108')
++
++    def test_modeladmin_attribute_allowed(self):
++        class AdminAttrModel(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        class AdminAttrModelAdmin(ModelAdmin):
++            admin_attr = 'text'
++            list_display = ('admin_attr',)
++
++        self.assertIsValid(AdminAttrModelAdmin, AdminAttrModel)
++
++    def test_callable_item_allowed(self):
++        class CallableModel(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        def display_func(obj):
++            return getattr(obj, 'name', '')
++
++        class CallableModelAdmin(ModelAdmin):
++            list_display = (display_func,)
++
++        self.assertIsValid(CallableModelAdmin, CallableModel)
++    def test_class_attribute_returning_many_to_many_raises_e109(self):
++        class RelatedAlt(models.Model):
++            label = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin_alt'
++
++        class ClassOnlyM2MModel(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin_alt'
++
++        class M2MDescriptor:
++            def __get__(self, instance, owner):
++                # On class access, return a ManyToManyField instance not registered in _meta.
++                if instance is None:
++                    return models.ManyToManyField(RelatedAlt)
++                return 'ignored'
++
++        # Attach descriptor to the model class. get_field('class_m2m') fails,
++        # but getattr(ClassOnlyM2MModel, 'class_m2m') returns a ManyToManyField instance.
++        ClassOnlyM2MModel.class_m2m = M2MDescriptor()
++
++        class ClassOnlyM2MModelAdmin(ModelAdmin):
++            list_display = ('class_m2m',)
++
++        self.assertHasErrorId(ClassOnlyM2MModelAdmin, ClassOnlyM2MModel, 'admin.E109')
++class ListDisplayDescriptorExceptionTests(LocalCheckTestCase):
++    def test_model_descriptor_raising_non_attribute_error_on_class_access_propagates(self):
++        class RaisingTypeErrorDescriptor:
++            def __get__(self, instance, owner):
++                if instance is None:
++                    # Non-AttributeError exception on class access.
++                    raise TypeError("Class access not allowed")
++                return 'desc'
++
++        class NonFieldDescriptorModel(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'modeladmin'
++
++        # Attach descriptor that is NOT a model field and raises TypeError on class access.
++        NonFieldDescriptorModel.raise_type_error = RaisingTypeErrorDescriptor()
++
++        class NonFieldDescriptorModelAdmin(ModelAdmin):
++            # Not a field, not on ModelAdmin; will attempt get_field (fails) then getattr(model, item).
++            list_display = ('raise_type_error',)
++
++        # In the correct behavior (Gold patch), only AttributeError is handled.
++        # A TypeError raised by getattr(model, 'raise_type_error') must propagate and not be
++        # converted into admin.E108.
++        admin_obj = NonFieldDescriptorModelAdmin(NonFieldDescriptorModel, AdminSite())
++        with self.assertRaises(TypeError):
++            admin_obj.check()

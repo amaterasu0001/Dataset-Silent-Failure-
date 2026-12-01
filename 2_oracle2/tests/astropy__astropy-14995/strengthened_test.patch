@@ -1,0 +1,144 @@
+diff --git a/astropy/nddata/mixins/tests/test_bitmask_propagation.py b/astropy/nddata/mixins/tests/test_bitmask_propagation.py
+new file mode 100644
+index 000000000..c67e6b2fc
+--- /dev/null
++++ b/astropy/nddata/mixins/tests/test_bitmask_propagation.py
+@@ -0,0 +1,138 @@
++
++import numpy as np
++import pytest
++from numpy.testing import assert_array_equal
++
++from astropy.nddata import NDDataRef
++
++
++def test_bitmask_copy_and_scalar_operand_and_reverse_order():
++    # Data and bitmask
++    array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++    mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]], dtype=np.uint16)
++
++    n_nomask = NDDataRef(array)
++    n_mask = NDDataRef(array, mask=mask)
++
++    # masked * scalar -> mask preserved by copy
++    res = n_mask.multiply(1.0, handle_mask=np.bitwise_or)
++    assert_array_equal(res.mask, mask)
++    assert res.mask is not mask  # deepcopy semantics
++
++    # nomask * masked -> mask copied from operand
++    res2 = n_nomask.multiply(n_mask, handle_mask=np.bitwise_or)
++    assert_array_equal(res2.mask, mask)
++    assert res2.mask is not n_mask.mask  # deepcopy semantics
++
++    # masked * nomask -> mask copied from self
++    res3 = n_mask.multiply(n_nomask, handle_mask=np.bitwise_or)
++    assert_array_equal(res3.mask, mask)
++    assert res3.mask is not n_mask.mask  # deepcopy semantics
++
++    # nomask * scalar -> still no mask
++    res4 = n_nomask.multiply(2.0, handle_mask=np.bitwise_or)
++    assert res4.mask is None
++
++
++def test_bitmask_bitwise_logic_multiple_ops_and_reverse_order():
++    array = np.arange(1, 10).reshape(3, 3)
++    mask_a = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]], dtype=np.int32)
++    mask_b = np.array([[64, 1, 0], [2, 1, 0], [8, 0, 2]], dtype=np.int32)
++
++    n_a = NDDataRef(array, mask=mask_a)
++    n_b = NDDataRef(array * 2, mask=mask_b)
++
++    expected = np.bitwise_or(mask_a, mask_b)
++
++    for op in ("add", "subtract", "multiply", "divide"):
++        res_ab = getattr(n_a, op)(n_b, handle_mask=np.bitwise_or)
++        res_ba = getattr(n_b, op)(n_a, handle_mask=np.bitwise_or)
++        assert_array_equal(res_ab.mask, expected)
++        assert_array_equal(res_ba.mask, expected)
++
++
++def test_mixed_boolean_and_integer_masks_with_bitwise_or():
++    array = np.arange(6).reshape(2, 3)
++    int_mask = np.array([[0, 2, 4], [1, 0, 8]], dtype=np.uint8)
++    bool_mask = np.array([[False, True, False], [True, False, True]], dtype=bool)
++
++    n_int = NDDataRef(array, mask=int_mask)
++    n_bool = NDDataRef(array + 1, mask=bool_mask)
++
++    expected = np.bitwise_or(int_mask, bool_mask)  # dtype promotion handled by numpy
++    res = n_int.multiply(n_bool, handle_mask=np.bitwise_or)
++    assert_array_equal(res.mask, expected)
++
++    # Reverse order
++    res2 = n_bool.multiply(n_int, handle_mask=np.bitwise_or)
++    assert_array_equal(res2.mask, expected)
++
++
++def test_bitmask_zerodim_and_copy_semantics():
++    array = np.arange(4).reshape(2, 2)
++    mask0 = np.array(5, dtype=np.uint8)  # 0-dim bitmask
++
++    n_mask0 = NDDataRef(array, mask=mask0)
++    n_nomask = NDDataRef(array)
++
++    # masked * nomask -> copy of 0-dim mask
++    res = n_mask0.multiply(n_nomask, handle_mask=np.bitwise_or)
++    assert_array_equal(res.mask, mask0)
++    assert res.mask is not mask0
++
++    # nomask * masked -> copy of 0-dim mask
++    res2 = n_nomask.multiply(n_mask0, handle_mask=np.bitwise_or)
++    assert_array_equal(res2.mask, mask0)
++    assert res2.mask is not n_mask0.mask
++
++
++def test_bitmask_broadcasting_and_result_correctness():
++    data = np.ones((2, 3))
++    # Broadcastable masks: (2,1) and (1,3)
++    mask_a = np.array([[1], [4]], dtype=np.uint8)     # shape (2,1)
++    mask_b = np.array([[2, 0, 8]], dtype=np.uint8)    # shape (1,3)
++
++    n_a = NDDataRef(data, mask=mask_a)
++    n_b = NDDataRef(data, mask=mask_b)
++
++    expected = np.bitwise_or(mask_a, mask_b)  # broadcasts to (2,3)
++    res = n_a.add(n_b, handle_mask=np.bitwise_or)
++    assert res.mask.shape == (2, 3)
++    assert_array_equal(res.mask, expected)
++
++
++def test_deepcopy_semantics_modifying_result_does_not_affect_inputs():
++    array = np.arange(1, 10).reshape(3, 3)
++    mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]], dtype=np.uint16)
++    mask_other = np.array([[1, 0, 1], [0, 1, 0], [0, 64, 0]], dtype=np.uint16)
++
++    n_mask = NDDataRef(array, mask=mask)
++    n_nomask = NDDataRef(array + 1)
++    n_mask2 = NDDataRef(array + 2, mask=mask_other)
++
++    # Case A: copy from self.mask
++    res1 = n_mask.multiply(n_nomask, handle_mask=np.bitwise_or)
++    res1.mask[0, 0] = 123
++    # original unchanged
++    assert_array_equal(n_mask.mask, mask)
++
++    # Case B: copy from operand.mask
++    res2 = n_nomask.multiply(n_mask, handle_mask=np.bitwise_or)
++    res2.mask[1, 1] = 255
++    assert_array_equal(n_mask.mask, mask)
++
++    # Case C: operation with both masks present
++    res3 = n_mask.add(n_mask2, handle_mask=np.bitwise_or)
++    res3.mask[2, 1] = 7
++    # originals unchanged
++    assert_array_equal(n_mask.mask, mask)
++    assert_array_equal(n_mask2.mask, mask_other)
++
++
++def test_both_masks_none_remain_none_with_handle_mask():
++    a = NDDataRef([1, 2, 3])
++    b = NDDataRef([4, 5, 6])
++
++    for op in ("add", "subtract", "multiply", "divide"):
++        res = getattr(a, op)(b, handle_mask=np.bitwise_or)
++        assert res.mask is None

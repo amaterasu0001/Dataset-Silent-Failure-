@@ -1,0 +1,112 @@
+diff --git a/tests/filtered_relation/test_exclude_filtered_relation.py b/tests/filtered_relation/test_exclude_filtered_relation.py
+new file mode 100644
+index 0000000000..92e6bc0ad5
+--- /dev/null
++++ b/tests/filtered_relation/test_exclude_filtered_relation.py
+@@ -0,0 +1,106 @@
++from django.db.models import FilteredRelation, Q
++from django.test import TestCase
++
++from .models import Author, Book, Editor
++
++
++class FilteredRelationExcludeTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Authors
++        cls.author1 = Author.objects.create(name='Alice')
++        cls.author2 = Author.objects.create(name='Jane')
++        # Editors
++        cls.editor_a = Editor.objects.create(name='a')
++        cls.editor_b = Editor.objects.create(name='b')
++        # Books
++        cls.book1 = Book.objects.create(
++            title='Poem by Alice',
++            editor=cls.editor_a,
++            author=cls.author1,
++        )
++        cls.book2 = Book.objects.create(
++            title='The book by Jane A',
++            editor=cls.editor_b,
++            author=cls.author2,
++        )
++        cls.book3 = Book.objects.create(
++            title='The book by Jane B',
++            editor=cls.editor_b,
++            author=cls.author2,
++        )
++        cls.book4 = Book.objects.create(
++            title='The book by Alice',
++            editor=cls.editor_a,
++            author=cls.author1,
++        )
++        # Set states to exercise deep filter conditions.
++        cls.book2.state = Book.RESERVED
++        cls.book2.save(update_fields=['state'])
++        cls.book3.state = Book.RENTED
++        cls.book3.save(update_fields=['state'])
++
++        # Favorite books: author1 prefers Jane's books.
++        cls.author1.favorite_books.add(cls.book2, cls.book3)
++
++    def test_exclude_isnull_basic(self):
++        qs = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).exclude(book_alice__isnull=False).order_by('pk')
++        self.assertSequenceEqual(qs, [self.author2])
++
++    def test_exclude_isnull_true(self):
++        qs = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).exclude(book_alice__isnull=True).order_by('pk')
++        self.assertSequenceEqual(qs, [self.author1])
++
++    def test_chained_filter_then_exclude(self):
++        qs = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).filter(book_alice__isnull=False).exclude(book_alice__title__icontains='Alice').order_by('pk')
++        self.assertSequenceEqual(qs, [])
++
++    def test_values_list_with_exclude(self):
++        ids = list(Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).exclude(book_alice__isnull=False).order_by('pk').values_list('id', flat=True))
++        self.assertEqual(ids, [self.author2.pk])
++
++    def test_negated_q_equivalence_to_exclude(self):
++        qs_exclude = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).exclude(book_alice__isnull=False).order_by('pk')
++        qs_negated = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).filter(~Q(book_alice__isnull=False)).order_by('pk')
++        self.assertSequenceEqual(list(qs_exclude), list(qs_negated))
++
++    def test_deep_path_exclude_preserves_filtered_relation(self):
++        # Filtered relation on rented books, only Jane has rented book3.
++        qs = Author.objects.annotate(
++            rented_book=FilteredRelation('book', condition=Q(book__state=Book.RENTED)),
++        ).exclude(rented_book__isnull=False).order_by('pk')
++        self.assertSequenceEqual(qs, [self.author1])
++
++    def test_multiple_filtered_relations_exclude_on_one(self):
++        qs = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__icontains='alice')),
++            book_editor_b=FilteredRelation('book', condition=Q(book__editor_id=self.editor_b.pk)),
++        ).exclude(book_editor_b__isnull=False).order_by('pk')
++        self.assertSequenceEqual(qs, [self.author1])
++
++    def test_exclude_on_multiple_filtered_relations_or(self):
++        qs = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__icontains='alice')),
++            book_editor_b=FilteredRelation('book', condition=Q(book__editor_id=self.editor_b.pk)),
++        ).exclude(Q(book_alice__isnull=False) | Q(book_editor_b__isnull=False)).order_by('pk')
++        self.assertSequenceEqual(qs, [])
++
++    def test_exclude_nested_path_on_annotation(self):
++        # Exclude authors whose annotated filtered relation (poem by alice) has editor named 'a'.
++        # This exercises nested path resolution on an annotated filtered relation and trim_start logic.
++        qs = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).exclude(book_alice__editor__name='a').order_by('pk')
++        self.assertSequenceEqual(qs, [self.author2])

@@ -1,0 +1,127 @@
+diff --git a/tests/aggregation_regress/test_q_in_groupby_subquery.py b/tests/aggregation_regress/test_q_in_groupby_subquery.py
+new file mode 100644
+index 0000000000..ce7f861779
+--- /dev/null
++++ b/tests/aggregation_regress/test_q_in_groupby_subquery.py
+@@ -0,0 +1,121 @@
++import datetime
++from decimal import Decimal
++
++from django.db.models import Count, Q
++from django.test import TestCase, skipUnlessDBFeature
++
++from .models import Author, Book, Publisher
++
++
++class QInGroupByTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Authors
++        cls.a1 = Author.objects.create(name='Author A', age=30)
++        cls.a2 = Author.objects.create(name='Author B', age=40)
++        cls.a3 = Author.objects.create(name='Author C', age=50)
++
++        # Publisher
++        cls.p1 = Publisher.objects.create(name='Pub 1', num_awards=0)
++
++        # Books:
++        # b1: authored by A
++        # b2: authored by B
++        # b3: authored by A and B (count=2)
++        # b4: no authors (count=0)
++        cls.b1 = Book.objects.create(
++            isbn='000000001', name='B1', pages=100, rating=4.0, price=Decimal('10.00'),
++            contact=cls.a1, publisher=cls.p1, pubdate=datetime.date(2020, 1, 1),
++        )
++        cls.b2 = Book.objects.create(
++            isbn='000000002', name='B2', pages=110, rating=3.5, price=Decimal('20.00'),
++            contact=cls.a2, publisher=cls.p1, pubdate=datetime.date(2020, 1, 2),
++        )
++        cls.b3 = Book.objects.create(
++            isbn='000000003', name='B3', pages=120, rating=4.2, price=Decimal('30.00'),
++            contact=cls.a1, publisher=cls.p1, pubdate=datetime.date(2020, 1, 3),
++        )
++        cls.b4 = Book.objects.create(
++            isbn='000000004', name='B4', pages=130, rating=2.0, price=Decimal('40.00'),
++            contact=cls.a3, publisher=cls.p1, pubdate=datetime.date(2020, 1, 4),
++        )
++        cls.b1.authors.add(cls.a1)
++        cls.b2.authors.add(cls.a2)
++        cls.b3.authors.add(cls.a1, cls.a2)
++        # b4 intentionally has no authors
++
++    @skipUnlessDBFeature('supports_subqueries_in_group_by')
++    def test_having_subquery_select_or_count(self):
++        authors = Author.objects.filter(pk=self.a1.pk)
++        books = Book.objects.annotate(Count('authors')).filter(
++            Q(authors__in=authors) | Q(authors__count__gt=1)
++        )
++        self.assertEqual(set(books), {self.b1, self.b3})
++
++    @skipUnlessDBFeature('supports_subqueries_in_group_by')
++    def test_having_subquery_select_reversed_or(self):
++        authors = Author.objects.filter(pk=self.a1.pk)
++        books = Book.objects.annotate(Count('authors')).filter(
++            Q(authors__count__gt=1) | Q(authors__in=authors)
++        )
++        self.assertEqual(set(books), {self.b1, self.b3})
++
++    @skipUnlessDBFeature('supports_subqueries_in_group_by')
++    def test_rhs_values_list_pk(self):
++        authors_ids = Author.objects.filter(pk=self.a1.pk).values_list('pk', flat=True)
++        books = Book.objects.annotate(Count('authors')).filter(
++            Q(authors__in=authors_ids) | Q(authors__count__gt=1)
++        )
++        self.assertEqual(set(books), {self.b1, self.b3})
++
++    @skipUnlessDBFeature('supports_subqueries_in_group_by')
++    def test_rhs_evaluated_list(self):
++        authors_list = list(Author.objects.filter(pk=self.a1.pk))
++        books = Book.objects.annotate(Count('authors')).filter(
++            Q(authors__in=authors_list) | Q(authors__count__gt=1)
++        )
++        self.assertEqual(set(books), {self.b1, self.b3})
++
++    @skipUnlessDBFeature('supports_subqueries_in_group_by')
++    def test_distinct_or_count_zero(self):
++        authors = Author.objects.filter(pk=self.a1.pk)
++        books = Book.objects.annotate(Count('authors')).filter(
++            Q(authors__in=authors) | Q(authors__count=0)
++        ).distinct()
++        self.assertEqual(set(books), {self.b1, self.b3, self.b4})
++    @skipUnlessDBFeature('supports_subqueries_in_group_by')
++    def test_fk_in_rhs_subquery_or_count(self):
++        publishers = Publisher.objects.filter(pk=self.p1.pk)
++        books = Book.objects.annotate(Count('authors')).filter(
++            Q(publisher__in=publishers) | Q(authors__count__gt=1)
++        )
++        self.assertEqual(set(books), {self.b1, self.b2, self.b3, self.b4})
++    @skipUnlessDBFeature('supports_subqueries_in_group_by')
++    def test_group_by_contains_rhs_subquery(self):
++        authors = Author.objects.filter(pk=self.a1.pk)
++        books = Book.objects.annotate(Count('authors')).filter(
++            Q(authors__in=authors) | Q(authors__count__gt=1)
++        )
++        sql = str(books.query)
++        import re
++        self.assertRegex(sql, r"GROUP BY[\s\S]*\(\s*SELECT")
++
++    @skipUnlessDBFeature('supports_subqueries_in_group_by')
++    def test_group_by_segment_contains_rhs_subquery(self):
++        authors = Author.objects.filter(pk=self.a1.pk)
++        books = Book.objects.annotate(Count('authors')).filter(
++            Q(authors__in=authors) | Q(authors__count__gt=1)
++        )
++        sql = str(books.query)
++        upper = sql.upper()
++        gb = upper.find("GROUP BY")
++        self.assertNotEqual(gb, -1, "GROUP BY clause not found in SQL:\n%s" % sql)
++        # Determine end of GROUP BY segment by the next HAVING/ORDER BY/)\n or end of string.
++        # Prefer HAVING if present.
++        end_candidates = [upper.find(" HAVING ", gb + 1), upper.find(" ORDER BY ", gb + 1)]
++        # Fallback: next newline or end
++        end_candidates = [i for i in end_candidates if i != -1]
++        end = min(end_candidates) if end_candidates else len(sql)
++        group_by_segment = sql[gb:end]
++        # Assert that the GROUP BY segment contains a nested subquery "(SELECT"
++        self.assertIn("(SELECT", group_by_segment, "RHS subquery is not included in GROUP BY segment:\n%s" % group_by_segment)

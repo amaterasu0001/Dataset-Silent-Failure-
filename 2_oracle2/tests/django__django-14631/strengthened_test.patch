@@ -1,0 +1,232 @@
+diff --git a/tests/forms_tests/tests/test_boundfield_clean_changed.py b/tests/forms_tests/tests/test_boundfield_clean_changed.py
+new file mode 100644
+index 0000000000..eec180aa36
+--- /dev/null
++++ b/tests/forms_tests/tests/test_boundfield_clean_changed.py
+@@ -0,0 +1,226 @@
++import datetime
++
++from django import forms
++from django.forms import (
++    CharField, DateField, FileField, TextInput,
++)
++from django.test import SimpleTestCase
++from django.core.exceptions import ValidationError
++from django.utils.html import escape
++
++
++class DummyWidget(TextInput):
++    def value_from_datadict(self, data, files, name):
++        # Return a sentinel to verify BoundField.data uses widget.value_from_datadict().
++        return 'SENTINEL'
++
++
++class BoundFieldCleanChangedTests(SimpleTestCase):
++    def test_form_iter_yields_boundfields(self):
++        """
++        Form.__iter__ should yield BoundField objects for each field.
++        """
++        class F(forms.Form):
++            a = CharField()
++            b = CharField()
++        form = F({'a': 'x', 'b': 'y'})
++        items = list(iter(form))
++        self.assertEqual(len(items), 2)
++        # Ensure yielded items are BoundField instances and have expected names.
++        self.assertTrue(hasattr(items[0], 'field'))
++        self.assertEqual(items[0].name, 'a')
++        self.assertEqual(items[1].name, 'b')
++
++    def test_changed_data_show_hidden_initial_invalid_date(self):
++        """
++        When show_hidden_initial is True and the hidden initial fails validation,
++        the field should be included in changed_data.
++        """
++        class F(forms.Form):
++            d = DateField(show_hidden_initial=True)
++
++        # First construct a form to compute the correct hidden field name.
++        tmp = F({})
++        hidden_name = tmp.add_initial_prefix('d')
++        data = {
++            'd': '2006-10-25',
++            hidden_name: 'not-a-date',  # Intentionally invalid hidden initial.
++        }
++        form = F(data)
++        self.assertEqual(form.changed_data, ['d'])
++
++    def test_changed_data_show_hidden_initial_equal(self):
++        """
++        When show_hidden_initial is True and the hidden initial equals the posted data,
++        changed_data should be empty.
++        """
++        class F(forms.Form):
++            d = DateField(show_hidden_initial=True)
++
++        tmp = F({})
++        hidden_name = tmp.add_initial_prefix('d')
++        form = F({
++            'd': '2006-10-25',
++            hidden_name: '2006-10-25',
++        })
++        self.assertEqual(form.changed_data, [])
++
++    def test_changed_data_disabled_field_not_changed(self):
++        """
++        Disabled fields should never be reported as changed, even if posted data differs.
++        """
++        class F(forms.Form):
++            name = CharField(initial='initial', disabled=True)
++
++        form = F({'name': 'changed'})
++        self.assertEqual(form.changed_data, [])
++
++    def test_clean_fields_filefield_uses_boundfield_initial(self):
++        """
++        Cleaning with a FileField should use BoundField.initial when no file is uploaded
++        and an initial value is provided via form.initial.
++        """
++        existing = object()
++
++        class F(forms.Form):
++            f = FileField(required=False)
++
++        form = F(data={}, initial={'f': existing})
++        # Trigger cleaning via accessing errors.
++        self.assertEqual(form.errors, {})
++        # cleaned_data should be exactly the initial object.
++        self.assertIs(form.cleaned_data['f'], existing)
++        # BoundField.initial should reflect the same initial object.
++        bf = form['f']
++        self.assertIs(bf.initial, existing)
++
++    def test_boundfield_data_uses_widget_value_from_datadict_and_cleaning(self):
++        """
++        BoundField.data must be obtained via the widget's value_from_datadict().
++        Verify using a custom widget returning a sentinel value and that cleaning
++        uses this data path.
++        """
++        class F(forms.Form):
++            f = CharField(widget=DummyWidget())
++
++        form = F({'f': 'posted-value'})
++        bf = form['f']
++        self.assertEqual(bf.data, 'SENTINEL')
++        # Trigger cleaning and ensure cleaned_data uses the sentinel value.
++        self.assertEqual(form.errors, {})
++        self.assertEqual(form.cleaned_data['f'], 'SENTINEL')
++
++    def test_html_output_hidden_errors_labels_help_text_css(self):
++        """
++        Exercise _html_output branches:
++        - hidden field handling and error rendering,
++        - label rendering, help_text inclusion,
++        - css classes on BoundField.
++        """
++        class F(forms.Form):
++            # Hidden field to test hidden_fields branch.
++            token = CharField(widget=forms.HiddenInput())
++            # Field with help_text to exercise help_text branch.
++            name = CharField(help_text='say your name', max_length=5)
++            # Field to produce an error and trigger errors_on_separate_row in as_table().
++            age = CharField()
++
++            def clean_age(self):
++                # Trigger a field-level error to test add_error path.
++                raise ValidationError('invalid age')
++
++        # Bound with data to produce errors on 'age'.
++        form = F({'token': 't123', 'name': 'Alice', 'age': 'oops'})
++        # as_table uses _html_output with errors_on_separate_row=True.
++        html = form.as_table()
++        # Hidden field should be collected separately and rendered; presence of hidden input.
++        self.assertIn('type="hidden"', html)
++        # Error for age should be rendered; don't assert exact text, just presence of error list markup.
++        self.assertIn('class="errorlist"', html)
++        # Label rendering for visible fields.
++        self.assertIn(escape('Name'), html)
++        self.assertIn(escape('Age'), html)
++        # Help text rendered.
++        self.assertIn(escape('say your name'), html)
++        # css_classes branch: ensure a class attribute is present on a row.
++        self.assertIn('class="', html)
++        # Also exercise as_ul to ensure error placement branch paths.
++        html_ul = form.as_ul()
++        self.assertIn('<ul class="errorlist">', html_ul)
++        # Ensure label_tag was used (presence of <label>).
++        self.assertIn('<label', html_ul)
++
++    def test_clean_method_called_and_assignment_to_cleaned_data(self):
++        """
++        The per-field clean_<name>() method should be called and its return value
++        assigned to cleaned_data.
++        """
++        class F(forms.Form):
++            title = CharField()
++
++            def clean_title(self):
++                return self.cleaned_data['title'].upper()
++
++        form = F({'title': 'abc'})
++        # No errors.
++        self.assertEqual(form.errors, {})
++        # Ensure clean_title modified the cleaned value.
++        self.assertEqual(form.cleaned_data['title'], 'ABC')
++    def test_changed_data_show_hidden_initial_missing_or_empty_initial_is_changed(self):
++        """
++        When show_hidden_initial is True and the hidden initial is missing or empty,
++        the field should be included in changed_data.
++        """
++        class F(forms.Form):
++            d = DateField(show_hidden_initial=True)
++
++        # Compute hidden field name.
++        tmp = F({})
++        hidden_name = tmp.add_initial_prefix('d')
++
++        # Case 1: missing hidden initial.
++        form_missing = F({'d': '2006-10-25'})
++        self.assertEqual(form_missing.changed_data, ['d'])
++
++        # Case 2: empty hidden initial.
++        form_empty = F({'d': '2006-10-25', hidden_name: ''})
++        self.assertEqual(form_empty.changed_data, ['d'])
++class BoundFieldHiddenInitialEdgeCaseTests(SimpleTestCase):
++    def test_changed_data_show_hidden_initial_missing_or_empty_initial_is_changed(self):
++        """
++        When show_hidden_initial is True and the hidden initial is missing or empty,
++        the field should be included in changed_data.
++        """
++        class F(forms.Form):
++            d = DateField(show_hidden_initial=True)
++
++        # Compute hidden field name based on the form instance.
++        tmp = F({})
++        hidden_name = tmp.add_initial_prefix('d')
++
++        # Case 1: missing hidden initial.
++        form_missing = F({'d': '2006-10-25'})
++        self.assertEqual(form_missing.changed_data, ['d'])
++
++        # Case 2: empty hidden initial.
++        form_empty = F({'d': '2006-10-25', hidden_name: ''})
++        self.assertEqual(form_empty.changed_data, ['d'])
++
++
++class BoundFieldDisabledDataTests(SimpleTestCase):
++    def test_boundfield_data_for_disabled_field_uses_widget_and_returns_posted_value(self):
++        """
++        BoundField.data should reflect the submitted data via the widget's
++        value_from_datadict(), even when the field is disabled. Cleaning should
++        still use the initial value for disabled fields.
++        """
++        class F(forms.Form):
++            name = CharField(initial='init', disabled=True, widget=DummyWidget())
++
++        form = F({'name': 'posted'})
++        bf = form['name']
++        # Ensure BoundField.data uses the widget path and returns the sentinel.
++        self.assertEqual(bf.data, 'SENTINEL')
++        # Cleaning should ignore posted data for disabled fields and use initial.
++        self.assertEqual(form.errors, {})
++        self.assertEqual(form.cleaned_data['name'], 'init')

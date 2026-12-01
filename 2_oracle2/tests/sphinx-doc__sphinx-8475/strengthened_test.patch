@@ -1,0 +1,124 @@
+diff --git a/tests/test_build_linkcheck_toomany.py b/tests/test_build_linkcheck_toomany.py
+new file mode 100644
+index 000000000..3f64f2aec
+--- /dev/null
++++ b/tests/test_build_linkcheck_toomany.py
+@@ -0,0 +1,118 @@
++import http.server
++from .utils import https_server
++
++import http.server
++import json
++
++import pytest
++
++from .utils import http_server
++
++
++@pytest.mark.sphinx('linkcheck', testroot='linkcheck-localserver', freshenv=True)
++def test_head_toomany_redirects_fallback_get_ok(app):
++    class InfiniteRedirectOnHeadHandler(http.server.BaseHTTPRequestHandler):
++        def do_HEAD(self):
++            self.send_response(302, "Found")
++            self.send_header("Location", "http://localhost:7777/")
++            self.end_headers()
++
++        def do_GET(self):
++            self.send_response(200, "OK")
++            self.end_headers()
++            self.wfile.write(b"ok\n")
++
++    with http_server(InfiniteRedirectOnHeadHandler):
++        app.builder.build_all()
++
++    with open(app.outdir / 'output.json') as fp:
++        content = json.load(fp)
++    assert content == {
++        "code": 0,
++        "status": "working",
++        "filename": "index.rst",
++        "lineno": 1,
++        "uri": "http://localhost:7777/",
++        "info": "",
++    }
++
++
++@pytest.mark.sphinx('linkcheck', testroot='linkcheck-localserver', freshenv=True)
++def test_head_and_get_toomany_redirects_broken(app):
++    class InfiniteRedirectOnHeadAndGetHandler(http.server.BaseHTTPRequestHandler):
++        def do_HEAD(self):
++            self.send_response(302, "Found")
++            self.send_header("Location", "http://localhost:7777/")
++            self.end_headers()
++
++        def do_GET(self):
++            self.send_response(302, "Found")
++            self.send_header("Location", "http://localhost:7777/")
++            self.end_headers()
++
++    with http_server(InfiniteRedirectOnHeadAndGetHandler):
++        app.builder.build_all()
++
++    with open(app.outdir / 'output.json') as fp:
++        content = json.load(fp)
++
++    assert content["status"] == "broken"
++    assert content["filename"] == "index.rst"
++    assert content["lineno"] == 1
++    assert content["uri"] == "http://localhost:7777/"
++    # Don't overfit exact message; ensure it indicates redirect exhaustion
++    assert "redirect" in content["info"].lower()
++
++
++@pytest.mark.sphinx('linkcheck', testroot='linkcheck-localserver', freshenv=True)
++def test_head_toomany_redirects_fallback_get_unauthorized(app):
++    class InfiniteRedirectOnHeadGetUnauthorizedHandler(http.server.BaseHTTPRequestHandler):
++        def do_HEAD(self):
++            self.send_response(302, "Found")
++            self.send_header("Location", "http://localhost:7777/")
++            self.end_headers()
++
++        def do_GET(self):
++            # 401 should be treated as working with " - unauthorized"
++            self.send_error(401, "Unauthorized")
++
++    with http_server(InfiniteRedirectOnHeadGetUnauthorizedHandler):
++        app.builder.build_all()
++
++    with open(app.outdir / 'output.json') as fp:
++        content = json.load(fp)
++
++    assert content["status"] == "working"
++    assert content["filename"] == "index.rst"
++    assert content["lineno"] == 1
++    assert content["uri"] == "http://localhost:7777/"
++    assert content["code"] == 0
++    assert "unauthorized" in content["info"].lower()
++@pytest.mark.sphinx('linkcheck', testroot='linkcheck-localserver-https', freshenv=True)
++def test_https_head_toomany_redirects_fallback_get_ok(app):
++    class InfiniteRedirectOnHeadHandler(http.server.BaseHTTPRequestHandler):
++        def do_HEAD(self):
++            self.send_response(302, "Found")
++            self.send_header("Location", "https://localhost:7777/")
++            self.end_headers()
++
++        def do_GET(self):
++            self.send_response(200, "OK")
++            self.end_headers()
++            self.wfile.write(b"ok\n")
++
++    # Disable TLS verification to accept self-signed cert in test HTTPS server
++    app.config.tls_verify = False
++    with https_server(InfiniteRedirectOnHeadHandler):
++        app.builder.build_all()
++
++    with open(app.outdir / 'output.json') as fp:
++        content = json.load(fp)
++    assert content == {
++        "code": 0,
++        "status": "working",
++        "filename": "index.rst",
++        "lineno": 1,
++        "uri": "https://localhost:7777/",
++        "info": "",
++    }

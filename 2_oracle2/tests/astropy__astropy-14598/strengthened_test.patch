@@ -1,0 +1,123 @@
+diff --git a/astropy/io/fits/tests/test_card_quotes.py b/astropy/io/fits/tests/test_card_quotes.py
+new file mode 100644
+index 000000000..90f97feee
+--- /dev/null
++++ b/astropy/io/fits/tests/test_card_quotes.py
+@@ -0,0 +1,117 @@
++import pytest
++from astropy.io import fits
++
++def roundtrip_value(value, key="TEST", comment=None):
++    c1 = fits.Card(key, value, comment=comment) if comment is not None else fits.Card(key, value)
++    img = c1.image
++    c2 = fits.Card.fromstring(img)
++    return c1, c2
++
++def test_quotes_preserved_boundary_simple():
++    # Reproduce original issue range with values ending in double single-quotes
++    for n in range(60, 70):
++        testval = "x" * n + "''"
++        c1, c2 = roundtrip_value(testval, key="CONFIG")
++        assert c2.value.rstrip() == testval.rstrip()
++
++def test_quotes_preserved_with_tail():
++    # Reproduce original issue with tail content after the double quotes
++    for n in range(50, 70):
++        testval = "x" * n + "''" + "x" * 10
++        c1, c2 = roundtrip_value(testval, key="CONFIG")
++        assert c2.value.rstrip() == testval.rstrip()
++
++def test_quotes_preserved_various_positions_and_lengths():
++    # Cover end, middle, and start positions across lengths that trigger CONTINUE
++    lengths = [10, 30, 64, 65, 66, 67, 68, 69, 70, 80, 100, 120, 160, 200]
++    for n in lengths:
++        # quotes at end
++        v_end = "x" * n + "''"
++        _, c2_end = roundtrip_value(v_end)
++        assert c2_end.value == v_end
++
++        # quotes in middle
++        v_mid = "x" * (n // 2) + "''" + "y" * (n - n // 2)
++        _, c2_mid = roundtrip_value(v_mid)
++        assert c2_mid.value == v_mid
++
++        # quotes at start
++        v_start = "''" + "x" * n
++        _, c2_start = roundtrip_value(v_start)
++        assert c2_start.value == v_start
++
++def test_quotes_only_value_roundtrip():
++    # The value consists solely of two single quotes
++    testval = "''"
++    c1, c2 = roundtrip_value(testval)
++    assert c2.value.rstrip() == testval.rstrip()
++
++def test_multiple_double_quotes_sequences():
++    # Multiple pairs of single quotes should be preserved
++    testval = "x" * 30 + "''''" + "x" * 50  # two pairs of quotes in sequence
++    c1, c2 = roundtrip_value(testval)
++    assert c2.value.rstrip() == testval.rstrip()
++
++def test_long_string_with_quotes_and_comment():
++    # Ensure that quotes in value and comment are preserved with long strings
++    testval = "x" * 100 + "''" + "y" * 20
++    comment = "comment with '' inside and trailing text"
++    c1 = fits.Card("TEST", testval, comment=comment)
++    img = c1.image
++    c2 = fits.Card.fromstring(img)
++    assert c2.value.rstrip() == testval.rstrip()
++    assert "''" in c2.comment
++
++def test_long_string_quotes_near_boundary_varied_offsets():
++    # Place quotes near potential CONTINUE boundaries by varying offsets
++    # This attempts to stress parsing around continuation splits.
++    for offset in range(0, 20):
++        testval = "x" * (100 + offset) + "''" + "z" * 5
++        c1, c2 = roundtrip_value(testval)
++        assert c2.value.rstrip() == testval.rstrip()
++
++def test_fromstring_bytes_preserves_quotes_large():
++    # Round-trip via bytes input to fromstring should preserve double quotes
++    testval = "x" * 100 + "''xxx"
++    c1 = fits.Card("TESTB", testval)
++    bs = c1.image.encode("latin-1")
++    c2 = fits.Card.fromstring(bs)
++    assert c2.value.rstrip() == testval.rstrip()
++
++def test_quotes_with_spaces_variants():
++    # Variants with spaces around quotes
++    for suffix in ["'' xxx", " ''", "  ''  ", " ''xxx  "]:
++        testval = "x" * 100 + suffix
++        c1, c2 = roundtrip_value(testval)
++        assert c2.value.rstrip() == testval.rstrip()
++
++def test_quotes_in_comment_only():
++    # Ensure that comments containing quotes are preserved
++    value = "x" * 10
++    comment = "has '' quotes"
++    c1 = fits.Card("COMMQ", value, comment=comment)
++    img = c1.image
++    c2 = fits.Card.fromstring(img)
++    assert c2.value == value
++    assert "''" in c2.comment
++
++def test_quotes_across_multiple_continue_blocks():
++    # Very long value that forces multiple CONTINUE cards with embedded quotes at different positions
++    parts = [
++        "start''",              # quotes early
++        "x" * 60,
++        "middle''here",         # quotes in the middle
++        "y" * 80,
++        "end''",                # quotes near the end
++        "z" * 100,
++    ]
++    testval = "".join(parts)
++    c1, c2 = roundtrip_value(testval, key="MULTQ")
++    assert c2.value.rstrip() == testval.rstrip()
++
++def test_quotes_adjacent_to_spaces_and_punctuation():
++    # Ensure that various characters around quotes are preserved
++    testval = "prefix " + "''" + " ,.;:!?" + " " + "''" + " suffix"
++    c1, c2 = roundtrip_value(testval, key="PUNCQ")
++    assert c2.value.rstrip() == testval.rstrip()
++

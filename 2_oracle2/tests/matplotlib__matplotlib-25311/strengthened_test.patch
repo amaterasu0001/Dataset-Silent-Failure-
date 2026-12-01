@@ -1,0 +1,124 @@
+diff --git a/lib/matplotlib/tests/test_pickle_draggable.py b/lib/matplotlib/tests/test_pickle_draggable.py
+new file mode 100644
+index 0000000000..a07479d3b7
+--- /dev/null
++++ b/lib/matplotlib/tests/test_pickle_draggable.py
+@@ -0,0 +1,118 @@
++import pickle
++import pickletools
++
++import matplotlib.pyplot as plt
++import pytest
++
++
++def _assert_no_canvas_in_pickle(fig):
++    pkl = pickle.dumps(fig, pickle.HIGHEST_PROTOCOL)
++    # Ensure the pickle stream does not contain a reference to the canvas class.
++    # We specifically check for FigureCanvasAgg to keep backend independence,
++    # similar to existing tests.
++    assert "FigureCanvasAgg" not in [arg for op, arg, pos in pickletools.genops(pkl)]
++    loaded = pickle.loads(pkl)
++    loaded.canvas.draw()
++    plt.close(loaded)
++
++
++@pytest.mark.parametrize(
++    "method,use_blit",
++    [
++        ("kw", False),       # ax.legend(draggable=True)
++        ("setter", False),   # legend.set_draggable(True)
++        ("setter", True),    # legend.set_draggable(True, use_blit=True)
++    ],
++)
++def test_pickle_draggable_legend(method, use_blit):
++    fig, ax = plt.subplots()
++    ax.plot([0, 1, 2], [0, 1, 4], label="speed")
++    if method == "kw":
++        leg = ax.legend(draggable=True)
++    else:
++        leg = ax.legend()
++        leg.set_draggable(True, use_blit=use_blit)
++
++    # Basic sanity: legend text round-trips after pickle.
++    _assert_no_canvas_in_pickle(fig)
++    # Ensure a legend is present and label is correct after round-trip.
++    # We test on the original figure here; detailed equality is not required,
++    # presence is a quick sanity check.
++    assert ax.get_legend() is leg
++    assert [t.get_text() for t in leg.get_texts()] == ["speed"]
++    # Verify draggable controller respects use_blit and backend capability.
++    # Draggable controller is stored on the legend as _draggable.
++    if method != "kw":  # kw-path uses default use_blit=False
++        assert leg._draggable is not None
++        expected_blit = use_blit and fig.canvas.supports_blit
++        assert getattr(leg._draggable, "_use_blit") == expected_blit
++    plt.close(fig)
++
++
++@pytest.mark.parametrize("use_blit", [False, True])
++def test_pickle_draggable_annotation(use_blit):
++    fig, ax = plt.subplots()
++    ann = ax.annotate("hello", xy=(0.5, 0.5), xytext=(0.6, 0.6))
++    ann.draggable(True, use_blit=use_blit)
++
++    _assert_no_canvas_in_pickle(fig)
++    # Sanity: annotation content exists.
++    assert ann.get_text() == "hello"
++    # Verify draggable controller respects use_blit and backend capability.
++    assert ann._draggable is not None
++    expected_blit = use_blit and fig.canvas.supports_blit
++    assert getattr(ann._draggable, "_use_blit") == expected_blit
++    plt.close(fig)
++
++
++def test_pickle_draggable_annotation_with_arrowprops():
++    fig, ax = plt.subplots()
++    ann = ax.annotate(
++        "arrow",
++        xy=(0.2, 0.2),
++        xytext=(0.4, 0.5),
++        arrowprops=dict(arrowstyle="->"),
++    )
++    ann.draggable(True, use_blit=True)
++
++    _assert_no_canvas_in_pickle(fig)
++    assert ann.get_text() == "arrow"
++    plt.close(fig)
++
++
++def test_pickle_disable_draggable_annotation_before_pickle():
++    fig, ax = plt.subplots()
++    ann = ax.annotate("bye", xy=(0.1, 0.1))
++    ann.draggable(True)
++    ann.draggable(False)  # disable before pickling
++
++    _assert_no_canvas_in_pickle(fig)
++    assert ann.get_text() == "bye"
++    plt.close(fig)
++
++
++def test_pickle_disable_draggable_legend_before_pickle():
++    fig, ax = plt.subplots()
++    ax.plot([0, 1], [1, 0], label="l")
++    leg = ax.legend()
++    leg.set_draggable(True, use_blit=True)
++    leg.set_draggable(False)  # disable before pickling
++
++    _assert_no_canvas_in_pickle(fig)
++    plt.close(fig)
++
++
++def test_pickle_with_both_draggable_legend_and_annotation():
++    fig, ax = plt.subplots()
++    ax.plot([0, 1, 2], [2, 1, 0], label="speed")
++    leg = ax.legend()
++    leg.set_draggable(True, use_blit=True)
++
++    ann = ax.annotate("note", xy=(0.3, 0.7))
++    ann.draggable(True, use_blit=False)
++
++    _assert_no_canvas_in_pickle(fig)
++    # Sanity: both are still present on the original fig object.
++    assert ax.get_legend() is leg
++    assert ann.get_text() == "note"
++    plt.close(fig)

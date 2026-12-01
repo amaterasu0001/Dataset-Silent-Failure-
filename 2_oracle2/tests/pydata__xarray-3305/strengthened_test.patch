@@ -1,0 +1,172 @@
+diff --git a/tests/test_quantile_keep_attrs.py b/tests/test_quantile_keep_attrs.py
+new file mode 100644
+index 00000000..9551357d
+--- /dev/null
++++ b/tests/test_quantile_keep_attrs.py
+@@ -0,0 +1,166 @@
++import numpy as np
++import pytest
++from collections import OrderedDict
++import xarray as xr
++
++
++def _percentile_expected(arr, q, dim, dims_order):
++    # Helper to compute expected np.nanpercentile result for given dim(s)
++    if dim is None:
++        axis = None
++    elif isinstance(dim, str):
++        axis = dims_order.index(dim)
++    else:
++        axis = tuple(dims_order.index(d) for d in dim)
++    return np.nanpercentile(arr, np.array(q) * 100, axis=axis)
++
++
++def test_dataarray_quantile_keep_attrs_true_various_q_and_dims():
++    # Build a 2D DataArray with attrs
++    attrs = OrderedDict([("units", "K"), ("description", "temperature")])
++    data = np.array([[0.0, 1.0, np.nan], [2.0, 3.0, 4.0]])
++    da = xr.DataArray(data, dims=("x", "y"), attrs=attrs)
++
++    # Test different q forms and dims
++    q_list = [0.25, [0.5], [0.25, 0.75], np.array([0.25, 0.75])]
++    dims_list = [None, "x", ["x"], ["x", "y"]]
++    axes_list = [None, 0, [0], [0, 1]]
++    for q in q_list:
++        for dim, axis in zip(dims_list, axes_list):
++            actual = da.quantile(q, dim=dim, keep_attrs=True)
++            expected = np.nanpercentile(data, np.array(q) * 100, axis=axis)
++            np.testing.assert_allclose(actual.values, expected)
++            assert dict(actual.attrs) == dict(attrs)
++            # If q is array-like, quantile dimension should exist
++            if np.asarray(q).ndim != 0:
++                assert "quantile" in actual.dims
++            else:
++                assert "quantile" not in actual.dims
++
++
++def test_dataarray_quantile_keep_attrs_false_and_default_options():
++    attrs = OrderedDict([("units", "K")])
++    da = xr.DataArray([0, 0], dims="x", attrs=attrs)
++
++    # Explicitly drop attrs
++    out_false = da.quantile(0.9, dim="x", keep_attrs=False)
++    assert isinstance(out_false.attrs, (dict, OrderedDict))
++    assert len(out_false.attrs) == 0
++
++    # Default behavior (keep_attrs=None) should drop when global option is default False
++    out_default = da.quantile(0.5, dim="x")
++    assert len(out_default.attrs) == 0
++
++    # With global option set to keep attrs, default should preserve
++    with xr.set_options(keep_attrs=True):
++        out_default_keep = da.quantile(0.5, dim="x")
++        assert dict(out_default_keep.attrs) == dict(attrs)
++
++
++def test_dataarray_quantile_0d_preserves_attrs_and_shapes():
++    # 0-D DataArray
++    attrs = OrderedDict([("meta", "scalar")])
++    da0 = xr.DataArray(5, attrs=attrs)
++
++    # Scalar q: result remains 0-D without quantile dim
++    out_scalar = da0.quantile(0.5, keep_attrs=True)
++    assert dict(out_scalar.attrs) == dict(attrs)
++    assert "quantile" not in out_scalar.dims
++    assert np.asarray(out_scalar.values).shape == ()  # scalar shape
++    assert out_scalar.item() == 5
++
++    # Array-like q: 'quantile' dim added
++    out_array = da0.quantile([0.25, 0.75], keep_attrs=True)
++    assert dict(out_array.attrs) == dict(attrs)
++    assert "quantile" in out_array.dims
++    assert out_array.sizes["quantile"] == 2
++    np.testing.assert_allclose(out_array.values, [5, 5])
++
++
++def test_variable_quantile_keep_attrs_true_false_and_default():
++    data = np.array([[1.0, 2.0], [3.0, 4.0]])
++    attrs = OrderedDict([("foo", "bar")])
++    v = xr.Variable(("x", "y"), data, attrs=attrs)
++
++    # True preserves attrs
++    r_true = v.quantile(0.5, dim=("x", "y"), keep_attrs=True)
++    assert dict(r_true.attrs) == dict(attrs)
++
++    # False drops attrs
++    r_false = v.quantile(0.5, dim=("x", "y"), keep_attrs=False)
++    assert len(r_false.attrs) == 0
++
++    # Default honors global option
++    with xr.set_options(keep_attrs=True):
++        r_default = v.quantile(0.5, dim=("x", "y"))
++        assert dict(r_default.attrs) == dict(attrs)
++
++    # Array-like q adds quantile dim
++    r_arr = v.quantile([0.25, 0.75], dim=("x", "y"), keep_attrs=True)
++    assert r_arr.dims == ("quantile",)
++    assert r_arr.sizes["quantile"] == 2
++    assert dict(r_arr.attrs) == dict(attrs)
++
++
++def test_dataset_quantile_keep_attrs_and_variable_attrs():
++    # Build a Dataset with data_vars and attrs
++    ds_attrs = OrderedDict([("title", "test"), ("history", "created")])
++    a_attrs = OrderedDict([("units", "m")])
++    b_attrs = OrderedDict([("units", "s")])
++    ds = xr.Dataset(
++        {
++            "a": xr.DataArray([[1.0, 2.0], [3.0, 4.0]], dims=("x", "y"), attrs=a_attrs),
++            "b": xr.DataArray([[5.0, 6.0], [7.0, 8.0]], dims=("x", "y"), attrs=b_attrs),
++        },
++        coords={"c": xr.DataArray(["u", "v"], dims=("y",))},  # non-numeric coordinate
++        attrs=ds_attrs,
++    )
++
++    # keep_attrs=True should preserve dataset and variable attrs
++    ds_q_keep = ds.quantile(0.5, dim="x", keep_attrs=True)
++    assert dict(ds_q_keep.attrs) == dict(ds_attrs)
++    assert dict(ds_q_keep["a"].attrs) == dict(a_attrs)
++    assert dict(ds_q_keep["b"].attrs) == dict(b_attrs)
++
++    # keep_attrs=False should drop dataset and variable attrs; array-like q adds quantile dim
++    ds_q_drop = ds.quantile([0.25, 0.75], dim=["x", "y"], keep_attrs=False)
++    assert len(ds_q_drop.attrs) == 0
++    assert len(ds_q_drop["a"].attrs) == 0
++    assert len(ds_q_drop["b"].attrs) == 0
++    assert "quantile" in ds_q_drop.dims
++
++    # Default option behavior: with keep_attrs=True option, attrs should be preserved
++    with xr.set_options(keep_attrs=True):
++        ds_q_default = ds.quantile(0.5, dim="x")
++        assert dict(ds_q_default.attrs) == dict(ds_attrs)
++        assert dict(ds_q_default["a"].attrs) == dict(a_attrs)
++        assert dict(ds_q_default["b"].attrs) == dict(b_attrs)
++
++
++def test_dataset_quantile_values_match_dataarray_and_dims_reduced():
++    # Verify value equivalence with DataArray.quantile and dims handling
++    data = np.arange(6.0).reshape(2, 3)
++    da = xr.DataArray(data, dims=("x", "y"), attrs={"attr": "keep"})
++    ds = xr.Dataset({"v": da})
++
++    for q in [0.25, [0.5], [0.25, 0.75]]:
++        for dim, axis in zip([None, "x", ["x"], ["x", "y"]], [None, 0, [0], [0, 1]]):
++            ds_quantile = ds.quantile(q, dim=dim, keep_attrs=True)
++            da_quantile = da.quantile(q, dim=dim, keep_attrs=True)
++            # variable present and identical values
++            assert "v" in ds_quantile
++            np.testing.assert_allclose(ds_quantile["v"].values, da_quantile.values)
++            # dims reduced accordingly
++            if isinstance(dim, list):
++                for d in dim:
++                    assert d not in ds_quantile.dims
++            elif dim is None:
++                # all dims reduced
++                assert all(d not in ds_quantile.dims for d in ["x", "y"])
++            else:
++                assert dim not in ds_quantile.dims
++            # quantile dimension handling
++            if np.asarray(q).ndim != 0:
++                assert "quantile" in ds_quantile.dims
++            else:
++                assert "quantile" not in ds_quantile.dims

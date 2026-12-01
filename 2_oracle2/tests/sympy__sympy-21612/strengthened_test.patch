@@ -1,0 +1,228 @@
+diff --git a/sympy/printing/tests/test_mul_pow_denominator.py b/sympy/printing/tests/test_mul_pow_denominator.py
+new file mode 100644
+index 0000000000..25d69f75e5
+--- /dev/null
++++ b/sympy/printing/tests/test_mul_pow_denominator.py
+@@ -0,0 +1,222 @@
++from sympy import symbols, Mul, Pow, S
++from sympy.printing.str import sstr
++
++x, y, a, b, c = symbols('x y a b c')
++
++
++def test_single_reciprocal_pow_base():
++    # Original regression shape: Mul with base 1/y raised to -1 should
++    # print with parentheses around the base in the denominator so that
++    # parsing via sympy's own printer is unambiguous.
++    expr = Mul(x, Pow(1/y, -1, evaluate=False), evaluate=False)
++    assert str(expr) == 'x/(1/y)'
++
++    # Symmetric variant with y/x
++    expr2 = Mul(y, Pow(1/x, -1, evaluate=False), evaluate=False)
++    assert str(expr2) == 'y/(1/x)'
++
++    # Numerator as a non-trivial sum
++    expr3 = Mul(a + b, Pow(1/y, -1, evaluate=False), evaluate=False)
++    # The numerator sum must be parenthesized and denominator base kept as (1/y)
++    assert str(expr3) == '(a + b)/(1/y)'
++
++
++def test_nested_fraction_like_latex_case():
++    # Structurally mirror the problematic LaTeX example:
++    #   ((a**3 + b)/c)/(1/(c**2))
++    # and ensure Mul does not flatten the denominator in a way that would
++    # correspond to ((a**3 + b)/c)/1/(c**2).
++    num = (a**3 + b)/c
++    den = Pow(1/c**2, -1, evaluate=False)  # behaves like 1/(1/c**2)
++    expr = Mul(num, den, evaluate=False)
++
++    # The expression as a whole should be mathematically equal to the
++    # intended nested fraction. This exercises the same structure as the
++    # LaTeX case without depending on a particular textual form.
++    expected = ((a**3 + b)/c)/(1/(c**2))
++    assert expr.equals(expected)
++
++
++def test_multiple_denominator_factors_with_pow_base():
++    # When there are multiple denominator factors, the printer should
++    # parenthesize the whole denominator; each Pow base that is itself
++    # a Mul or Pow should also be parenthesized individually.
++    expr = Mul(x, Pow(1/y, -1, evaluate=False), Pow(1/x, -1, evaluate=False),
++               evaluate=False)
++    s = str(expr)
++    # Overall denominator must be grouped
++    assert s.startswith('x/(') or s.startswith('(x)/(')
++    # Both reciprocal-like bases should show as (1/y) and (1/x)
++    assert '(1/y)' in s
++    assert '(1/x)' in s
++
++
++def test_pow_of_mul_in_denominator_and_positive_powers():
++    # Ensure that powers with exponent -1 whose base is a Mul are
++    # kept in the denominator. Rather than checking the exact string,
++    # verify the semantic equality.
++    base_mul = Mul(a, b, evaluate=False)
++    expr = Mul(x, Pow(base_mul, -1, evaluate=False), evaluate=False)
++
++    # The expression should be mathematically equal to x/(a*b).
++    assert expr.equals(x/(a*b))
++
++    expr_pos = Mul(x, Pow(base_mul, 2, evaluate=False), evaluate=False)
++    # Positive exponent remains in numerator
++    assert expr_pos.equals(x*(a*b)**2)
++
++
++def test_pow_base_itself_a_pow_in_denominator():
++    # Base of the negative power is itself a power: (1/y)**2
++    inner = Pow(1/y, 2, evaluate=False)
++    expr = Mul(x, Pow(inner, -1, evaluate=False), evaluate=False)
++    s = str(expr)
++    # Denominator should clearly show parentheses around the inner power
++    assert s.startswith('x/(')
++    assert '(1/y)**2' in s or '((1/y)**2)' in s
++
++
++def test_non_commutative_like_behavior():
++    # Custom base that is not a simple symbol or rational but still
++    # commutative should be printed consistently when used as base of
++    # exponent -1. Use a sum as a simple proxy.
++    base = a + b
++    expr = Mul(x, Pow(base, -1, evaluate=False), evaluate=False)
++    # Sum in denominator should be parenthesized
++    assert str(expr) == 'x/(a + b)'
++
++
++def test_parse_latex_round_trip_structure():
++    # Directly exercise the LaTeX example to ensure that the fixed
++    # printer behavior leads to structurally correct expression.
++    try:
++        from sympy.parsing.latex import parse_latex
++    except ImportError:
++        # LaTeX parser dependency (antlr4 runtime) not available:
++        # treat this as a no-op so the rest of the suite can run.
++        return
++
++    try:
++        expr = parse_latex(r"\\frac{\\frac{a^3+b}{c}}{\\frac{1}{c^2}}")
++    except ImportError:
++        # parse_latex may raise ImportError internally if antlr4 is missing
++        return
++
++    expected = ((a**3 + b)/c)/(1/(c**2))
++    # Compare structural equality, not exact internal form
++    assert expr.equals(expected)
++
++
++def test_pow_negative_one_simple_symbol_base_unchanged():
++    # Regression stability: negative power of a simple symbol (no Mul/Pow
++    # base) should still print as 1/x.
++    expr = Mul(x, Pow(y, -1, evaluate=False), evaluate=False)
++    # This should not be parenthesized as (y); we want x/y.
++    assert str(expr) == 'x/y'
++
++
++def test_rational_and_pow_combination_in_denominator():
++    # Mixed rational denominator and negative power with Pow base.
++    expr = Mul(S(2)/3, Pow(1/y, -1, evaluate=False), evaluate=False)
++    s = str(expr)
++    # Parentheses around (1/y) are mandatory so that the denominator
++    # structure is unambiguous.
++    assert '(1/y)' in s
++
++def test_unevaluated_mul_negative_pow_loop_numeric_and_symbolic_exp():
++    # Cover the unevaluated Mul branch and its loop over negative-power terms.
++    # Numeric negative exponent branch (line 267)
++    expr_num = Mul(1, Pow(x, -2, evaluate=False), y, evaluate=False)
++    s_num = str(expr_num)
++    # Ensure handling moves x**2 notionally to the denominator (allow relaxed check)
++    assert 'x**2' in s_num or '/x' in s_num
++
++    # Non-numeric negative exponent branch (lines 269/271)
++    # Create exponent -a (symbolic)
++    expr_sym = Mul(1, Pow(y, -a, evaluate=False), x, evaluate=False)
++    s_sym = str(expr_sym)
++    # Basic sanity: base appears in the printed form
++    assert 'y' in s_sym
++
++
++def test_negative_coefficient_triggers_keep_coeff_path():
++    # Exercise line 300: negative coefficient in evaluated Mul
++    expr = Mul(-2, x, y)  # evaluated by default
++    s = str(expr)
++    # Should print with leading '-' and no double negatives
++    assert s.startswith('-')
++    assert '--' not in s
++
++
++def test_make_args_path_with_order_none():
++    # Exercise line 314 by using printer order 'none' so that make_args is used.
++    expr = Mul((x + 1), Pow(1/y, -1, evaluate=False), evaluate=False)
++    s = sstr(expr, order='none')
++    # Basic checks that it is a division and contains the expected pieces.
++    assert '/' in s
++    assert '(1/y)' in s
++
++def test_pow_base_is_pow_of_mul_denominator_parentheses():
++    # Base of the negative power is a Pow whose base is a Mul (y*z).
++    # The denominator must be parenthesized as (1/(y*z)).
++    x, y, z = symbols('x y z')
++    inner = Pow(Mul(y, z, evaluate=False), -1, evaluate=False)
++    expr = Mul(x, Pow(inner, -1, evaluate=False), evaluate=False)
++    s = str(expr)
++    assert s.startswith('x/(') or s.startswith('(x)/(')
++    assert '1/(y*z)' in s
++    # Ensure no ambiguous missing parentheses: x/1/(y*z)
++    assert 'x/1/(y*z)' not in s
++
++
++def test_pow_base_is_pow_of_add_denominator_parentheses():
++    # Base of the negative power is a Pow whose base is an Add (y + z).
++    # The denominator must be parenthesized as (1/(y + z)).
++    x, y, z = symbols('x y z')
++    inner = Pow(y + z, -1, evaluate=False)
++    expr = Mul(x, Pow(inner, -1, evaluate=False), evaluate=False)
++    s = str(expr)
++    assert s.startswith('x/(') or s.startswith('(x)/(')
++    assert '1/(y + z)' in s
++    assert 'x/1/(y + z)' not in s
++
++
++def test_pow_base_is_pow_of_pow_denominator_parentheses():
++    # Base of the negative power is a Pow whose base is a Pow (y**2).
++    # The denominator must be parenthesized as (1/(y**2)).
++    x, y = symbols('x y')
++    inner = Pow(y**2, -1, evaluate=False)
++    expr = Mul(x, Pow(inner, -1, evaluate=False), evaluate=False)
++    s = str(expr)
++    assert s.startswith('x/(') or s.startswith('(x)/(')
++    assert '1/(y**2)' in s
++    assert 'x/1/(y**2)' not in s
++
++
++def test_nested_pow_square_of_reciprocal_parentheses():
++    # Nested case: denominator is ((1/(y*z))**2) and must be grouped,
++    # not as x/(1/(y*z))**2 which is ambiguous.
++    x, y, z = symbols('x y z')
++    inner_recip = Pow(Mul(y, z, evaluate=False), -1, evaluate=False)
++    inner_sq = Pow(inner_recip, 2, evaluate=False)
++    expr = Mul(x, Pow(inner_sq, -1, evaluate=False), evaluate=False)
++    s = str(expr)
++    assert s.startswith('x/(') or s.startswith('(x)/(')
++    # Ensure the squared reciprocal structure is inside the grouped denominator
++    assert '(1/(y*z))**2' in s or '((1/(y*z))**2)' in s
++    # Avoid ambiguous ungrouped printing
++    assert 'x/(1/(y*z))**2' not in s
++
++def test_duplicate_denominator_pow_base_parenthesize_first_exact():
++    # Two identical negative-power factors with the same non-trivial base (1/y).
++    # The printer should ensure unambiguous grouping and show both factors.
++    expr = Mul(x, Pow(1/y, -1, evaluate=False), Pow(1/y, -1, evaluate=False), evaluate=False)
++    s = str(expr)
++    # Overall denominator grouped
++    assert s.startswith('x/(') or s.startswith('(x)/(')
++    # Both reciprocal factors should appear
++    assert s.count('1/y') >= 2
++    # At least one occurrence should be explicitly parenthesized
++    assert s.count('(1/y)') >= 1
++    # Avoid ambiguous ungrouped chain like x/1/y/1/y
++    assert 'x/1/y' not in s

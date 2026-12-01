@@ -1,0 +1,155 @@
+diff --git a/tests/roots/test-ext-autodoc/target/overloaded.py b/tests/roots/test-ext-autodoc/target/overloaded.py
+new file mode 100644
+index 000000000..fb55afa7d
+--- /dev/null
++++ b/tests/roots/test-ext-autodoc/target/overloaded.py
+@@ -0,0 +1,55 @@
++class E:
++    def __init__(self):
++        """E(foo: int) -> None \\
++        E(foo: str) -> None"""
++
++
++class F:
++    """F(a: int) -> int \\
++    F(a: str) -> str \\
++    F() -> None"""
++
++
++class Base:
++    """Base(x: int) -> None"""
++
++
++class H(Base):
++    def __init__(self):
++        """Base(x: int) -> None \\
++        H(x: str) -> None"""
++
++
++class G:
++    """Wrong(a: int) -> int \\
++    G(a: int) -> int"""
++
++
++def f():
++    """f(a: int) -> int \\
++    f(a: str) -> str"""
++
++
++def g():
++    """wrong(a: int) -> int \\
++    g(a: int) -> int"""
++
++
++class I:
++    """I(a: int) -> None \
++    I(a: str) -> None
++
++    I description line
++    """
++
++
++def h_func():
++    """h_func(x: int) -> int \
++    h_func(x: str) -> str"""
++
++alias = h_func
++
++
++class J:
++    # class attribute referencing a function; should be documented as attribute
++    alias = h_func
+diff --git a/tests/test_ext_autodoc_docstring_overloads.py b/tests/test_ext_autodoc_docstring_overloads.py
+new file mode 100644
+index 000000000..6c7f46e40
+--- /dev/null
++++ b/tests/test_ext_autodoc_docstring_overloads.py
+@@ -0,0 +1,88 @@
++import pytest
++from tests.test_ext_autodoc import do_autodoc
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_overloaded_init_signatures_and_mro_base(app):
++    app.config.autoclass_content = 'init'
++    options = {"members": None, "undoc-members": None}
++    actual = do_autodoc(app, 'module', 'target.overloaded', options)
++    lines = list(actual)
++
++    # E: multiple signatures in __init__ docstring
++    e_idx = next(i for i, l in enumerate(lines) if l.startswith('.. py:class:: E('))
++    assert 'E(' in lines[e_idx] and 'int' in lines[e_idx]
++    assert any(('(' in l and 'str' in l) for l in lines[e_idx + 1:]), \
++        "Expected a continuation signature for E with str anywhere after the header"
++
++    # H: signatures should include both x: int (from Base or H) and a str-based overload
++    h_idx = next(i for i, l in enumerate(lines) if l.startswith('.. py:class:: H('))
++    assert 'x: int' in lines[h_idx], "Expected header signature for H to include x: int from Base via MRO"
++    assert any('x: int' in l for l in lines[h_idx:]), "Expected a signature with x: int for H"
++    assert any('str' in l and '(' in l for l in lines[h_idx:]), "Expected a str-based overload for H"
++
++    # G: class-level docstring with wrong base first; should pick the valid G(...) signature
++    g_idx = next(i for i, l in enumerate(lines) if l.startswith('.. py:class:: G('))
++    assert 'G(' in lines[g_idx]
++    assert any('a: int' in l for l in lines[g_idx:]), "Expected a valid signature with a: int for G"
++    # Ensure no wrong base names leak into output
++    assert not any('Wrong(' in l or 'wrong(' in l for l in lines), "Unexpected wrong base signature present"
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_overloaded_class_docstring_signatures(app):
++    app.config.autoclass_content = 'class'
++    options = {"members": None, "undoc-members": None}
++    actual = do_autodoc(app, 'module', 'target.overloaded', options)
++    lines = list(actual)
++
++    # F: multiple signatures in class docstring
++    f_idx = next(i for i, l in enumerate(lines) if l.startswith('.. py:class:: F('))
++    assert 'F(' in lines[f_idx] and 'int' in lines[f_idx]
++    assert any(('(' in l and 'str' in l) for l in lines[f_idx:]), "Expected F overload with str"
++    assert any(('(' in l and 'None' in l) for l in lines[f_idx:]), "Expected F overload with None"
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_overloaded_function_signatures(app):
++    options = {"members": None, "undoc-members": None}
++    actual = do_autodoc(app, 'module', 'target.overloaded', options)
++    lines = list(actual)
++
++    # f: multiple signatures
++    func_f_idx = next(i for i, l in enumerate(lines) if l.startswith('.. py:function:: f('))
++    assert 'f(' in lines[func_f_idx] and 'int' in lines[func_f_idx]
++    assert any(('(' in l and 'str' in l) for l in lines[func_f_idx:]), \
++        "Expected continuation signature for f with str"
++
++    # g: wrong base should be ignored; ensure no 'Wrong(' or 'wrong(' text appears anywhere
++    assert not any('Wrong(' in l or 'wrong(' in l for l in lines)
++
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_docstring_body_and_overloads_with_both(app):
++    app.config.autoclass_content = 'both'
++    options = {"members": None, "undoc-members": None}
++    actual = do_autodoc(app, 'module', 'target.overloaded', options)
++    lines = list(actual)
++
++    # I: Ensure multiple signatures are present and docstring body is retained without signature noise
++    i_idx = next(i for i, l in enumerate(lines) if l.startswith('.. py:class:: I('))
++    assert any(('(' in l and 'int' in l) for l in lines[i_idx:]), "Expected I overload with int"
++    assert any(('(' in l and 'str' in l) for l in lines[i_idx:]), "Expected I overload with str"
++    # Body should contain the description line somewhere after the directive
++    assert any('I description line' in l for l in lines[i_idx:]), "Expected I docstring body line"
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_attribute_alias_includes_function_overloads(app):
++    options = {"members": None, "undoc-members": None}
++    actual = do_autodoc(app, 'module', 'target.overloaded', options)
++    lines = list(actual)
++
++    # Try to find alias documented as module data, function, or class attribute
++    alias_indices = [i for i, l in enumerate(lines)
++                     if l.startswith('.. py:data:: alias')
++                     or l.startswith('.. py:function:: alias(')
++                     or l.startswith('.. py:attribute:: J.alias')]
++    assert alias_indices, "Expected alias to be documented as data, function, or class attribute"
++    a_idx = alias_indices[0]
++    # Expect overload signatures to be included after the directive
++    assert any(('(' in l and 'int' in l) for l in lines[a_idx:]), "Expected alias function overload with int"
++    assert any(('(' in l and 'str' in l) for l in lines[a_idx:]), "Expected alias function overload with str"

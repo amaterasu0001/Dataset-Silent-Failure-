@@ -1,0 +1,146 @@
+diff --git a/tests/queries/test_combined_none.py b/tests/queries/test_combined_none.py
+new file mode 100644
+index 0000000000..2b94ab5a9c
+--- /dev/null
++++ b/tests/queries/test_combined_none.py
+@@ -0,0 +1,140 @@
++import operator
++
++from django import forms
++from django.test import TestCase, skipUnlessDBFeature
++from django.utils import timezone
++
++from .models import Number, Item, Tag, Author, ExtraInfo, Note
++
++
++@skipUnlessDBFeature('supports_select_union')
++class CombinedQuerySetNoneTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        Number.objects.bulk_create(Number(num=i, other_num=10 - i) for i in range(10))
++
++    def assertNumbersEqual(self, queryset, expected_numbers, ordered=True):
++        self.assertQuerysetEqual(queryset, expected_numbers, operator.attrgetter('num'), ordered)
++
++    def test_union_none_two_queries(self):
++        qs1 = Number.objects.filter(num__lte=1)
++        qs2 = Number.objects.filter(num__gte=8)
++        combined = qs1.union(qs2)
++        self.assertSequenceEqual(combined.none(), [])
++        # Original combined queryset still returns expected results.
++        self.assertNumbersEqual(combined, [0, 1, 8, 9], ordered=False)
++
++    def test_union_none_multiple_queries(self):
++        qs1 = Number.objects.filter(num__lte=1)
++        qs2 = Number.objects.filter(num__gte=8)
++        qs3 = Number.objects.filter(num=5)
++        combined = qs1.union(qs2, qs3)
++        self.assertSequenceEqual(combined.none(), [])
++        self.assertNumbersEqual(combined, [0, 1, 5, 8, 9], ordered=False)
++
++    def test_union_all_none(self):
++        qs1 = Number.objects.filter(num__lte=1)
++        qs2 = Number.objects.filter(num__gte=8)
++        combined_all = qs1.union(qs2, all=True)
++        self.assertSequenceEqual(combined_all.none(), [])
++        self.assertNumbersEqual(combined_all, [0, 1, 8, 9], ordered=False)
++
++    def test_union_none_with_values(self):
++        qs1 = Number.objects.filter(num__lte=1).values('num')
++        qs2 = Number.objects.filter(num__gte=8).values('num')
++        combined = qs1.union(qs2)
++        self.assertEqual(list(combined.none()), [])
++        self.assertCountEqual([row['num'] for row in combined], [0, 1, 8, 9])
++
++    def test_union_none_with_values_list_flat(self):
++        qs1 = Number.objects.filter(num__lte=1).values_list('num', flat=True)
++        qs2 = Number.objects.filter(num__gte=8).values_list('num', flat=True)
++        combined = qs1.union(qs2)
++        self.assertEqual(list(combined.none()), [])
++        self.assertCountEqual(list(combined), [0, 1, 8, 9])
++
++    def test_union_none_chaining_and_ordering(self):
++        combined = Number.objects.filter(num__lte=1).union(Number.objects.filter(num__gte=8))
++        none_qs = combined.none()
++        self.assertEqual(none_qs.count(), 0)
++        self.assertFalse(none_qs.exists())
++        self.assertEqual(list(none_qs.order_by('-num')), [])
++        # Chaining none() repeatedly remains empty.
++        self.assertEqual(list(none_qs.none()), [])
++        self.assertEqual(list(none_qs.none().none()), [])
++        # Access via values_list remains empty.
++        self.assertEqual(list(none_qs.values_list('num', flat=True)), [])
++
++    @skipUnlessDBFeature('supports_select_intersection')
++    def test_intersection_none(self):
++        qs1 = Number.objects.filter(num__lte=5)
++        qs2 = Number.objects.filter(num__gte=5)
++        inter = qs1.intersection(qs2)
++        # Intersection is [5].
++        self.assertCountEqual(list(inter.values_list('num', flat=True)), [5])
++        # none() on combined intersection returns empty.
++        self.assertEqual(list(inter.none()), [])
++
++    @skipUnlessDBFeature('supports_select_difference')
++    def test_difference_none(self):
++        qs1 = Number.objects.filter(num__lte=5)
++        qs2 = Number.objects.filter(num__lte=4)
++        diff = qs1.difference(qs2)
++        # Difference is [5].
++        self.assertCountEqual(list(diff.values_list('num', flat=True)), [5])
++        # none() on combined difference returns empty.
++        self.assertEqual(list(diff.none()), [])
++
++    def test_modelform_union_queryset_empty_submission_assigns_no_m2m(self):
++        # Set up data for an Item with tags M2M.
++        tags = [Tag.objects.create(name=f't{i}') for i in range(1, 7)]
++        # Union queryset: pk < 2 OR pk > 5 -> expect tags with pk=1 and pk=6.
++        union_qs = Tag.objects.filter(pk__lt=2).union(Tag.objects.filter(pk__gt=5))
++
++        extra = ExtraInfo.objects.create(info='extra', note=None)
++        author = Author.objects.create(name='A', num=1, extra=extra)
++        note = Note.objects.create(note='note', misc='m', tag=None)
++
++        class ItemTagForm(forms.ModelForm):
++            # Use a union() queryset for the M2M field, required=False simulates optional selection.
++            tags = forms.ModelMultipleChoiceField(queryset=union_qs, required=False)
++
++            class Meta:
++                model = Item
++                fields = ['name', 'created', 'creator', 'note', 'tags']
++
++        # Submit the form with no 'tags' key to simulate empty selection.
++        data = {
++            'name': 'item1',
++            'created': timezone.now(),
++            'creator': author.pk,
++            'note': note.pk,
++        }
++        form = ItemTagForm(data)
++        self.assertTrue(form.is_valid())
++        obj = form.save()
++        self.assertEqual(obj.tags.count(), 0)
++
++        # Submit the form with an explicit empty list for tags.
++        data_empty_list = {
++            'name': 'item3',
++            'created': timezone.now(),
++            'creator': author.pk,
++            'note': note.pk,
++            'tags': [],
++        }
++        form3 = ItemTagForm(data_empty_list)
++        self.assertTrue(form3.is_valid())
++        obj3 = form3.save()
++        self.assertEqual(obj3.tags.count(), 0)
++    def test_none_clone_preserves_tuple_type_for_combined_queries(self):
++        qs1 = Number.objects.filter(num__lte=1)
++        qs2 = Number.objects.filter(num__gte=8)
++        combined = qs1.union(qs2)
++        # combined_queries should be a tuple on the original combined queryset.
++        self.assertIsInstance(combined.query.combined_queries, tuple)
++        # After none() (which clones the underlying Query), combined_queries must remain a tuple.
++        none_qs = combined.none()
++        self.assertIsInstance(none_qs.query.combined_queries, tuple)
++        # Ensure the number of combined sub-queries is preserved.
++        self.assertEqual(len(none_qs.query.combined_queries), 2)

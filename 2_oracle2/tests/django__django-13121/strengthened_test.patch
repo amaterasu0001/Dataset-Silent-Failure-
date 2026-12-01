@@ -1,0 +1,198 @@
+diff --git a/tests/a.py b/tests/a.py
+new file mode 100644
+index 0000000000..b492de6b02
+--- /dev/null
++++ b/tests/a.py
+@@ -0,0 +1,5 @@
++from django.test import SimpleTestCase
++
++class PlaceholderTests(SimpleTestCase):
++    def test_placeholder(self):
++        self.assertTrue(True)
+diff --git a/tests/expressions/test_duration_only_expressions.py b/tests/expressions/test_duration_only_expressions.py
+new file mode 100644
+index 0000000000..80701346d8
+--- /dev/null
++++ b/tests/expressions/test_duration_only_expressions.py
+@@ -0,0 +1,181 @@
++import datetime
++
++from django.db.models import F, Value, DurationField, DateTimeField, ExpressionWrapper, Case, When
++from django.test import TestCase
++
++from .models import Experiment
++
++
++class DurationOnlyExpressionsNewTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        base_date = datetime.date(2020, 1, 1)
++        base_dt = datetime.datetime(2020, 1, 1, 12, 0, 0)
++        # Diverse durations: zero, microseconds, seconds, hours/minutes, days, negative, large mixed.
++        durations = [
++            datetime.timedelta(0),                           # zero
++            datetime.timedelta(microseconds=1),              # 1 microsecond
++            datetime.timedelta(seconds=44),                  # 44 seconds
++            datetime.timedelta(hours=21, minutes=8),         # hours/minutes
++            datetime.timedelta(days=10),                     # days
++            datetime.timedelta(days=-2),                     # negative duration
++            datetime.timedelta(days=120, seconds=3, microseconds=500),  # large with fine precision
++        ]
++        cls.exps = []
++        for i, td in enumerate(durations):
++            e = Experiment.objects.create(
++                name=f'dur{i}',
++                assigned=base_date,
++                completed=base_date,
++                estimated_time=td,
++                start=base_dt + datetime.timedelta(days=i),
++                end=base_dt + datetime.timedelta(days=i, minutes=10),
++            )
++            cls.exps.append(e)
++
++        # Reusable deltas.
++        cls.delta_micro = datetime.timedelta(microseconds=253000)  # 0.253 seconds
++        cls.delta_hour = datetime.timedelta(hours=1)
++        cls.delta_day = datetime.timedelta(days=1)
++        cls.delta_big = datetime.timedelta(days=30, hours=2, minutes=5, microseconds=7)
++
++    def test_annotate_add_timedelta(self):
++        qs = Experiment.objects.annotate(sum=F('estimated_time') + self.delta_day).order_by('name')
++        for obj in qs:
++            exp = next(e for e in self.exps if e.pk == obj.pk)
++            self.assertEqual(obj.sum, exp.estimated_time + self.delta_day)
++
++    def test_annotate_add_timedelta_reversed(self):
++        qs = Experiment.objects.annotate(sum=self.delta_day + F('estimated_time')).order_by('name')
++        for obj in qs:
++            exp = next(e for e in self.exps if e.pk == obj.pk)
++            self.assertEqual(obj.sum, self.delta_day + exp.estimated_time)
++
++    def test_chained_additions(self):
++        d1 = self.delta_micro
++        d2 = self.delta_hour
++        qs = Experiment.objects.annotate(sum=F('estimated_time') + d1 + d2 + self.delta_day).order_by('name')
++        for obj in qs:
++            exp = next(e for e in self.exps if e.pk == obj.pk)
++            self.assertEqual(obj.sum, exp.estimated_time + d1 + d2 + self.delta_day)
++
++    def test_subtraction_both_orders(self):
++        d = self.delta_big
++        qs1 = Experiment.objects.annotate(diff=F('estimated_time') - d).order_by('name')
++        qs2 = Experiment.objects.annotate(diff2=d - F('estimated_time')).order_by('name')
++        for obj1, obj2 in zip(qs1, qs2):
++            exp = next(e for e in self.exps if e.pk == obj1.pk)
++            self.assertEqual(obj1.diff, exp.estimated_time - d)
++            self.assertEqual(obj2.diff2, d - exp.estimated_time)
++
++    def test_null_duration_value_in_addition(self):
++        qs = Experiment.objects.annotate(
++            null_add=F('estimated_time') + Value(None, output_field=DurationField())
++        ).order_by('name')
++        for obj in qs:
++            self.assertIsNone(obj.null_add)
++
++    def test_update_durationfield_with_delta(self):
++        before = list(Experiment.objects.order_by('name').values_list('estimated_time', flat=True))
++        expected = [b + self.delta_hour for b in before]
++        Experiment.objects.update(estimated_time=F('estimated_time') + self.delta_hour)
++        after = list(Experiment.objects.order_by('name').values_list('estimated_time', flat=True))
++        self.assertEqual(after, expected)
++
++    def test_order_by_annotated_duration(self):
++        d = self.delta_micro
++        qs = Experiment.objects.annotate(summed=F('estimated_time') + d).order_by('summed', 'name')
++        expected_order = sorted(self.exps, key=lambda e: (e.estimated_time + d, e.name))
++        self.assertEqual([e.name for e in qs], [e.name for e in expected_order])
++
++    def test_filter_on_annotated_duration(self):
++        threshold = datetime.timedelta(days=10)
++        qs = Experiment.objects.annotate(bump=F('estimated_time') + self.delta_day).filter(bump__gte=threshold).order_by('name')
++        expected_names = sorted([e.name for e in self.exps if e.estimated_time + self.delta_day >= threshold])
++        self.assertEqual([e.name for e in qs], expected_names)
++
++    def test_microseconds_precision_addition(self):
++        d = datetime.timedelta(microseconds=1)
++        qs = Experiment.objects.annotate(summed=F('estimated_time') + d).order_by('name')
++        for obj in qs:
++            exp = next(e for e in self.exps if e.pk == obj.pk)
++            self.assertEqual(obj.summed, exp.estimated_time + d)
++
++    def test_negative_durations_and_results(self):
++        d = datetime.timedelta(days=3)
++        qs = Experiment.objects.annotate(neg=F('estimated_time') - d).order_by('name')
++        for obj in qs:
++            exp = next(e for e in self.exps if e.pk == obj.pk)
++            self.assertEqual(obj.neg, exp.estimated_time - d)
++
++    def test_expression_wrapper_with_duration_output(self):
++        d = self.delta_day
++        qs = Experiment.objects.annotate(
++            wrapped=ExpressionWrapper(F('estimated_time') + d, output_field=DurationField())
++        ).order_by('name')
++        for obj in qs:
++            exp = next(e for e in self.exps if e.pk == obj.pk)
++            self.assertEqual(obj.wrapped, exp.estimated_time + d)
++
++    def test_case_when_duration_values(self):
++        add_two_days = Value(datetime.timedelta(days=2), output_field=DurationField())
++        zero = Value(datetime.timedelta(0), output_field=DurationField())
++        qs = Experiment.objects.annotate(
++            adjusted=F('estimated_time') + Case(
++                When(name='dur0', then=add_two_days),
++                default=zero,
++                output_field=DurationField(),
++            )
++        ).order_by('name')
++        for obj in qs:
++            exp = next(e for e in self.exps if e.pk == obj.pk)
++            extra = datetime.timedelta(days=2) if exp.name == 'dur0' else datetime.timedelta(0)
++            self.assertEqual(obj.adjusted, exp.estimated_time + extra)
++class DurationOnlyExpressionsDateTimeMixTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        base_date = datetime.date(2021, 1, 1)
++        base_dt = datetime.datetime(2021, 1, 1, 8, 30, 0)
++        cls.e1 = Experiment.objects.create(
++            name='mix0',
++            assigned=base_date,
++            completed=base_date,
++            estimated_time=datetime.timedelta(hours=2),
++            start=base_dt,
++            end=base_dt + datetime.timedelta(hours=3),
++        )
++        cls.e2 = Experiment.objects.create(
++            name='mix1',
++            assigned=base_date,
++            completed=base_date,
++            estimated_time=datetime.timedelta(days=1, seconds=5),
++            start=base_dt + datetime.timedelta(days=1),
++            end=base_dt + datetime.timedelta(days=1, hours=4),
++        )
++        cls.delta_micro = datetime.timedelta(microseconds=253000)
++        cls.delta_hour = datetime.timedelta(hours=1)
++        cls.delta_day = datetime.timedelta(days=1)
++
++    def test_datetime_add_timedelta_rhs(self):
++        qs = Experiment.objects.annotate(shifted=ExpressionWrapper(F('start') + self.delta_day, output_field=DateTimeField())).order_by('name')
++        objs = {o.pk: o for o in qs.filter(name__startswith='mix')}
++        self.assertEqual(objs[self.e1.pk].shifted, self.e1.start + self.delta_day)
++        self.assertEqual(objs[self.e2.pk].shifted, self.e2.start + self.delta_day)
++
++    def test_datetime_add_timedelta_lhs(self):
++        qs = Experiment.objects.annotate(shifted=ExpressionWrapper(self.delta_day + F('start'), output_field=DateTimeField())).order_by('name')
++        objs = {o.pk: o for o in qs.filter(name__startswith='mix')}
++        self.assertEqual(objs[self.e1.pk].shifted, self.e1.start + self.delta_day)
++        self.assertEqual(objs[self.e2.pk].shifted, self.e2.start + self.delta_day)
++
++    def test_datetime_subtract_timedelta_rhs(self):
++        qs = Experiment.objects.annotate(shifted=ExpressionWrapper(F('end') - self.delta_hour, output_field=DateTimeField())).order_by('name')
++        objs = {o.pk: o for o in qs.filter(name__startswith='mix')}
++        self.assertEqual(objs[self.e1.pk].shifted, self.e1.end - self.delta_hour)
++        self.assertEqual(objs[self.e2.pk].shifted, self.e2.end - self.delta_hour)
++
++    def test_datetime_add_chain_multiple_timedeltas(self):
++        qs = Experiment.objects.annotate(shifted=ExpressionWrapper(F('start') + self.delta_micro + self.delta_hour, output_field=DateTimeField())).order_by('name')
++        objs = {o.pk: o for o in qs.filter(name__startswith='mix')}
++        self.assertEqual(objs[self.e1.pk].shifted, self.e1.start + self.delta_micro + self.delta_hour)
++        self.assertEqual(objs[self.e2.pk].shifted, self.e2.start + self.delta_micro + self.delta_hour)

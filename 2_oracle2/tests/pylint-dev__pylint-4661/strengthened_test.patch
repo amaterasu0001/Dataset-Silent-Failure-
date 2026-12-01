@@ -1,0 +1,120 @@
+diff --git a/tests/lint/unittest_lint.py b/tests/lint/unittest_lint.py
+index 004c2928..32a35655 100644
+--- a/tests/lint/unittest_lint.py
++++ b/tests/lint/unittest_lint.py
+@@ -46,6 +46,7 @@ from os import chdir, getcwd
+ from os.path import abspath, basename, dirname, isdir, join, sep
+ from shutil import rmtree
+ 
++import appdirs
+ import pytest
+ 
+ from pylint import checkers, config, exceptions, interfaces, lint, testutils
+@@ -627,11 +628,13 @@ def pop_pylintrc():
+ 
+ @pytest.mark.usefixtures("pop_pylintrc")
+ def test_pylint_home():
++    os.environ.pop("PYLINTHOME", None)
++    reload(config)
+     uhome = os.path.expanduser("~")
+     if uhome == "~":
+         expected = ".pylint.d"
+     else:
+-        expected = os.path.join(uhome, ".pylint.d")
++        expected = appdirs.user_cache_dir("pylint")
+     assert config.PYLINT_HOME == expected
+ 
+     try:
+diff --git a/tests/test_xdg_pylint_home.py b/tests/test_xdg_pylint_home.py
+new file mode 100644
+index 00000000..1d706f8b
+--- /dev/null
++++ b/tests/test_xdg_pylint_home.py
+@@ -0,0 +1,87 @@
++import os
++import shutil
++import importlib
++
++import pytest
++import appdirs
++
++def reload_config():
++    from pylint import config as configmod
++    return importlib.reload(configmod)
++
++def test_default_cache_dir_uses_appdirs(tmp_path, monkeypatch):
++    monkeypatch.delenv("PYLINTHOME", raising=False)
++    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
++    monkeypatch.setenv("HOME", str(tmp_path))
++    configmod = reload_config()
++    assert configmod.PYLINT_HOME == appdirs.user_cache_dir("pylint")
++
++def test_warn_on_old_home_dir(tmp_path, monkeypatch, capsys):
++    monkeypatch.delenv("PYLINTHOME", raising=False)
++    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
++    monkeypatch.setenv("HOME", str(tmp_path))
++    old_home = os.path.join(str(tmp_path), ".pylint.d")
++    os.makedirs(old_home, exist_ok=True)
++    configmod = reload_config()
++    err = capsys.readouterr().err
++    new_home = appdirs.user_cache_dir("pylint")
++    assert err.strip() != ""
++    assert new_home in err
++    assert old_home in err
++
++def test_env_override_pylinthome(tmp_path, monkeypatch):
++    override = tmp_path / "myhome"
++    monkeypatch.setenv("PYLINTHOME", str(override))
++    monkeypatch.setenv("HOME", str(tmp_path / "home"))
++    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
++    configmod = reload_config()
++    assert configmod.PYLINT_HOME == str(override)
++
++def test_save_results_creates_dir_and_file(tmp_path, monkeypatch):
++    monkeypatch.delenv("PYLINTHOME", raising=False)
++    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
++    monkeypatch.setenv("HOME", str(tmp_path))
++    configmod = reload_config()
++    pyl_home = appdirs.user_cache_dir("pylint")
++    # Ensure parent exists to allow os.mkdir(PYLINT_HOME) to succeed
++    parent = os.path.dirname(pyl_home)
++    os.makedirs(parent, exist_ok=True)
++    if os.path.exists(pyl_home):
++        shutil.rmtree(pyl_home)
++    configmod.save_results({"k": 1}, "basefile")
++    assert os.path.isdir(pyl_home)
++    expected_file = os.path.join(pyl_home, "basefile1.stats")
++    assert os.path.isfile(expected_file)
++
++def test_expanduser_tilde_branch(monkeypatch):
++    import os as _os
++    monkeypatch.delenv("PYLINTHOME", raising=False)
++    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
++    orig = _os.path.expanduser
++    monkeypatch.setattr(_os.path, "expanduser", lambda x: "~" if x == "~" else orig(x), raising=False)
++    from pylint import config as configmod
++    cfg = importlib.reload(configmod)
++    assert cfg.PYLINT_HOME == ".pylint.d"
++
++def test_no_warn_when_no_old_home(tmp_path, monkeypatch, capsys):
++    monkeypatch.delenv("PYLINTHOME", raising=False)
++    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
++    monkeypatch.setenv("HOME", str(tmp_path))
++    from pylint import config as configmod
++    cfg = importlib.reload(configmod)
++    err = capsys.readouterr().err
++    assert err == ""
++
++def test_user_home_adjusted_when_pylinthome_set_and_expanduser_tilde(tmp_path, monkeypatch):
++    import os as _os
++    # Simulate expanduser("~") returning "~"
++    orig = _os.path.expanduser
++    monkeypatch.setattr(_os.path, "expanduser", lambda x: "~" if x == "~" else orig(x), raising=False)
++    # Set PYLINTHOME so branch sets USER_HOME = dirname(PYLINT_HOME)
++    override = os.path.join(str(tmp_path), "mycache", "pylint")
++    monkeypatch.setenv("PYLINTHOME", override)
++    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
++    from pylint import config as configmod
++    cfg = importlib.reload(configmod)
++    assert cfg.PYLINT_HOME == override
++    assert cfg.USER_HOME == os.path.dirname(override)

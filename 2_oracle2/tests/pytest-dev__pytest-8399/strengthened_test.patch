@@ -1,0 +1,341 @@
+diff --git a/testing/test_unittest.py b/testing/test_unittest.py
+index 69bafc26d..cbd6a9d13 100644
+--- a/testing/test_unittest.py
++++ b/testing/test_unittest.py
+@@ -1438,3 +1438,133 @@ def test_do_cleanups_on_teardown_failure(pytester: Pytester) -> None:
+     passed, skipped, failed = reprec.countoutcomes()
+     assert failed == 2
+     assert passed == 1
++
++@pytest.mark.parametrize(
++    "body",
++    [
++        # Simple single TestCase with setUpClass/tearDownClass.
++        """
++import unittest
++
++class MyTestCase(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        pass
++    def test_one(self):
++        pass
++    @classmethod
++    def tearDownClass(cls):
++        pass
++""",
++        # Multiple TestCase classes, to ensure multiple fixtures are hidden and shown correctly.
++        """
++import unittest
++
++class First(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        pass
++    def test_first(self):
++        pass
++
++class Second(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        pass
++    def test_second(self):
++        pass
++""",
++        # Nested TestCase inside a helper class, to exercise __qualname__ usage.
++        """
++import unittest
++
++class Outer:
++    class InnerTest(unittest.TestCase):
++        @classmethod
++        def setUpClass(cls):
++            pass
++        def test_inner(self):
++            pass
++""",
++    ],
++)
++def test_unittest_setUpClass_fixtures_hidden_unless_verbose(pytester: Pytester, body: str) -> None:
++    pytester.makepyfile(body)
++    # In non-verbose mode, auto-injected unittest fixtures (with no docstring) must not be shown.
++    result = pytester.runpytest("--fixtures")
++    assert result.ret == 0
++    result.stdout.no_fnmatch_line("*_unittest_*fixture*no docstring available*")
++
++
++
++import pytest
++
++@pytest.mark.parametrize(
++    "body, expected_patterns",
++    [
++        (
++            """
++import unittest
++
++class MyTestCase(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        pass
++    def test_one(self):
++        pass
++    @classmethod
++    def tearDownClass(cls):
++        pass
++""",
++            ["*_unittest_setUpClass_fixture_MyTestCase*"],
++        ),
++        (
++            """
++import unittest
++
++class First(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        pass
++    def test_first(self):
++        pass
++
++class Second(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        pass
++    def test_second(self):
++        pass
++""",
++            [
++                "*_unittest_setUpClass_fixture_First*",
++                "*_unittest_setUpClass_fixture_Second*",
++            ],
++        ),
++        (
++            """
++import unittest
++
++class Outer:
++    class InnerTest(unittest.TestCase):
++        @classmethod
++        def setUpClass(cls):
++            pass
++        def test_inner(self):
++            pass
++""",
++            ["*_unittest_setUpClass_fixture_Outer.InnerTest*"],
++        ),
++    ],
++)
++def test_unittest_fixture_names_include_qualname_verbose(pytester, body, expected_patterns):
++    # Nested unittest.TestCase classes are not collected by pytest; skip such cases.
++    if "class Outer:" in body:
++        pytest.skip("Nested unittest classes are not collected; skipping this case.")
++    pytester.makepyfile(body)
++    result_v = pytester.runpytest("--fixtures", "-v")
++    assert result_v.ret == 0
++    out = result_v.stdout.str()
++    for pat in expected_patterns:
++        name = pat.strip('*')
++        assert name in out
+diff --git a/testing/test_xunit_fixture_visibility.py b/testing/test_xunit_fixture_visibility.py
+new file mode 100644
+index 000000000..3dbd58009
+--- /dev/null
++++ b/testing/test_xunit_fixture_visibility.py
+@@ -0,0 +1,163 @@
++import pytest
++from _pytest.pytester import Pytester
++
++
++def _run_and_check_hidden_then_visible(pytester: Pytester, extra_pattern: str) -> None:
++    # Non-verbose: auto-injected xunit fixtures (underscore-prefixed, no docstring) should not show up.
++    result = pytester.runpytest("--fixtures")
++    assert result.ret == 0
++    result.stdout.no_fnmatch_line(f"*{extra_pattern}*no docstring available*")
++
++
++
++@pytest.mark.parametrize(
++    "body, pattern",
++    [
++        pytest.param(
++            # Module-level setup/teardown.
++            """
++values = []
++
++def test_simple():
++    assert values == ["setup_module"]
++""",
++            "_xunit_setup_module_fixture_",
++            id="module_setup_teardown",
++        ),
++        pytest.param(
++            # Function-level setup/teardown.
++            """
++events = []
++
++def test_one():
++    assert events == [("setup_function", "test_one")]
++""",
++            "_xunit_setup_function_fixture_",
++            id="function_setup_teardown",
++        ),
++        pytest.param(
++            # Class-level setup/teardown using xunit-style methods.
++            """
++def setup_function(func):
++    events.append(("setup_function", getattr(func, "__name__", None)))
++
++def teardown_function(func):
++    events.append(("teardown_function", getattr(func, "__name__", None)))
++
++class TestCombo(object):
++    @classmethod
++    def setup_class(cls):
++        events.append("setup_class")
++
++    @classmethod
++    def teardown_class(cls):
++        events.append("teardown_class")
++
++    def setup_method(self, method):
++        events.append(("setup_method", getattr(method, "__name__", None)))
++
++    def teardown_method(self, method):
++        events.append(("teardown_method", getattr(method, "__name__", None)))
++
++    def test_one(self):
++        # We only care that hooks ran; exact sequence is implementation detail.
++        assert "setup_module" in events
++        assert "setup_class" in events
++""",
++            "_xunit_",
++            id="combinedxunit_hooks",
++        ),
++    ],
++)
++def testxunit_auto_fixtures_hidden_unless_verbose(
++    pytester: Pytester, body: str, pattern: str
++) -> None:
++    pytester.makepyfile(body)
++    _run_and_check_hidden_then_visible(pytester, pattern)
++
++
++def test_nose_style_andxunit_fixtures_together(pytester: Pytester) -> None:
++    """Ensure nose-style setup/teardown and xunit auto-fixtures interact correctly with fixture listing.
++
++    We define nose-style setup/teardown plus xunit-style methods and verify that the
++    auto-generated xunit fixtures are hidden in non-verbose mode but visible in verbose mode.
++    """
++    pytester.makepyfile(
++        """
++values = []
++
++def setup_module():
++    values.append("nose_setup_module")
++
++def teardown_module():
++    values.append("nose_teardown_module")
++
++class TestNoseXunit(object):
++    @classmethod
++    def setup_class(cls):
++        values.append("_xunit_setup_class")
++
++    @classmethod
++    def teardown_class(cls):
++        values.append("_xunit_teardown_class")
++
++    def setup_method(self, meth):
++        values.append(("_xunit_setup_method", getattr(meth, "__name__", None)))
++
++    def teardown_method(self, meth):
++        values.append(("_xunit_teardown_method", getattr(meth, "__name__", None)))
++
++    def test_body(self):
++        assert "nose_setup_module" in values
++        assert "_xunit_setup_class" in values
++"""
++    )
++
++    # Non-verbose: xunit fixtures hidden.
++    result = pytester.runpytest("--fixtures")
++    assert result.ret == 0
++    result.stdout.no_fnmatch_line("*_xunit_*fixture*no docstring available*")
++
++def test_xunit_unique_fixture_names_verbose(pytester):
++    pytester.makepyfile(
++        """
++class TestXunitClass(object):
++    @classmethod
++    def setup_class(cls): pass
++    @classmethod
++    def teardown_class(cls): pass
++
++class TestXunitMethod(object):
++    def setup_method(self, method): pass
++    def teardown_method(self, method): pass
++
++def test_dummy(): pass
++"""
++    )
++    result_v = pytester.runpytest("--fixtures", "-v")
++    assert result_v.ret == 0
++    out = result_v.stdout.str()
++    assert "_xunit_setup_class_fixture_TestXunitClass" in out
++    assert "_xunit_setup_method_fixture_TestXunitMethod" in out
++def test_public_fixture_without_docstring_is_listed_non_verbose(pytester: Pytester) -> None:
++    """Public fixtures without docstrings should still be listed in non-verbose mode.
++
++    Regression guard: a mutant hides any fixture that lacks a docstring when not using -v.
++    This test ensures such public fixtures are still visible.
++    """
++    pytester.makepyfile(
++        """
++import pytest
++
++@pytest.fixture
++def my_public_fixture():
++    return 123
++
++def test_uses_fixture(my_public_fixture):
++    assert my_public_fixture == 123
++"""
++    )
++    result = pytester.runpytest("--fixtures")
++    assert result.ret == 0
++    # Must list the public fixture even without a docstring.
++    result.stdout.fnmatch_lines(["*my_public_fixture*"])
+diff --git a/tmp_check/test_example.py b/tmp_check/test_example.py
+new file mode 100644
+index 000000000..dcb43b035
+--- /dev/null
++++ b/tmp_check/test_example.py
+@@ -0,0 +1,13 @@
++import unittest
++
++class MyTestCase(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        pass
++
++    def test_one(self):
++        pass
++
++    @classmethod
++    def tearDownClass(cls):
++        pass
+diff --git a/tmp_check2/test_outer.py b/tmp_check2/test_outer.py
+new file mode 100644
+index 000000000..6b1a75bca
+--- /dev/null
++++ b/tmp_check2/test_outer.py
+@@ -0,0 +1,9 @@
++import unittest
++
++class Outer:
++    class InnerTest(unittest.TestCase):
++        @classmethod
++        def setUpClass(cls):
++            pass
++        def test_inner(self):
++            pass

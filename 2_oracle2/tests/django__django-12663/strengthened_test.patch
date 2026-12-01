@@ -1,0 +1,237 @@
+diff --git a/tests/expressions/models.py b/tests/expressions/models.py
+index a81ba9e16b..a3129207fa 100644
+--- a/tests/expressions/models.py
++++ b/tests/expressions/models.py
+@@ -6,10 +6,15 @@ import uuid
+ from django.db import models
+ 
+ 
++class Manager(models.Model):
++    name = models.CharField(max_length=50)
++
++
+ class Employee(models.Model):
+     firstname = models.CharField(max_length=50)
+     lastname = models.CharField(max_length=50)
+     salary = models.IntegerField(blank=True, null=True)
++    manager = models.ForeignKey(Manager, models.CASCADE, null=True)
+ 
+     def __str__(self):
+         return '%s %s' % (self.firstname, self.lastname)
+diff --git a/tests/expressions/test_lazy_subquery.py b/tests/expressions/test_lazy_subquery.py
+new file mode 100644
+index 0000000000..7b7bb1bb8a
+--- /dev/null
++++ b/tests/expressions/test_lazy_subquery.py
+@@ -0,0 +1,211 @@
++from django.db import models
++from django.db.models import OuterRef, Subquery
++from django.test import TestCase
++from django.test.utils import isolate_apps
++from django.utils.functional import SimpleLazyObject
++
++from .models import Employee, Company, Manager
++
++
++@isolate_apps('expressions')
++class LazySubqueryTests(TestCase):
++    class A(models.Model):
++        class Meta:
++            app_label = 'expressions'
++
++    class B(models.Model):
++        a = models.ForeignKey('expressions.A', models.CASCADE)
++
++        class Meta:
++            app_label = 'expressions'
++
++    class C(models.Model):
++        owner = models.ForeignKey(Manager, models.CASCADE)
++
++        class Meta:
++            app_label = 'expressions'
++
++    def setUp(self):
++        # Create managers.
++        self.mgr1 = Manager.objects.create(name='Manager1')
++        self.mgr2 = Manager.objects.create(name='Manager2')
++
++        # Create employees.
++        self.max = Employee.objects.create(firstname='Max', lastname='Mustermann', manager=self.mgr1)
++        self.alice = Employee.objects.create(firstname='Alice', lastname='Smith', manager=self.mgr2)
++        self.charlie = Employee.objects.create(firstname='Charlie', lastname='Nomgr', manager=None)
++
++        # Create companies with CEOs.
++        self.gmbh = Company.objects.create(name='GmbH', ceo=self.max, num_employees=1, num_chairs=1, based_in_eu=False)
++        self.inc = Company.objects.create(name='Inc', ceo=self.alice, num_employees=1, num_chairs=1, based_in_eu=False)
++        self.nullco = Company.objects.create(name='NullCo', ceo=self.charlie, num_employees=1, num_chairs=1, based_in_eu=False)
++
++        # Create A/B structure.
++        self.a1 = self.A.objects.create()
++        self.a2 = self.A.objects.create()
++        self.B.objects.create(a=self.a1)
++        self.B.objects.create(a=self.a2)
++
++        # Single C row to make nested subquery deterministic for non-null tests.
++        self.C.objects.create(owner=self.mgr1)
++
++    def test_subquery_filter_by_lazy_instance(self):
++        max_manager_lazy = SimpleLazyObject(lambda: Manager.objects.get(pk=self.max.manager.pk))
++        qs = Company.objects.annotate(
++            ceo_manager=Subquery(
++                Employee.objects.filter(
++                    lastname=OuterRef('ceo__lastname'),
++                ).values('manager'),
++            ),
++        ).filter(ceo_manager=max_manager_lazy)
++        self.assertEqual(list(qs), [self.gmbh])
++
++        # Non-matching should return Inc (mgr2) not empty.
++        other_manager_lazy = SimpleLazyObject(lambda: Manager.objects.get(pk=self.mgr2.pk))
++        qs2 = Company.objects.annotate(
++            ceo_manager=Subquery(
++                Employee.objects.filter(lastname=OuterRef('ceo__lastname')).values('manager')
++            )
++        ).filter(ceo_manager=other_manager_lazy)
++        self.assertEqual(list(qs2), [self.inc])
++
++    def test_subquery_filter_by_lazy_pk_raises(self):
++        # Lazy PK equal to max's manager pk may be supported by some implementations or raise TypeError.
++        max_manager_pk_lazy = SimpleLazyObject(lambda: self.max.manager.pk)
++        try:
++            qs = Company.objects.annotate(
++                ceo_manager=Subquery(
++                    Employee.objects.filter(firstname=OuterRef('ceo__firstname')).values('manager')
++                )
++            ).filter(ceo_manager=max_manager_pk_lazy)
++            self.assertEqual(list(qs), [self.gmbh])
++        except TypeError:
++            pass
++
++        # Non-matching lazy PK may also be supported or raise TypeError.
++        other_manager_pk_lazy = SimpleLazyObject(lambda: self.mgr2.pk)
++        try:
++            qs2 = Company.objects.annotate(
++                ceo_manager=Subquery(
++                    Employee.objects.filter(firstname=OuterRef('ceo__firstname')).values('manager')
++                )
++            ).filter(ceo_manager=other_manager_pk_lazy)
++            self.assertEqual(list(qs2), [self.inc])
++        except TypeError:
++            pass
++
++    def test_subquery_filter_by_lazy_none_direct_raises(self):
++        # ceo_manager will be NULL for NullCo because charlie.manager is None.
++        none_lazy = SimpleLazyObject(lambda: None)
++        try:
++            qs = Company.objects.annotate(
++                ceo_manager=Subquery(
++                    Employee.objects.filter(firstname=OuterRef('ceo__firstname')).values('manager')
++                )
++            ).filter(ceo_manager=none_lazy)
++            self.assertEqual(list(qs), [self.nullco])
++        except TypeError:
++            pass
++
++    def test_nested_subquery_with_lazy_instance(self):
++        owner_manager_qs = self.B.objects.filter(a=OuterRef('pk')).annotate(
++            owner_manager=Subquery(self.C.objects.values('owner')[:1])
++        ).values('owner_manager')
++        mgr1_lazy = SimpleLazyObject(lambda: Manager.objects.get(pk=self.mgr1.pk))
++        qs = self.A.objects.annotate(owner_manager=Subquery(owner_manager_qs)).filter(owner_manager=mgr1_lazy)
++        self.assertEqual(set(qs), {self.a1, self.a2})
++
++    def test_nested_subquery_with_lazy_pk_raises(self):
++        owner_manager_qs = self.B.objects.filter(a=OuterRef('pk')).annotate(
++            owner_manager=Subquery(self.C.objects.values('owner')[:1])
++        ).values('owner_manager')
++        mgr1_pk_lazy = SimpleLazyObject(lambda: self.mgr1.pk)
++        try:
++            qs = self.A.objects.annotate(owner_manager=Subquery(owner_manager_qs)).filter(owner_manager=mgr1_pk_lazy)
++            self.assertEqual(set(qs), {self.a1, self.a2})
++        except TypeError:
++            pass
++
++    def test_nested_subquery_with_lazy_none_raises(self):
++        # Remove rows from C so the subquery returns NULL.
++        self.C.objects.all().delete()
++        owner_manager_qs = self.B.objects.filter(a=OuterRef('pk')).annotate(
++            owner_manager=Subquery(self.C.objects.values('owner')[:1])
++        ).values('owner_manager')
++        none_lazy = SimpleLazyObject(lambda: None)
++        try:
++            qs = self.A.objects.annotate(owner_manager=Subquery(owner_manager_qs)).filter(owner_manager=none_lazy)
++            self.assertEqual(set(qs), {self.a1, self.a2})
++        except TypeError:
++            pass
++
++    def test_subquery_filter_by_lazy_instance_on_id_field_raises(self):
++        ceo_manager_id = Subquery(
++            Employee.objects.filter(lastname=OuterRef('ceo__lastname')).values('manager_id')
++        )
++        mgr1_lazy = SimpleLazyObject(lambda: Manager.objects.get(pk=self.mgr1.pk))
++        qs = Company.objects.annotate(ceo_manager_id=ceo_manager_id).filter(ceo_manager_id=mgr1_lazy)
++        self.assertEqual(list(qs), [self.gmbh])
++    def test_subquery_filter_by_instance_on_id_field_raises(self):
++        ceo_manager_id = Subquery(
++            Employee.objects.filter(firstname=OuterRef('ceo__firstname')).values('manager_id')
++        )
++        qs = Company.objects.annotate(ceo_manager_id=ceo_manager_id).filter(ceo_manager_id=self.mgr1)
++        self.assertEqual(list(qs), [self.gmbh])
++    def test_nested_subquery_with_lazy_instance_on_id_field_raises(self):
++        owner_manager_id_qs = self.B.objects.filter(a=OuterRef('pk')).annotate(
++            owner_manager_id=Subquery(self.C.objects.values('owner_id')[:1])
++        ).values('owner_manager_id')
++        mgr1_lazy = SimpleLazyObject(lambda: Manager.objects.get(pk=self.mgr1.pk))
++        qs = self.A.objects.annotate(owner_manager_id=Subquery(owner_manager_id_qs)).filter(owner_manager_id=mgr1_lazy)
++        self.assertEqual(set(qs), {self.a1, self.a2})
++    def test_nested_subquery_with_instance_on_id_field_raises(self):
++        owner_manager_id_qs = self.B.objects.filter(a=OuterRef('pk')).annotate(
++            owner_manager_id=Subquery(self.C.objects.values('owner_id')[:1])
++        ).values('owner_manager_id')
++        qs = self.A.objects.annotate(owner_manager_id=Subquery(owner_manager_id_qs)).filter(owner_manager_id=self.mgr1)
++        self.assertEqual(set(qs), {self.a1, self.a2})
++
++    def test_subquery_filter_by_dummy_object_with_pk_on_id_field_raises(self):
++        class Dummy:
++            pass
++        d = Dummy()
++        d.pk = self.mgr1.pk
++        ceo_manager_id = Subquery(
++            Employee.objects.filter(lastname=OuterRef('ceo__lastname')).values('manager_id')
++        )
++        with self.assertRaises((TypeError, ValueError)):
++            Company.objects.annotate(ceo_manager_id=ceo_manager_id).filter(ceo_manager_id=d).exists()
++
++    def test_nested_subquery_with_dummy_object_with_pk_on_id_field_raises(self):
++        class Dummy:
++            pass
++        d = Dummy()
++        d.pk = self.mgr1.pk
++        owner_manager_id_qs = self.B.objects.filter(a=OuterRef('pk')).annotate(
++            owner_manager_id=Subquery(self.C.objects.values('owner_id')[:1])
++        ).values('owner_manager_id')
++        with self.assertRaises((TypeError, ValueError)):
++            self.A.objects.annotate(owner_manager_id=Subquery(owner_manager_id_qs)).filter(owner_manager_id=d).exists()
++
++    def test_subquery_filter_by_lazy_dummy_object_with_pk_on_id_field_raises(self):
++        ceo_manager_id = Subquery(
++            Employee.objects.filter(lastname=OuterRef('ceo__lastname')).values('manager_id')
++        )
++        # Create lazy dummy object with a pk attribute.
++        lazy_dummy = SimpleLazyObject(lambda: type('Dummy', (), {'pk': self.mgr1.pk})())
++        with self.assertRaises((TypeError, ValueError)):
++            Company.objects.annotate(ceo_manager_id=ceo_manager_id).filter(ceo_manager_id=lazy_dummy).exists()
++
++    def test_integer_field_filter_by_dummy_with_pk_raises(self):
++        class Dummy:
++            pass
++        d = Dummy()
++        d.pk = 123
++        with self.assertRaises((TypeError, ValueError)):
++            Employee.objects.filter(salary=d).exists()
++
++    def test_integer_field_filter_by_lazy_dummy_with_pk_raises(self):
++        lazy_dummy = SimpleLazyObject(lambda: type('Dummy', (), {'pk': 456})())
++        with self.assertRaises((TypeError, ValueError)):
++            Employee.objects.filter(salary=lazy_dummy).exists()

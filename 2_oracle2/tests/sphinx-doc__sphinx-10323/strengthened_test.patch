@@ -1,0 +1,99 @@
+diff --git a/tests/test_directive_code_prepend_dedent.py b/tests/test_directive_code_prepend_dedent.py
+new file mode 100644
+index 000000000..e691b782c
+--- /dev/null
++++ b/tests/test_directive_code_prepend_dedent.py
+@@ -0,0 +1,93 @@
++import os
++import pytest
++from sphinx.config import Config
++from sphinx.directives.code import LiteralIncludeReader
++
++DUMMY_CONFIG = Config({}, {})
++
++@pytest.fixture(scope='module')
++def testroot(rootdir):
++    return rootdir / 'test-directive-code'
++
++@pytest.fixture(scope='module')
++def literal_inc_path(testroot):
++    return testroot / 'literal.inc'
++
++@pytest.mark.xfail(os.name != 'posix', reason="Not working on windows")
++def test_LiteralIncludeReader_dedent_then_prepend_spaces(literal_inc_path):
++    # Ensure dedent is applied before prepend; prepend leading spaces are preserved
++    options = {'lines': '9-11', 'dedent': 2, 'prepend': '      <plugin>'}
++    reader = LiteralIncludeReader(literal_inc_path, options, DUMMY_CONFIG)
++    content, lines = reader.read()
++    assert content == ("      <plugin>\n"
++                       "  def baz():\n"
++                       "      pass\n"
++                       "\n")
++
++@pytest.mark.xfail(os.name != 'posix', reason="Not working on windows")
++def test_LiteralIncludeReader_dedent_then_append_spaces(literal_inc_path):
++    # Ensure dedent is applied before append; append leading spaces are preserved
++    options = {'lines': '9-11', 'dedent': 2, 'append': '      </plugin>'}
++    reader = LiteralIncludeReader(literal_inc_path, options, DUMMY_CONFIG)
++    content, lines = reader.read()
++    assert content == ("  def baz():\n"
++                       "      pass\n"
++                       "\n"
++                       "      </plugin>\n")
++
++@pytest.mark.xfail(os.name != 'posix', reason="Not working on windows")
++def test_LiteralIncludeReader_dedent_and_append_and_prepend_combined(literal_inc_path):
++    # Combined dedent + prepend + append (mirrors original test patch intent)
++    options = {'lines': '9-11', 'dedent': 2, 'prepend': 'class Foo:', 'append': '# comment'}
++    reader = LiteralIncludeReader(literal_inc_path, options, DUMMY_CONFIG)
++    content, lines = reader.read()
++    assert content == ("class Foo:\n"
++                       "  def baz():\n"
++                       "      pass\n"
++                       "\n"
++                       "# comment\n")
++
++@pytest.mark.xfail(os.name != 'posix', reason="Not working on windows")
++def test_LiteralIncludeReader_dedent_prepend_tabs_preserved(literal_inc_path):
++    # Tabs in prepend should be preserved and not affected by dedent of content
++    options = {'lines': '9-11', 'dedent': 4, 'prepend': '\t\tHEADER'}
++    reader = LiteralIncludeReader(literal_inc_path, options, DUMMY_CONFIG)
++    content, lines = reader.read()
++    assert content == ("\t\tHEADER\n"
++                       "def baz():\n"
++                       "    pass\n"
++                       "\n")
++
++@pytest.mark.xfail(os.name != 'posix', reason="Not working on windows")
++def test_LiteralIncludeReader_dedent_none_prepend_spaces_preserved(literal_inc_path):
++    # dedent: None auto-dedents included content margin; prepend spaces unaffected
++    options = {'lines': '9-11', 'dedent': None, 'prepend': '    PREFIX'}
++    reader = LiteralIncludeReader(literal_inc_path, options, DUMMY_CONFIG)
++    content, lines = reader.read()
++    assert content == ("    PREFIX\n"
++                       "def baz():\n"
++                       "    pass\n"
++                       "\n")
++
++@pytest.mark.xfail(os.name != 'posix', reason="Not working on windows")
++def test_LiteralIncludeReader_start_filters_with_dedent_and_prepend(literal_inc_path):
++    # Using start-after/end-before to slice, then dedent and prepend with leading spaces
++    options = {'start-after': 'class Bar:', 'end-before': '# comment', 'dedent': 2, 'prepend': '    LEAD'}
++    reader = LiteralIncludeReader(literal_inc_path, options, DUMMY_CONFIG)
++    content, lines = reader.read()
++    # start-after/end-before yields same lines as 9-11
++    assert content == ("    LEAD\n"
++                       "  def baz():\n"
++                       "      pass\n"
++                       "\n")
++@pytest.mark.xfail(os.name != 'posix', reason="Not working on windows")
++def test_LiteralIncludeReader_dedent_warning_emitted_on_non_whitespace_strip(literal_inc_path, caplog):
++    # Applying a fixed dedent to top-level (column 0) lines should emit a warning
++    # because non-whitespace characters will be stripped by dedent.
++    caplog.clear()
++    caplog.set_level('WARNING', logger='sphinx.directives.code')
++    options = {'lines': '1-2', 'dedent': 2}  # Top-level lines will trigger non-whitespace stripping
++    reader = LiteralIncludeReader(literal_inc_path, options, DUMMY_CONFIG)
++    content, lines = reader.read()
++    assert any('non-whitespace stripped by dedent' in rec.getMessage() for rec in caplog.records), \
++        "Expected dedent warning not emitted"

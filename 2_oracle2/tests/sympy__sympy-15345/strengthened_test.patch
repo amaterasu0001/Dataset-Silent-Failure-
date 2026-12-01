@@ -1,0 +1,109 @@
+diff --git a/sympy/printing/tests/test_mathematica_minmax_extended.py b/sympy/printing/tests/test_mathematica_minmax_extended.py
+new file mode 100644
+index 000000000..1af9e9ded
+--- /dev/null
++++ b/sympy/printing/tests/test_mathematica_minmax_extended.py
+@@ -0,0 +1,103 @@
++from sympy import symbols, oo, mathematica_code as mcode
++from sympy.functions import Max, Min, sin
++
++x, y, z = symbols('x y z')
++
++def test_minmax_basic_brackets_and_names():
++    s_max = mcode(Max(x, 2))
++    s_min = mcode(Min(x, 2))
++    # Ensure Mathematica-style brackets and correct heads
++    assert s_max.startswith("Max[") and s_max.endswith("]")
++    assert s_min.startswith("Min[") and s_min.endswith("]")
++    # Ensure no parenthesis form like Max( , )
++    assert "Max(" not in s_max and "Min(" not in s_min
++
++def test_minmax_two_args_order_independent():
++    # Order can be canonicalized by SymPy; accept either.
++    s = mcode(Max(x, 2))
++    assert s in {"Max[x, 2]", "Max[2, x]"}
++    s = mcode(Min(x, 2))
++    assert s in {"Min[x, 2]", "Min[2, x]"}
++
++def test_minmax_multiple_args_canonicalized_but_bracketed():
++    s = mcode(Max(z, y, x))
++    # Regardless of order, must be a Max[...] with commas between three args
++    assert s.startswith("Max[") and s.endswith("]")
++    assert s.count(",") == 2
++    # Must contain all variables
++    for v in ("x", "y", "z"):
++        assert v in s
++
++def test_minmax_nested():
++    s = mcode(Max(Min(x, y), 3))
++    # Should be a Max[...] at top-level and include a nested Min[...]
++    assert s.startswith("Max[") and s.endswith("]")
++    assert "Max(" not in s and "Min(" not in s
++    assert "Min[" in s
++    # Check presence of tokens without enforcing ordering
++    for tok in ("x", "y", "3"):
++        assert tok in s
++    # Exactly one Min[...] occurrence inside
++    assert s.count("Min[") == 1
++
++def test_minmax_inside_larger_expression():
++    s = mcode(2*Max(x, y) + Min(x, 1))
++    assert "Max[" in s and "Min[" in s
++    assert "Max(" not in s and "Min(" not in s
++    # Check presence of arithmetic context
++    assert "*" in s and "+" in s
++    # Check inner contents
++    assert "x" in s and "y" in s and "1" in s
++
++def test_minmax_as_function_argument():
++    s = mcode(sin(Max(x, y)))
++    # Expect Sin[Max[...]]
++    assert s.startswith("Sin[Max[")
++    assert s.endswith("]]")
++    assert "Max(" not in s and "Sin(" not in s
++
++def test_minmax_with_infinity():
++    # SymPy simplifies these:
++    assert mcode(Max(x, oo)) == "Infinity"
++    assert mcode(Min(x, oo)) == "x"
++    assert mcode(Max(x, -oo)) == "x"
++
++def test_minmax_with_negatives_and_symbols():
++    s1 = mcode(Max(-x, -2))
++    s2 = mcode(Min(-x, -2))
++    # Bracket form and presence of negatives
++    for s in (s1, s2):
++        assert "[" in s and "]" in s
++        assert "-" in s
++        assert "Max(" not in s and "Min(" not in s
++        # Must include both -x and -2 as printed
++        assert "-x" in s and "-2" in s
++
++def test_minmax_variadic_mixed_types():
++    s = mcode(Min(3, z, y, x, 1))
++    # SymPy simplifies by dropping dominated numeric args and sorting
++    assert s.startswith("Min[") and s.endswith("]")
++    # Contains 1 and all symbols but not 3
++    for tok in ("1", "x", "y", "z"):
++        assert tok in s
++    assert "3" not in s
++    # Now there should be 4 args -> 3 commas
++    assert s.count(",") == 3
++
++def test_minmax_idempotent_and_duplicates():
++    assert mcode(Max(x, x)) == "x"
++    assert mcode(Min(y, y)) == "y"
++    # Duplicates with numbers reduce accordingly
++    s = mcode(Max(2, 2, x))
++    assert s.startswith("Max[") and s.endswith("]")
++    assert "2" in s and "x" in s
++    assert s.count(",") == 1  # Only two args remain
++
++def test_minmax_deeper_nesting_and_zero():
++    expr = Max(Min(x, y, z), Min(2, x), 0)
++    s = mcode(expr)
++    assert s.startswith("Max[") and s.endswith("]")
++    # Expect two Min[...] occurrences and presence of zero and constants/symbols
++    assert s.count("Min[") == 2
++    for tok in ("0", "2", "x", "y", "z"):
++        assert tok in s

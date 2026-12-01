@@ -1,0 +1,186 @@
+diff --git a/tests/test_span_selector_bounds.py b/tests/test_span_selector_bounds.py
+new file mode 100644
+index 000000000..5e897cac2
+--- /dev/null
++++ b/tests/test_span_selector_bounds.py
+@@ -0,0 +1,180 @@
++import pytest
++from matplotlib import pyplot as plt
++import matplotlib.widgets as widgets
++from matplotlib.testing.widgets import do_event
++
++@pytest.mark.parametrize('direction', ("horizontal", "vertical"))
++def test_span_selector_bound_initial_and_interaction(direction):
++    # Create axes with data excluding zero to reveal any erroneous inclusion of 0
++    fig, ax = plt.subplots(1, 1)
++    ax.plot([10, 20], [10, 30])
++    ax.figure.canvas.draw()
++
++    x_bound = ax.get_xbound()
++    y_bound = ax.get_ybound()
++
++    tool = widgets.SpanSelector(ax, lambda *args: None, direction, interactive=True)
++
++    # Bounds should remain unchanged on initialization
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Edge handles should initialize within axis bounds (not force inclusion of 0 or other changes)
++    bound = x_bound if direction == 'horizontal' else y_bound
++    positions = tool._edge_handles.positions
++    assert min(positions) >= min(bound) and max(positions) <= max(bound)
++
++    # Simulate interaction: press and move
++    press_x, press_y = 10.5, 11.5
++    move_x, move_y = 11.0, 13.0
++    do_event(tool, 'press', xdata=press_x, ydata=press_y, button=1)
++    do_event(tool, 'onmove', xdata=move_x, ydata=move_y, button=1)
++
++    # Bounds should remain unchanged after interaction
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Handle positions should reflect the selected interval within bounds
++    if direction == 'horizontal':
++        lo, hi = sorted([press_x, move_x])
++    else:
++        lo, hi = sorted([press_y, move_y])
++    positions = tool._edge_handles.positions
++    assert min(positions) >= lo and max(positions) <= hi
++
++
++@pytest.mark.parametrize('direction', ("horizontal", "vertical"))
++def test_span_selector_bound_inverted_axes(direction):
++    fig, ax = plt.subplots(1, 1)
++    ax.plot([10, 20], [10, 30])
++    # Invert the appropriate axis
++    if direction == 'horizontal':
++        ax.invert_xaxis()
++    else:
++        ax.invert_yaxis()
++    ax.figure.canvas.draw()
++
++    x_bound = ax.get_xbound()
++    y_bound = ax.get_ybound()
++
++    tool = widgets.SpanSelector(ax, lambda *args: None, direction, interactive=True)
++
++    # Bounds should remain unchanged on initialization with inverted axes
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Edge handles should initialize within axis bounds
++    bound = x_bound if direction == 'horizontal' else y_bound
++    positions = tool._edge_handles.positions
++    assert min(positions) >= min(bound) and max(positions) <= max(bound)
++
++    # Interact: press and move values
++    press_x, press_y = 12.0, 12.0
++    move_x, move_y = 18.0, 18.0
++    do_event(tool, 'press', xdata=press_x, ydata=press_y, button=1)
++    do_event(tool, 'onmove', xdata=move_x, ydata=move_y, button=1)
++
++    # Bounds should remain unchanged after interaction
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Handle positions should reflect the selected interval irrespective of axis inversion
++    if direction == 'horizontal':
++        lo, hi = sorted([press_x, move_x])
++    else:
++        lo, hi = sorted([press_y, move_y])
++    positions = tool._edge_handles.positions
++    assert min(positions) >= lo and max(positions) <= hi
++
++
++@pytest.mark.parametrize('direction', ("horizontal", "vertical"))
++def test_span_selector_bound_log_scale(direction):
++    fig, ax = plt.subplots(1, 1)
++    # Use positive data suitable for log scale
++    ax.plot([10, 1000], [10, 30])
++    if direction == 'horizontal':
++        ax.set_xscale('log')
++    else:
++        ax.set_yscale('log')
++    ax.figure.canvas.draw()
++
++    x_bound = ax.get_xbound()
++    y_bound = ax.get_ybound()
++
++    tool = widgets.SpanSelector(ax, lambda *args: None, direction, interactive=True)
++
++    # Bounds should remain unchanged on initialization
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Edge handles should initialize within axis bounds for log scales
++    bound = x_bound if direction == 'horizontal' else y_bound
++    positions = tool._edge_handles.positions
++    assert min(positions) >= min(bound) and max(positions) <= max(bound)
++
++    # Interact: press and move within data range
++    press_x, press_y = 11.0, 11.0
++    move_x, move_y = 13.0, 13.0
++    do_event(tool, 'press', xdata=press_x, ydata=press_y, button=1)
++    do_event(tool, 'onmove', xdata=move_x, ydata=move_y, button=1)
++
++    # Bounds should remain unchanged after interaction
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Handle positions should update to selected interval on log scale
++    if direction == 'horizontal':
++        lo, hi = sorted([press_x, move_x])
++    else:
++        lo, hi = sorted([press_y, move_y])
++    positions = tool._edge_handles.positions
++    assert min(positions) >= lo and max(positions) <= hi
++
++
++@pytest.mark.parametrize('direction', ("horizontal", "vertical"))
++def test_span_selector_programmatic_extents_do_not_change_bounds(direction):
++    fig, ax = plt.subplots(1, 1)
++    ax.plot([10, 20], [10, 30])
++    ax.figure.canvas.draw()
++
++    x_bound = ax.get_xbound()
++    y_bound = ax.get_ybound()
++
++    tool = widgets.SpanSelector(ax, lambda *args: None, direction, interactive=True)
++
++    # Set extents programmatically and ensure bounds unchanged
++    tool.extents = (12.0, 18.0)
++
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Public API: extents should reflect the programmatic setting
++    assert tuple(tool.extents) == (12.0, 18.0)
++
++
++def test_span_selector_direction_change_keeps_bounds_and_updates_handles():
++    fig, ax = plt.subplots(1, 1)
++    ax.plot([10, 20], [10, 30])
++    ax.figure.canvas.draw()
++
++    x_bound = ax.get_xbound()
++    y_bound = ax.get_ybound()
++
++    tool = widgets.SpanSelector(ax, lambda *args: None, 'horizontal', interactive=True)
++
++    # Initial positions should be within x bounds
++    positions = tool._edge_handles.positions
++    assert min(positions) >= min(x_bound) and max(positions) <= max(x_bound)
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Change direction to vertical
++    tool.direction = 'vertical'
++
++    # Bounds should remain unchanged after direction change
++    assert ax.get_xbound() == x_bound
++    assert ax.get_ybound() == y_bound
++
++    # Edge handles should now be within y bounds
++    positions = tool._edge_handles.positions
++    assert min(positions) >= min(y_bound) and max(positions) <= max(y_bound)

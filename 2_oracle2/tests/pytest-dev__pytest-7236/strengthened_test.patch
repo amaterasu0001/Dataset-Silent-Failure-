@@ -1,0 +1,152 @@
+diff --git a/testing/test_unittest_pdb_skips_extended.py b/testing/test_unittest_pdb_skips_extended.py
+new file mode 100644
+index 000000000..0f12946b8
+--- /dev/null
++++ b/testing/test_unittest_pdb_skips_extended.py
+@@ -0,0 +1,146 @@
++import pytest
++
++
++@pytest.mark.parametrize(
++    "mark",
++    [
++        "@unittest.skip('reason')",
++        "@unittest.skipIf(True, 'reason')",
++        "@unittest.skipUnless(False, 'reason')",
++        "@pytest.mark.skip",
++        "@pytest.mark.skipif(True, reason='reason')",
++    ],
++)
++def test_pdb_teardown_skipped_method_various_marks(testdir, monkeypatch, mark):
++    """
++    With --pdb, setUp and tearDown should not be called for skipped tests (method-level).
++    Covers unittest.skip/skipIf/skipUnless and pytest.mark.skip/skipif.
++    """
++    tracked = []
++    monkeypatch.setattr(pytest, "test_pdb_teardown_tracking", tracked, raising=False)
++
++    testdir.makepyfile(
++        """
++        import unittest
++        import pytest
++
++        class MyTestCase(unittest.TestCase):
++            def setUp(self):
++                pytest.test_pdb_teardown_tracking.append("setUp:" + self.id())
++
++            def tearDown(self):
++                pytest.test_pdb_teardown_tracking.append("tearDown:" + self.id())
++
++            {mark}
++            def test_1(self):
++                pass
++        """.format(
++            mark=mark
++        )
++    )
++    result = testdir.runpytest_inprocess("--pdb")
++    result.stdout.fnmatch_lines("* 1 skipped in *")
++    assert tracked == []
++
++
++@pytest.mark.parametrize(
++    "mark",
++    [
++        "@pytest.mark.skip",
++        "@pytest.mark.skipif(True, reason='reason')",
++    ],
++)
++def test_pdb_teardown_skipped_class_pytest_marks(testdir, monkeypatch, mark):
++    """
++    With --pdb, setUp and tearDown should not be called for skipped tests (class-level).
++    Covers pytest.mark.skip/skipif applied to the class.
++    """
++    tracked = []
++    monkeypatch.setattr(pytest, "test_pdb_teardown_tracking", tracked, raising=False)
++
++    testdir.makepyfile(
++        """
++        import unittest
++        import pytest
++
++        {mark}
++        class MyTestCase(unittest.TestCase):
++            def setUp(self):
++                pytest.test_pdb_teardown_tracking.append("setUp:" + self.id())
++
++            def tearDown(self):
++                pytest.test_pdb_teardown_tracking.append("tearDown:" + self.id())
++
++            def test_1(self):
++                pass
++        """.format(
++            mark=mark
++        )
++    )
++    result = testdir.runpytest_inprocess("--pdb")
++    result.stdout.fnmatch_lines("* 1 skipped in *")
++    assert tracked == []
++
++
++def test_pdb_non_skipped_runs_setup_and_teardown_once(testdir, monkeypatch):
++    """
++    For a non-skipped unittest test, under --pdb the test should run setUp and tearDown exactly once.
++    """
++    tracked = []
++    monkeypatch.setattr(pytest, "test_pdb_teardown_tracking", tracked, raising=False)
++
++    testdir.makepyfile(
++        """
++        import unittest
++        import pytest
++
++        class MyTestCase(unittest.TestCase):
++            def setUp(self):
++                pytest.test_pdb_teardown_tracking.append("setUp:" + self.id())
++
++            def tearDown(self):
++                pytest.test_pdb_teardown_tracking.append("tearDown:" + self.id())
++
++            def test_1(self):
++                pass
++        """
++    )
++    result = testdir.runpytest_inprocess("--pdb")
++    result.stdout.fnmatch_lines("* 1 passed in *")
++    assert len(tracked) == 2 and any(x.startswith("setUp:") for x in tracked) and any(x.startswith("tearDown:") for x in tracked)
++def test_pdb_expectedfailure_defers_teardown_until_pytest_teardown(testdir, monkeypatch):
++    """
++    With --pdb, for unittest.expectedFailure tests, tearDown should be postponed until pytest's teardown,
++    so unittest cleanups run before tearDown. We detect this by checking that a cleanup sees an attribute
++    set in setUp still present, and only then tearDown runs.
++    """
++    import pytest as _pytest_mod
++    tracked = []
++    monkeypatch.setattr(_pytest_mod, "test_pdb_teardown_tracking", tracked, raising=False)
++
++    testdir.makepyfile(
++        """
++        import unittest
++        import pytest
++
++        class MyTestCase(unittest.TestCase):
++            def setUp(self):
++                self.x = 123
++                # cleanup should observe that x still exists if tearDown was postponed
++                self.addCleanup(lambda: pytest.test_pdb_teardown_tracking.append("cleanup_has_x:%s" % hasattr(self, "x")))
++
++            def tearDown(self):
++                if hasattr(self, "x"):
++                    del self.x
++                pytest.test_pdb_teardown_tracking.append("teardown")
++
++            @unittest.expectedFailure
++            def test_1(self):
++                assert False
++        """
++    )
++    result = testdir.runpytest_inprocess("--pdb")
++    # Ensure the test is recognized as expected failure
++    result.stdout.fnmatch_lines("* 1 xfailed in *")
++    # In the correct behavior, cleanup runs before tearDown and sees x present.
++    assert tracked == ["cleanup_has_x:True", "teardown"]

@@ -1,0 +1,119 @@
+diff --git a/tests/test_cpu_fraction_jobs_zero.py b/tests/test_cpu_fraction_jobs_zero.py
+new file mode 100644
+index 00000000..15f7fb34
+--- /dev/null
++++ b/tests/test_cpu_fraction_jobs_zero.py
+@@ -0,0 +1,113 @@
++
++from __future__ import annotations
++
++import os
++import pathlib
++from unittest.mock import MagicMock, mock_open, patch
++
++import pytest
++
++from pylint.lint import Run
++from pylint.testutils import GenericTestReporter as Reporter
++
++
++QUOTA_FILE = "/sys/fs/cgroup/cpu/cpu.cfs_quota_us"
++PERIOD_FILE = "/sys/fs/cgroup/cpu/cpu.cfs_period_us"
++SHARES_FILE = "/sys/fs/cgroup/cpu/cpu.shares"
++
++
++def make_mock_open(mapping: dict[str, str]):
++    builtin_open = open
++
++    def _mock_open(*args, **kwargs):
++        path = args[0]
++        if path in mapping:
++            return mock_open(read_data=mapping[path])(*args, **kwargs)
++        return builtin_open(*args, **kwargs)
++
++    return _mock_open
++
++
++def make_mock_path(files_set: set[str]):
++    pathlib_path = pathlib.Path
++
++    def _mock_path(path: str, *args, **kwargs):
++        if path in files_set:
++            return MagicMock(is_file=lambda: True)
++        return pathlib_path(path, *args, **kwargs)
++
++    return _mock_path
++
++
++@pytest.mark.parametrize(
++    "files_set, data_map, desc",
++    [
++        (
++            {QUOTA_FILE, SHARES_FILE},
++            {QUOTA_FILE: "-1", SHARES_FILE: "2"},
++            "K8s: quota is -1 and shares indicate a tiny fraction (2/1024 -> 0 -> 1)",
++        ),
++        (
++            {QUOTA_FILE, PERIOD_FILE},
++            {QUOTA_FILE: "50000", PERIOD_FILE: "100000"},
++            "Quota/period yields fraction less than 1 (0.5 -> 0 -> 1)",
++        ),
++        (
++            {SHARES_FILE},
++            {SHARES_FILE: "1"},
++            "Shares indicate less than a single CPU (1/1024 -> 0 -> 1)",
++        ),
++        (
++            {SHARES_FILE},
++            {SHARES_FILE: "0"},
++            "Shares explicitly 0 -> 0 -> 1",
++        ),
++        (
++            set(),
++            {},
++            "No cgroup files available -> use affinity/cpu_count fallback (>=1)",
++        ),
++        (
++            {QUOTA_FILE, PERIOD_FILE},
++            {QUOTA_FILE: "150000", PERIOD_FILE: "100000"},
++            "Quota/period yields 1.5 but int floors to 1, still valid",
++        ),
++    ],
++)
++def test_pylint_run_jobs_zero_does_not_crash(files_set, data_map, desc, tmpdir):
++    # Create a simple python file to lint
++    testfile = tmpdir.join("t.py")
++    testfile.write("x = 1\n")
++
++    testargs = [str(testfile), "--jobs=0", "--exit-zero"]
++
++    with tmpdir.as_cwd():
++        with pytest.raises(SystemExit) as err:
++            # Deterministic CPU count so _cpu_count uses min(cpu_share, cpu_count)
++            with patch("pylint.lint.run.os.sched_getaffinity", lambda pid: [0] * 8):
++                with patch("builtins.open", make_mock_open(data_map)):
++                    with patch("pylint.lint.run.Path", make_mock_path(files_set)):
++                        Run(testargs, reporter=Reporter())
++        # Pylint run should complete successfully and exit with code 0
++        assert err.value.code == 0, f"Run exited with non-zero code in scenario: {desc}"
++def test_jobs_resolve_to_one_for_fractional_cpu_shares(tmpdir):
++    # Scenario: K8s-like fractional CPU, quota is -1 and shares indicate a tiny fraction (2/1024 -> 0)
++    # Expected: fallback to 1 CPU, so resolved jobs should be 1 when --jobs=0
++    files_set = {QUOTA_FILE, SHARES_FILE}
++    data_map = {QUOTA_FILE: "-1", SHARES_FILE: "2"}
++
++    # Create a simple python file to lint
++    testfile = tmpdir.join("fractional.py")
++    testfile.write("x = 1\n")
++
++    testargs = [str(testfile), "--jobs=0", "--exit-zero"]
++
++    with tmpdir.as_cwd():
++        # Deterministic CPU count so _cpu_count uses min(cpu_share, cpu_count)
++        with patch("pylint.lint.run.os.sched_getaffinity", lambda pid: [0] * 8):
++            with patch("builtins.open", make_mock_open(data_map)):
++                with patch("pylint.lint.run.Path", make_mock_path(files_set)):
++                    r = Run(testargs, reporter=Reporter(), exit=False)
++                    assert (
++                        r.linter.config.jobs == 1
++                    ), "Resolved jobs should be 1 for fractional CPU shares scenario"

@@ -1,0 +1,103 @@
+diff --git a/testing/test_symlink_dir_collection.py b/testing/test_symlink_dir_collection.py
+new file mode 100644
+index 000000000..58f9e4a30
+--- /dev/null
++++ b/testing/test_symlink_dir_collection.py
+@@ -0,0 +1,97 @@
++import pytest
++from _pytest.pathlib import symlink_or_skip
++from _pytest.pytester import Pytester
++
++def _make_test(pytester: Pytester, dirpath, filename="test_it.py", body="def test_it(): pass\n"):
++    p = dirpath.joinpath(filename)
++    p.write_text(body, "utf-8")
++    return p
++
++def test_collect_symlink_dir_top_level(pytester: Pytester) -> None:
++    # A symlinked directory at top-level is collected (regression case).
++    real_dir = pytester.mkdir("real_dir")
++    _make_test(pytester, real_dir)
++    symlink_path = pytester.path.joinpath("symlink_dir")
++    symlink_or_skip(real_dir, symlink_path)
++    result = pytester.runpytest()
++    result.assert_outcomes(passed=2)
++
++def test_collect_nested_symlink_dir(pytester: Pytester) -> None:
++    # A symlinked subdirectory inside another directory is collected.
++    root = pytester.mkdir("root")
++    inner = root.joinpath("inner")
++    inner.mkdir()
++    _make_test(pytester, inner, "test_inner.py", "def test_inner(): pass\n")
++    # Create a symlink alongside 'inner' that points to it.
++    link = root.joinpath("link_to_inner")
++    symlink_or_skip(inner, link)
++    result = pytester.runpytest(str(root))
++    # test found under inner and link_to_inner
++    result.assert_outcomes(passed=2)
++
++def test_collect_symlink_dir_pointing_outside(pytester: Pytester) -> None:
++    # A symlink within the test tree that points outside should still be followed and collected.
++    outside = pytester.mkdir("outside_src")
++    _make_test(pytester, outside, "test_out.py", "def test_outside(): pass\n")
++    inside = pytester.mkdir("inside")
++    link = inside.joinpath("link_outside")
++    symlink_or_skip(outside, link)
++    # Run pytest only on "inside" so that the outside directory isn't discovered directly,
++    # and is only reachable via the symlink.
++    result = pytester.runpytest(str(inside))
++    result.assert_outcomes(passed=1)
++
++def test_collect_symlink_dir_name_not_matching_test_pattern(pytester: Pytester) -> None:
++    # Directory name doesn't need to match test pattern; internal files do.
++    target = pytester.mkdir("nontestname")
++    _make_test(pytester, target, "test_file.py", "def test_ok(): pass\n")
++    link = pytester.path.joinpath("random_name_symlink")
++    symlink_or_skip(target, link)
++    result = pytester.runpytest()
++    # Collected from both target and symlink
++    result.assert_outcomes(passed=2)
++
++def test_symlink_to_package_is_collected(pytester: Pytester) -> None:
++    # Symlink to a package (dir with __init__.py) is collected.
++    pkg = pytester.mkdir("pkgdir")
++    pkg.joinpath("__init__.py").write_text("", "utf-8")
++    _make_test(pytester, pkg, "test_pkgmod.py", "def test_pkg(): pass\n")
++    link = pytester.path.joinpath("pkg_link")
++    symlink_or_skip(pkg, link)
++    result = pytester.runpytest()
++    # Collected from both the real package and the symlink.
++    result.assert_outcomes(passed=2)
++
++def test_symlink_named___pycache___is_not_followed(pytester: Pytester) -> None:
++    # __pycache__ directories are skipped by recursion; ensure symlink with that name is also skipped.
++    # Ensure the real target dir is not collected directly by ignoring its parent.
++    pytester.makeini("[pytest]\nnorecursedirs = ignored_root\n")
++    d1 = pytester.mkdir("real_tests")
++    _make_test(pytester, d1, "test_real.py", "def test_real(): pass\n")
++    ignored_root = pytester.mkdir("ignored_root")
++    d2 = ignored_root.joinpath("target_tests")
++    d2.mkdir()
++    _make_test(pytester, d2, "test_skipped_via_symlink.py", "def test_should_not_be_seen(): pass\n")
++    # Create a symlink named __pycache__ pointing to d2; should be skipped.
++    cache_link = pytester.path.joinpath("__pycache__")
++    symlink_or_skip(d2, cache_link)
++    result = pytester.runpytest()
++    # Only the real_tests is collected; the symlink named __pycache__ is not followed.
++    result.assert_outcomes(passed=1)
++
++def test_symlink_dir_respects_norecursedirs_on_link_name(pytester: Pytester) -> None:
++    # norecursedirs patterns should apply to the symlink's name.
++    pytester.makeini("[pytest]\nnorecursedirs = link_* \n")
++    # Create a project dir where discovery happens.
++    project = pytester.mkdir("project")
++    real = project.joinpath("real_src")
++    real.mkdir()
++    _make_test(pytester, real, "test_real2.py", "def test_real2(): pass\n")
++    # Create target outside the project so it is only reachable via the symlink.
++    target = pytester.mkdir("skipme_target")
++    _make_test(pytester, target, "test_skipme.py", "def test_skipme(): pass\n")
++    link = project.joinpath("link_skip")
++    symlink_or_skip(target, link)
++    result = pytester.runpytest(str(project))
++    # Only tests from real_src should be collected; the symlink is ignored by norecursedirs.
++    result.assert_outcomes(passed=1)

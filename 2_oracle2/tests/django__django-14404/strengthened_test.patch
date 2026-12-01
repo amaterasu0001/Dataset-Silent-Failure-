@@ -1,0 +1,194 @@
+diff --git a/tests/admin_views/alt_urls.py b/tests/admin_views/alt_urls.py
+new file mode 100644
+index 0000000000..0a7ce97472
+--- /dev/null
++++ b/tests/admin_views/alt_urls.py
+@@ -0,0 +1,9 @@
++from django.urls import path
++from django.http import HttpResponse
++
++def dummy_view(request):
++    return HttpResponse('ok')
++
++urlpatterns = [
++    path('unrelated/', dummy_view, name='unrelated'),
++]
+diff --git a/tests/admin_views/test_catch_all_script_name.py b/tests/admin_views/test_catch_all_script_name.py
+new file mode 100644
+index 0000000000..b441a2a280
+--- /dev/null
++++ b/tests/admin_views/test_catch_all_script_name.py
+@@ -0,0 +1,173 @@
++from django.contrib.auth.models import User
++from django.test import TestCase, override_settings
++from django.urls import reverse
++from django.conf import settings
++
++
++@override_settings(ROOT_URLCONF='admin_views.urls')
++class AdminCatchAllScriptNameTests(TestCase):
++    @override_settings(APPEND_SLASH=True)
++    def test_redirect_occurs_for_post_method(self):
++        # Even for non-GET methods, catch_all_view should issue a redirect.
++        response = self.client.post(self.known_url[:-1])
++        self.assertEqual(response.status_code, 301)
++        self.assertTrue(response.headers.get("Location").startswith(self.known_url))
++
++    @override_settings(APPEND_SLASH=True)
++    def test_redirect_occurs_with_query_string(self):
++        # When a query string is present, catch_all_view should still redirect.
++        response = self.client.get(self.known_url[:-1] + "?a=1&b=two")
++        self.assertEqual(response.status_code, 301)
++    def setUp(self):
++        # Create and log in a staff user to access admin changelist.
++        self.superuser = User.objects.create_user(
++            username='staff',
++            password='secret',
++            email='staff@example.com',
++            is_staff=True,
++        )
++        self.client.force_login(self.superuser)
++        self.known_url = reverse('admin:admin_views_article_changelist')
++
++    @override_settings(APPEND_SLASH=True)
++    def test_redirect_includes_script_name_from_environ(self):
++        # Missing trailing slash with SCRIPT_NAME provided in the request.
++        response = self.client.get(self.known_url[:-1], SCRIPT_NAME='/prefix/')
++        self.assertRedirects(
++            response,
++            '/prefix' + self.known_url,
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True, FORCE_SCRIPT_NAME='/prefix/')
++    def test_redirect_includes_force_script_name(self):
++        # Missing trailing slash with FORCE_SCRIPT_NAME set in settings.
++        response = self.client.get(self.known_url[:-1])
++        self.assertRedirects(
++            response,
++            '/prefix' + self.known_url,
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=False)
++    def test_no_redirect_when_append_slash_false(self):
++        # When APPEND_SLASH is False, catch_all_view should not redirect.
++        response = self.client.get(self.known_url[:-1])
++        self.assertEqual(response.status_code, 404)
++
++    @override_settings(APPEND_SLASH=False, FORCE_SCRIPT_NAME='/prefix/')
++    def test_no_redirect_when_append_slash_false_with_force_script_name(self):
++        # Even with FORCE_SCRIPT_NAME, without APPEND_SLASH there is no redirect.
++        response = self.client.get(self.known_url[:-1])
++        self.assertEqual(response.status_code, 404)
++
++    @override_settings(APPEND_SLASH=True, FORCE_SCRIPT_NAME='/pre')
++    def test_force_script_name_without_trailing_slash(self):
++        # FORCE_SCRIPT_NAME without trailing slash should still be included correctly.
++        response = self.client.get(self.known_url[:-1])
++        self.assertRedirects(
++            response,
++            '/pre' + self.known_url,
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True, FORCE_SCRIPT_NAME='/very/long/prefix/')
++    def test_nested_prefix_force_script_name(self):
++        # Nested prefix should be preserved in redirect target.
++        response = self.client.get(self.known_url[:-1])
++        self.assertRedirects(
++            response,
++            '/very/long/prefix' + self.known_url,
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True)
++    def test_environ_script_name_without_trailing_slash(self):
++        # SCRIPT_NAME provided by the client without trailing slash should still work.
++        response = self.client.get(self.known_url[:-1], SCRIPT_NAME='/script')
++        self.assertRedirects(
++            response,
++            '/script' + self.known_url,
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++class DummyUrlconfMiddleware:
++    def __init__(self, get_response):
++        self.get_response = get_response
++
++    def __call__(self, request):
++        # Set per-request URLconf that lacks the admin changelist URL.
++        request.urlconf = 'admin_views.alt_urls'
++        return self.get_response(request)
++
++    def process_view(self, request, view_func, view_args, view_kwargs):
++        return None
++
++    def process_request(self, request):
++        return None
++
++    def process_response(self, request, response):
++        return response
++
++
++@override_settings(ROOT_URLCONF='admin_views.urls')
++class AdminCatchAllPerRequestUrlconfTests(TestCase):
++    def setUp(self):
++        self.superuser = User.objects.create_user(
++            username='staff2',
++            password='secret',
++            email='staff2@example.com',
++            is_staff=True,
++        )
++        self.client.force_login(self.superuser)
++        self.known_url = reverse('admin:admin_views_article_changelist')
++
++    @override_settings(APPEND_SLASH=True)
++    def test_no_redirect_when_per_request_urlconf_blocks_match(self):
++        # With a per-request URLconf that cannot resolve the trailing-slash path,
++        # catch_all_view must not redirect and should return 404.
++        with self.settings(MIDDLEWARE=list(getattr(settings, 'MIDDLEWARE', [])) + ['admin_views.test_catch_all_script_name.DummyUrlconfMiddleware']):
++            response = self.client.get(self.known_url[:-1])
++            self.assertEqual(response.status_code, 404)
++
++
++class AfterResolveUrlconfMiddleware:
++    def __init__(self, get_response):
++        self.get_response = get_response
++
++    def __call__(self, request):
++        # Do not alter dispatch URLconf here to let admin catch_all_view be selected.
++        return self.get_response(request)
++
++    def process_view(self, request, view_func, view_args, view_kwargs):
++        # Set per-request URLconf right before the view runs so that
++        # AdminSite.catch_all_view uses it for internal resolve() checks.
++        request.urlconf = 'admin_views.alt_urls'
++        return None
++
++
++@override_settings(ROOT_URLCONF='admin_views.urls')
++class AdminCatchAllPerRequestUrlconfAfterResolveTests(TestCase):
++    def setUp(self):
++        self.superuser = User.objects.create_user(
++            username='staff3',
++            password='secret',
++            email='staff3@example.com',
++            is_staff=True,
++        )
++        self.client.force_login(self.superuser)
++        self.known_url = reverse('admin:admin_views_article_changelist')
++
++    @override_settings(APPEND_SLASH=True)
++    def test_honors_per_request_urlconf_in_catch_all(self):
++        # With a per-request URLconf set in process_view, catch_all_view should
++        # honor request.urlconf when checking the trailing-slash resolution.
++        # Since the per-request URLconf lacks the admin route, it must not redirect.
++        with self.settings(MIDDLEWARE=list(getattr(settings, 'MIDDLEWARE', [])) + ['admin_views.test_catch_all_script_name.AfterResolveUrlconfMiddleware']):
++            response = self.client.get(self.known_url[:-1])
++            self.assertEqual(response.status_code, 404)

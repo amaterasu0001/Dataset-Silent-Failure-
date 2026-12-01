@@ -1,0 +1,73 @@
+diff --git a/tests/utils_tests/test_html_escape_integration.py b/tests/utils_tests/test_html_escape_integration.py
+new file mode 100644
+index 0000000000..68dd60d872
+--- /dev/null
++++ b/tests/utils_tests/test_html_escape_integration.py
+@@ -0,0 +1,67 @@
++from django.test import SimpleTestCase
++from django.utils.html import escape, urlize
++from django.utils.safestring import SafeString, mark_safe
++
++
++class HtmlEscapeIntegrationTests(SimpleTestCase):
++    def test_escape_basic_entities(self):
++        cases = [
++            ("&", "&amp;"),
++            ("<", "&lt;"),
++            (">", "&gt;"),
++            ('"', "&quot;"),
++        ]
++        for ch, expected in cases:
++            with self.subTest(ch=ch):
++                self.assertEqual(escape(ch), expected)
++        # Single quote can be escaped as &#x27; (stdlib) or &#39;.
++        self.assertIn(escape("'"), {"&#x27;", "&#39;"})
++
++    def test_escape_marks_safe_and_handles_safe_input(self):
++        s = mark_safe("<b>It's</b>")
++        escaped = escape(s)
++        self.assertIn(escaped, {"&lt;b&gt;It&#x27;s&lt;/b&gt;", "&lt;b&gt;It&#39;s&lt;/b&gt;"})
++        self.assertIsInstance(escaped, SafeString)
++
++    def test_urlize_http_query_entities_preserved_in_text_and_escaped_in_href(self):
++        text = "Visit http://example.com?x=1&amp;y=&lt;2&gt;."
++        output = urlize(text, nofollow=True)
++        expected_link = '<a href="http://example.com?x=1&amp;y=%3C2%3E" rel="nofollow">http://example.com?x=1&amp;y=&lt;2&gt;</a>'
++        # With html.urlize(), the encoded entity (&lt;2&gt;) after 'y=' is moved outside of the link text when trimming punctuation.
++        self.assertEqual(output, "Visit " + expected_link + "=&lt;2&gt;.")
++
++    def test_urlize_wrapping_single_quotes_autoescape_true(self):
++        text = "'http://example.com'"
++        output = urlize(text, autoescape=True)
++        # Lead/trail quotes may be escaped as &#x27; (stdlib) or &#39;.
++        expected_options = {
++            '&#x27;<a href="http://example.com">http://example.com</a>&#x27;',
++            '&#39;<a href="http://example.com">http://example.com</a>&#39;',
++        }
++        self.assertIn(output, expected_options)
++
++    def test_urlize_www_domain_with_split_char_single_quote(self):
++        text = "www.server.com'abc"
++        output = urlize(text, nofollow=True)
++        # html.urlize() with autoescape=False leaves the trailing apostrophe unescaped.
++        self.assertEqual(output, '<a href="http://www.server.com" rel="nofollow">www.server.com</a>\'abc')
++
++    def test_urlize_email_simple_generates_mailto_without_nofollow(self):
++        text = "Contact me at foo@example.com"
++        output = urlize(text, nofollow=True)
++        self.assertEqual(output, 'Contact me at <a href="mailto:foo@example.com">foo@example.com</a>')
++
++    def test_urlize_wrapping_parentheses(self):
++        text = "(http://example.com)"
++        output = urlize(text)
++        self.assertEqual(output, '(<a href="http://example.com">http://example.com</a>)')
++
++
++class HtmlEscapeHexEntityTests(SimpleTestCase):
++    def test_urlize_hex_entity_trailing_parenthesis_in_href_and_entity_in_text(self):
++        # &#x29; is ')' in hexadecimal numeric form. Gold uses html.unescape() which
++        # recognizes hex entities when trimming/constructing href. The href ends
++        # with ')', while the link text preserves the original entity.
++        text = "Check http://example.com&#x29;"
++        output = urlize(text)
++        self.assertEqual(output, 'Check <a href="http://example.com)">http://example.com&#x29;</a>')

@@ -1,0 +1,112 @@
+diff --git a/xarray/tests/test_rolling_iter_center.py b/xarray/tests/test_rolling_iter_center.py
+new file mode 100644
+index 00000000..9920d072
+--- /dev/null
++++ b/xarray/tests/test_rolling_iter_center.py
+@@ -0,0 +1,106 @@
++import numpy as np
++import pytest
++import xarray as xr
++import numpy.testing as npt
++
++
++def _label_value(label):
++    # Robustly convert possible xarray.DataArray scalar or numpy scalar to Python scalar
++    try:
++        return label.item()
++    except Exception:
++        return label
++
++
++def test_op_example_center_true_matches_manual_iteration():
++    # Reproduce the GitHub discussion example
++    my_data = xr.DataArray(np.arange(1, 10), dims="x")
++
++    result1 = my_data.rolling(x=3, center=True).mean().values
++
++    # Manual iteration should now match centered windows
++    ro = my_data.rolling(x=3, center=True)
++    result2 = [window.mean().values.item() for _, window in ro]
++
++    npt.assert_allclose(np.asarray(result2), result1, equal_nan=True)
++
++
++@pytest.mark.parametrize("center", [True, False])
++@pytest.mark.parametrize("window", [1, 2, 3, 4, 7])
++@pytest.mark.parametrize("min_periods", [None, 1])
++def test_manual_iteration_matches_rolling_mean(center, window, min_periods):
++    # Basic 1D data
++    da = xr.DataArray(np.arange(1, 10, dtype=float), dims="x")
++
++    ro = da.rolling(x=window, center=center, min_periods=min_periods)
++    rolled_mean = ro.mean()
++
++    # Compare by label keying to avoid relying on iteration order
++    for label, window_da in ro:
++        expected = window_da.mean("x").values
++        lv = _label_value(label)
++        actual = rolled_mean.sel(x=lv).values
++        npt.assert_allclose(actual, expected, equal_nan=True)
++
++
++@pytest.mark.parametrize("center", [True, False])
++def test_iteration_with_nans_and_min_periods(center):
++    # Include NaNs to test min_periods behavior
++    da = xr.DataArray([1.0, np.nan, 3.0, np.nan, 5.0], dims="x")
++
++    ro = da.rolling(x=3, center=center, min_periods=2)
++    rolled_mean = ro.mean()
++
++    # Compare by label selection to avoid depending on iteration order
++    for label, window_da in ro:
++        expected = window_da.mean("x").values
++        lv = _label_value(label)
++        actual = rolled_mean.sel(x=lv).values
++        npt.assert_allclose(actual, expected, equal_nan=True)
++
++
++def test_iter_raises_for_multi_dimensional_rolling():
++    # __iter__ should raise when rolling over more than one dimension
++    da = xr.DataArray(np.arange(24).reshape(4, 6), dims=("y", "x"))
++    ro = da.rolling(x=3, y=2)
++
++    # Do not assert exact message; only the error type/semantics
++    with pytest.raises(ValueError):
++        # Trigger __iter__
++        for _ in ro:
++            pass
++
++
++def test_iteration_preserves_window_metadata():
++    # Data with custom dimension coordinates, an auxiliary (non-index) coordinate, and attrs
++    xcoord = np.arange(10, 19)  # non-default coord labels
++    values = np.arange(1, 10, dtype=float)
++    da = xr.DataArray(values, dims="x", coords={"x": xcoord})
++    da = da.assign_coords(aux=("x", np.linspace(0.0, 1.0, da.sizes["x"])))
++    da.attrs["units"] = "m"
++
++    window = 3
++    center = True
++    ro = da.rolling(x=window, center=center)
++
++    # Recompute expected start/stop indices as in DataArrayRolling.__iter__
++    dim0 = "x"
++    window0 = int(window)
++    offset = (window0 + 1) // 2 if center else 1
++    stops = np.arange(offset, da.sizes[dim0] + offset)
++    starts = stops - window0
++    starts[: window0 - offset] = 0
++
++    for i, (label, win) in enumerate(ro):
++        # Check attrs are preserved
++        assert "units" in win.attrs and win.attrs["units"] == "m"
++
++        start = int(starts[i])
++        stop = int(stops[i])
++
++        # Check dimension coordinate is preserved and matches the expected slice
++        npt.assert_array_equal(win["x"].values, da["x"].values[start:stop])
++
++        # Auxiliary coordinate must be preserved (not dropped) and match expected slice
++        assert "aux" in win.coords
++        npt.assert_array_equal(win["aux"].values, da["aux"].values[start:stop])

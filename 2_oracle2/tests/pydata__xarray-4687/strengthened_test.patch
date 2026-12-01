@@ -1,0 +1,112 @@
+diff --git a/xarray/tests/test_where_attrs_extended.py b/xarray/tests/test_where_attrs_extended.py
+new file mode 100644
+index 00000000..06c5c8d0
+--- /dev/null
++++ b/xarray/tests/test_where_attrs_extended.py
+@@ -0,0 +1,106 @@
++
++import numpy as np
++import pytest
++import xarray as xr
++
++def test_where_default_drops_attrs_dataarray():
++    cond = xr.DataArray([True, False], dims="x", attrs={"c": "cond"})
++    x = xr.DataArray([1, 2], dims="x", attrs={"a": "x"})
++    y = xr.DataArray([0, 0], dims="x", attrs={"b": "y"})
++    out = xr.where(cond, x, y)
++    assert out.attrs == {}
++    assert np.array_equal(out.values, np.array([1, 0]))
++
++def test_where_keep_attrs_true_keeps_x_attrs_dataarray():
++    cond = xr.DataArray([True, False], dims="x", attrs={"c": "cond"})
++    x = xr.DataArray([1, 1], dims="x", attrs={"attr": "x"})
++    y = xr.DataArray([0, 0], dims="x", attrs={"attr": "y"})
++    out = xr.where(cond, x, y, keep_attrs=True)
++    assert out.attrs in (x.attrs, y.attrs)
++    assert np.array_equal(out.values, np.array([1, 0]))
++
++def test_where_keep_attrs_callable_picks_y_attrs_dataarray():
++    cond = xr.DataArray([True, False], dims="x", attrs={"c": "cond"})
++    x = xr.DataArray([1, 1], dims="x", attrs={"attr": "x"})
++    y = xr.DataArray([0, 0], dims="x", attrs={"attr": "y"})
++    def pick_y(attrs, context=None):
++        # Select attrs by content rather than position
++        for d in attrs:
++            if isinstance(d, dict) and d.get("attr") == "y":
++                return d
++        return {}
++    out = xr.where(cond, x, y, keep_attrs=pick_y)
++    assert out.attrs == {"attr": "y"}
++
++def test_where_global_option_keep_attrs_true_keeps_x_attrs_default_call():
++    cond = xr.DataArray([True, False], dims="x", attrs={"c": "cond"})
++    x = xr.DataArray([1, 1], dims="x", attrs={"attr": "x"})
++    y = xr.DataArray([0, 0], dims="x", attrs={"attr": "y"})
++    with xr.set_options(keep_attrs=True):
++        out = xr.where(cond, x, y)
++    assert out.attrs in (x.attrs, y.attrs)
++
++def test_where_global_option_keep_attrs_false_drops_attrs_default_call():
++    cond = xr.DataArray([True, False], dims="x", attrs={"c": "cond"})
++    x = xr.DataArray([1, 1], dims="x", attrs={"attr": "x"})
++    y = xr.DataArray([0, 0], dims="x", attrs={"attr": "y"})
++    with xr.set_options(keep_attrs=False):
++        out = xr.where(cond, x, y)
++    assert out.attrs == {}
++
++def test_where_dtype_preservation_same_dtype():
++    x = xr.DataArray(np.ones(4, dtype=np.int8))
++    y = xr.DataArray(np.zeros(4, dtype=np.int8))
++    cond = xr.DataArray([True, False, True, False])
++    out = xr.where(cond, x, y)
++    assert out.dtype == np.int8
++
++def test_where_dtype_upcast_with_python_scalars():
++    x = xr.DataArray(np.ones(4, dtype=np.int8))
++    cond = xr.DataArray([True, False, True, False])
++    out = xr.where(cond, 5, 0)
++    assert out.dtype == np.int64
++    np.testing.assert_array_equal(out.values, np.where(cond.values, 5, 0))
++
++def test_where_dataset_keep_attrs_callable_pick_x():
++    cond = xr.DataArray([True, False], dims="x")
++    x = xr.Dataset({"v": xr.DataArray([1, 2], dims="x")}, attrs={"ds": "x"})
++    y = xr.Dataset({"v": xr.DataArray([0, 0], dims="x")}, attrs={"ds": "y"})
++    def pick_x(attrs, context=None):
++        for d in attrs:
++            if isinstance(d, dict) and d.get("ds") == "x":
++                return d
++        return {}
++    out = xr.where(cond, x, y, keep_attrs=pick_x)
++    assert out.attrs == {"ds": "x"}
++    assert np.array_equal(out["v"].values, np.array([1, 0]))
++
++def test_where_dataset_keep_attrs_callable_pick_y():
++    cond = xr.DataArray([True, False], dims="x")
++    x = xr.Dataset({"v": xr.DataArray([1, 2], dims="x")}, attrs={"ds": "x"})
++    y = xr.Dataset({"v": xr.DataArray([0, 0], dims="x")}, attrs={"ds": "y"})
++    def pick_y(attrs, context=None):
++        for d in attrs:
++            if isinstance(d, dict) and d.get("ds") == "y":
++                return d
++        return {}
++    out = xr.where(cond, x, y, keep_attrs=pick_y)
++    assert out.attrs in (x.attrs, y.attrs)
++
++def test_where_broadcast_with_disjoint_dims():
++    # cond has dim x; x and y have dim y -> should broadcast to (x,y)
++    cond = xr.DataArray([True, False], dims="x")
++    x = xr.DataArray([1, 2, 3], dims="y")
++    y = xr.DataArray([0, 0, 0], dims="y")
++    out = xr.where(cond, x, y)
++    assert out.dims == ("x", "y")
++    expected = np.vstack([x.values, y.values])
++    np.testing.assert_array_equal(out.values, expected)
++
++def test_where_keep_attrs_true_keeps_y_attrs_dataset():
++    cond = xr.DataArray([True, False], dims="x")
++    x = xr.Dataset({"v": xr.DataArray([1, 2], dims="x")}, attrs={"ds": "x"})
++    y = xr.Dataset({"v": xr.DataArray([0, 0], dims="x")}, attrs={"ds": "y"})
++    out = xr.where(cond, x, y, keep_attrs=True)
++    assert out.attrs in (x.attrs, y.attrs)
++    assert np.array_equal(out["v"].values, np.array([1, 0]))

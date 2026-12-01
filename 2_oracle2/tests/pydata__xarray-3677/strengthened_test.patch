@@ -1,0 +1,136 @@
+diff --git a/xarray/tests/test_merge_dataarray_method.py b/xarray/tests/test_merge_dataarray_method.py
+new file mode 100644
+index 00000000..73de6763
+--- /dev/null
++++ b/xarray/tests/test_merge_dataarray_method.py
+@@ -0,0 +1,130 @@
++import numpy as np
++import pytest
++
++import xarray as xr
++from xarray.core import dtypes
++from xarray.testing import assert_identical, assert_equal
++
++
++def test_merge_dataarray_basic_scalar():
++    ds = xr.Dataset({"a": 0})
++    da = xr.DataArray(1, name="b")
++
++    expected = xr.merge([ds, da])
++    actual = ds.merge(da)
++    assert_identical(actual, expected)
++
++
++def test_merge_dataarray_with_dims_and_join_variants():
++    ds = xr.Dataset({"a": ("x", [1, 2])}, coords={"x": [0, 1]})
++    da = xr.DataArray([3, 4], dims="x", coords={"x": [1, 2]}, name="b")
++
++    for join in ["outer", "inner", "left", "right"]:
++        expected = xr.merge([ds, da], join=join)
++        actual = ds.merge(da, join=join)
++        assert_identical(actual, expected)
++
++    # exact should raise on non-equal indexes for both
++    with pytest.raises(ValueError):
++        xr.merge([ds, da], join="exact")
++    with pytest.raises(ValueError):
++        ds.merge(da, join="exact")
++
++
++@pytest.mark.parametrize("fill_value", [dtypes.NA, 2, 2.0])
++def test_merge_dataarray_fill_value(fill_value):
++    ds = xr.Dataset({"a": ("x", [1, 2])}, coords={"x": [0, 1]})
++    da = xr.DataArray([3, 4], dims="x", coords={"x": [1, 2]}, name="b")
++
++    expected = xr.merge([ds, da], fill_value=fill_value)
++    actual = ds.merge(da, fill_value=fill_value)
++    assert_identical(actual, expected)
++
++
++def test_merge_dataarray_compat_conflicts_and_override():
++    # conflict on variable name
++    ds = xr.Dataset({"a": ("x", [0, 1])}, coords={"x": [0, 1]})
++    da = xr.DataArray([0, 2], dims="x", coords={"x": [0, 1]}, name="a")
++
++    for compat in ["broadcast_equals", "equals", "identical", "no_conflicts"]:
++        with pytest.raises(xr.MergeError):
++            xr.merge([ds, da], compat=compat)
++        with pytest.raises(xr.MergeError):
++            ds.merge(da, compat=compat)
++
++    # override should succeed and match top-level merge behavior
++    expected = xr.merge([ds, da], compat="override")
++    actual = ds.merge(da, compat="override")
++    assert_identical(actual, expected)
++
++
++def test_merge_dataarray_overwrite_vars_replaces_variable():
++    ds = xr.Dataset({"a": ("x", [0, 1])}, coords={"x": [0, 1]})
++    da = xr.DataArray([9, 9], dims="x", coords={"x": [0, 1]}, name="a")
++
++    actual = ds.merge(da, overwrite_vars={"a"})
++    # Variable replaced with da content
++    assert_identical(actual["a"], da)
++    # Coordinates preserved from ds
++    assert_identical(actual.coords["x"], ds.coords["x"])
++    # No extra variables introduced
++    assert set(actual.data_vars) == {"a"}
++
++
++def test_merge_dataarray_unnamed_raises():
++    ds = xr.Dataset({"a": 0})
++    da = xr.DataArray([1, 2], dims="x")  # unnamed
++
++    with pytest.raises(ValueError):
++        xr.merge([ds, da])
++    with pytest.raises(ValueError):
++        ds.merge(da)
++
++
++def test_merge_dataarray_with_aux_coords():
++    ds = xr.Dataset({"a": ("x", [1, 2])}, coords={"x": [0, 1]})
++    # DataArray with an extra non-dimension coordinate c
++    da = xr.DataArray(
++        [3, 4],
++        dims="x",
++        coords={"x": [0, 1], "c": ("x", [10, 20])},
++        name="b",
++    )
++
++    expected = xr.merge([ds, da])
++    actual = ds.merge(da)
++    assert_identical(actual, expected)
++
++
++def test_merge_dataarray_attrs_preserved_on_self():
++    ds = xr.Dataset({"a": 0})
++    ds.attrs["foo"] = "bar"
++    da = xr.DataArray(1, name="b")
++    da.attrs["baz"] = "qux"
++
++    expected = xr.merge([ds, da])
++    actual = ds.merge(da)
++    # Data and coords should be equal (ignoring attrs)
++    assert_equal(actual, expected)
++    # Method merge preserves self attrs
++    assert actual.attrs == ds.attrs
++
++
++def test_merge_dataarray_different_dims():
++    # Non-overlapping dimensions should be combined
++    ds = xr.Dataset({"a": ("x", [1, 2])}, coords={"x": [0, 1]})
++    da = xr.DataArray([5, 6, 7], dims="y", coords={"y": [10, 11, 12]}, name="b")
++
++    expected = xr.merge([ds, da])
++    actual = ds.merge(da)
++    assert_identical(actual, expected)
++
++
++def test_merge_dataarray_scalar_with_coords():
++    # Scalar dataarray with its own scalar coord
++    ds = xr.Dataset({"a": 0}, coords={"s": 1})
++    da = xr.DataArray(2, name="b", coords={"t": 3})
++
++    expected = xr.merge([ds, da])
++    actual = ds.merge(da)
++    assert_identical(actual, expected)

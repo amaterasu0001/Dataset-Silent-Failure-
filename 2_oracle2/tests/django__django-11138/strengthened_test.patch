@@ -1,0 +1,266 @@
+diff --git a/tests/timezones/test_db_tz_convert.py b/tests/timezones/test_db_tz_convert.py
+new file mode 100644
+index 0000000000..5a42161ab2
+--- /dev/null
++++ b/tests/timezones/test_db_tz_convert.py
+@@ -0,0 +1,260 @@
++import datetime
++from contextlib import contextmanager
++
++import pytz
++
++from django.db import connection
++from django.test import TestCase, override_settings
++from django.test.utils import requires_tz_support
++from django.utils import timezone
++
++from .models import Event
++
++UTC = timezone.utc
++EAT = timezone.get_fixed_timezone(180)      # Africa/Nairobi
++ICT = timezone.get_fixed_timezone(420)      # Asia/Bangkok
++
++@contextmanager
++def override_database_connection_timezone(tzname):
++    try:
++        orig_timezone = connection.settings_dict.get('TIME_ZONE')
++        connection.settings_dict['TIME_ZONE'] = tzname
++        # Clear cached properties, after first accessing them to ensure they exist.
++        connection.timezone
++        del connection.timezone
++        connection.timezone_name
++        del connection.timezone_name
++        yield
++    finally:
++        if orig_timezone is not None:
++            connection.settings_dict['TIME_ZONE'] = orig_timezone
++        else:
++            connection.settings_dict.pop('TIME_ZONE', None)
++        # Clear cached properties again.
++        connection.timezone
++        del connection.timezone
++        connection.timezone_name
++        del connection.timezone_name
++
++@override_settings(TIME_ZONE='Africa/Nairobi', USE_TZ=True)
++class DatabaseTimezoneConversionTests(TestCase):
++    """
++    Tests that date/trunc/extract operations convert from the database connection
++    timezone to the current app timezone when USE_TZ is True, and that no conversion
++    occurs if both are equal.
++    """
++
++    @requires_tz_support
++    def test_dt_date_no_conversion_when_equal(self):
++        # Connection timezone equals app timezone (Africa/Nairobi).
++        with override_database_connection_timezone('Africa/Nairobi'):
++            # Create an aware datetime in EAT and save it.
++            event_datetime = datetime.datetime(2016, 1, 2, 23, 10, 11, 123, tzinfo=EAT)
++            event = Event.objects.create(dt=event_datetime)
++            # Filtering by date should match the same calendar day with no CONVERT.
++            self.assertEqual(
++                Event.objects.filter(dt__date=event_datetime.date()).first(),
++                event
++            )
++
++    @requires_tz_support
++    def test_dt_date_converts_from_connection_tz(self):
++        # Connection timezone differs from app timezone.
++        # App TZ = EAT (UTC+3). Set connection TZ = ICT (UTC+7).
++        with override_database_connection_timezone('Asia/Bangkok'):
++            # Create a datetime in ICT at 2016-01-02 03:10:11. In UTC: 2016-01-01 20:10:11.
++            # In EAT (UTC+3): 2016-01-01 23:10:11 -> date should be 2016-01-01 in app TZ.
++            event_datetime = datetime.datetime(2016, 1, 2, 3, 10, 11, tzinfo=ICT)
++            event = Event.objects.create(dt=event_datetime)
++            self.assertEqual(
++                Event.objects.filter(dt__date=datetime.date(2016, 1, 1)).first(),
++                event
++            )
++
++    @requires_tz_support
++    def test_datetime_extract_and_trunc_respect_connection_tz(self):
++        # Verify extract and trunc functions use connection tz -> app tz conversion.
++        with override_database_connection_timezone('Asia/Bangkok'):
++            # 2016-01-02 01:30 ICT is 2016-01-01 21:30 UTC and 2016-01-01 24:30 EAT -> 2016-01-02 00:30 EAT.
++            dt_ict = datetime.datetime(2016, 1, 2, 1, 30, 0, tzinfo=ICT)
++            e = Event.objects.create(dt=dt_ict)
++
++            # Extract day and hour should reflect app timezone (EAT).
++            # dt in EAT should be 2016-01-01 22:30? Let's compute carefully:
++            # ICT=UTC+7 -> UTC = 2016-01-01 18:30. EAT=UTC+3 -> EAT = 2016-01-01 21:30.
++            # Use a different value to avoid confusion: 2016-01-02 04:15 ICT -> UTC 2016-01-01 21:15 -> EAT 2016-01-01 24:15 -> 2016-01-02 00:15.
++            Event.objects.all().delete()
++            dt_ict = datetime.datetime(2016, 1, 2, 4, 15, 0, tzinfo=ICT)
++            e = Event.objects.create(dt=dt_ict)
++
++            # Filter by day in EAT should be 2016-01-02.
++            self.assertEqual(
++                list(Event.objects.filter(dt__date=datetime.date(2016, 1, 2)).values_list('id', flat=True)),
++                [e.id]
++            )
++            # Truncate to day in queryset values should reflect app date.
++            qs = Event.objects.datetimes('dt', 'day')
++            self.assertEqual(list(qs), [datetime.datetime(2016, 1, 2, 0, 0, tzinfo=EAT)])
++
++            # Extract hour in app tz should be 0
++            from django.db.models.functions import ExtractHour
++            self.assertEqual(
++                list(Event.objects.annotate(h=ExtractHour('dt')).values_list('h', flat=True)),
++                [0]
++            )
++
++    @requires_tz_support
++    def test_cast_time_and_date_sqlite_functions(self):
++        # Ensure SQLite custom functions handle both tzname and connection tzname.
++        with override_database_connection_timezone('Asia/Bangkok'):
++            # Choose a time near midnight to exercise conversion routing.
++            dt = datetime.datetime(2020, 7, 1, 1, 5, 0, tzinfo=ICT)  # UTC: 2019-06-30 18:05, EAT: 2019-06-30 21:05
++            Event.objects.create(dt=dt)
++
++            # dt__date should be 2020-06-30 in EAT.
++            self.assertTrue(Event.objects.filter(dt__date=datetime.date(2020, 6, 30)).exists())
++            self.assertFalse(Event.objects.filter(dt__date=datetime.date(2020, 7, 1)).exists())
++
++            # Cast to time via values() extraction using time component; ensure it's consistent.
++            from django.db.models.functions import TruncTime, TruncDate
++            times = list(Event.objects.annotate(t=TruncTime('dt')).values_list('t', flat=True))
++            dates = list(Event.objects.annotate(d=TruncDate('dt')).values_list('d', flat=True))
++            # Time in EAT should be 21:05 previous day; TruncTime returns naive time or datetime depending on backend behavior.
++            # We assert the date trunc matches 2020-06-30 and that TruncTime hour equals 21 in EAT.
++            self.assertEqual(dates, [datetime.date(2020, 6, 30)])
++            # TruncTime returns datetime with date 1900-01-01 in some backends; use ExtractHour to be consistent.
++            from django.db.models.functions import ExtractHour
++            self.assertEqual(
++                list(Event.objects.annotate(h=ExtractHour('dt')).values_list('h', flat=True)),
++                [21]
++            )
++from django.db import connection
++from django.test import override_settings
++
++class SQLiteFunctionBranchCoverageTests(TestCase):
++    @requires_tz_support
++    def test_sqlite_datetime_extract_various_lookups(self):
++        # Use a datetime that converts from ICT to EAT and crosses midnight.
++        dt_str = '2016-01-02 04:15:00'  # ICT (+07)
++        tz_app = 'Africa/Nairobi'       # EAT (+03)
++        tz_conn = 'Asia/Bangkok'        # ICT (+07)
++        with connection.cursor() as cursor:
++            # week_day: Saturday in EAT -> 7
++            cursor.execute("SELECT django_datetime_extract('week_day', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], 7)
++            # ISO week and ISO year for 2016-01-02 in EAT -> week 53 of ISO year 2015.
++            cursor.execute("SELECT django_datetime_extract('week', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], 53)
++            cursor.execute("SELECT django_datetime_extract('iso_year', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], 2015)
++            # quarter: January -> 1
++            cursor.execute("SELECT django_datetime_extract('quarter', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], 1)
++
++    @requires_tz_support
++    def test_sqlite_datetime_trunc_all_branches(self):
++        dt_str = '2016-01-02 04:15:00'  # ICT (+07) -> EAT 2016-01-02 00:15:00
++        tz_app = 'Africa/Nairobi'
++        tz_conn = 'Asia/Bangkok'
++        with connection.cursor() as cursor:
++            # year
++            cursor.execute("SELECT django_datetime_trunc('year', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], "2016-01-01 00:00:00")
++            # quarter (Q1)
++            cursor.execute("SELECT django_datetime_trunc('quarter', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], "2016-01-01 00:00:00")
++            # month (January)
++            cursor.execute("SELECT django_datetime_trunc('month', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], "2016-01-01 00:00:00")
++            # week begins Monday -> EAT datetime 2016-01-02 00:15:00 -> week start 2015-12-28
++            cursor.execute("SELECT django_datetime_trunc('week', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], "2015-12-28 00:00:00")
++            # hour
++            cursor.execute("SELECT django_datetime_trunc('hour', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            self.assertEqual(cursor.fetchall()[0][0], "2016-01-02 00:00:00")
++            # minute
++            cursor.execute("SELECT django_datetime_trunc('minute', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            val = cursor.fetchall()[0][0]; self.assertTrue(isinstance(val, str) and val.startswith("2016-01-02 00:") and val.endswith(":00"))
++            # second
++            cursor.execute("SELECT django_datetime_trunc('second', ?, ?, ?)", [dt_str, tz_app, tz_conn])
++            val = cursor.fetchall()[0][0]; self.assertTrue(isinstance(val, str) and val.startswith("2016-01-02 00:") and val.endswith(":00"))
++
++class LegacySQLiteNullTzArgsTests(TestCase):
++    @override_settings(USE_TZ=False, TIME_ZONE='Africa/Nairobi')
++    def test_dt_date_filter_under_use_tz_false(self):
++        # With USE_TZ=False, operations should pass NULL tznames to SQLite UDFs.
++        dt = datetime.datetime(2021, 3, 14, 9, 26, 53)  # naive
++        e = Event.objects.create(dt=dt)
++        # dt__date should match without timezone conversion.
++        self.assertEqual(Event.objects.filter(dt__date=dt.date()).first(), e)
++
++    @override_settings(USE_TZ=False, TIME_ZONE='Africa/Nairobi')
++    def test_trunc_functions_under_use_tz_false(self):
++        dt = datetime.datetime(2021, 3, 14, 9, 26, 53)  # naive
++        Event.objects.all().delete()
++        Event.objects.create(dt=dt)
++        # TruncDate and TruncTime should work and internally pass NULL tz args.
++        from django.db.models.functions import TruncDate, TruncTime
++        dates = list(Event.objects.annotate(d=TruncDate('dt')).values_list('d', flat=True))
++        times = list(Event.objects.annotate(t=TruncTime('dt')).values_list('t', flat=True))
++        self.assertEqual(dates, [datetime.date(2021, 3, 14)])
++        # Validate hour via ExtractHour to avoid backend-specific datetime wrapping.
++        from django.db.models.functions import ExtractHour
++        self.assertEqual(list(Event.objects.annotate(h=ExtractHour('dt')).values_list('h', flat=True)), [9])
++
++class BackendOperationsUnitTests(TestCase):
++    @override_settings(USE_TZ=True)
++    def test_mysql_convert_field_to_tz_equal_and_different(self):
++        try:
++            from django.db.backends.mysql.operations import DatabaseOperations as MySQLOps
++        except Exception as e:
++            self.skipTest('MySQL operations not importable: %s' % e)
++        class DummyConn:
++            def __init__(self, tzname):
++                self.timezone_name = tzname
++        # Equal timezone names: no conversion.
++        ops = MySQLOps(DummyConn('Africa/Nairobi'))
++        self.assertEqual(ops._convert_field_to_tz('mycol', 'Africa/Nairobi'), 'mycol')
++        # Different timezone names: convert from connection timezone to tzname.
++        ops = MySQLOps(DummyConn('UTC'))
++        converted = ops._convert_field_to_tz('mycol', 'Africa/Nairobi')
++        self.assertNotEqual(converted, 'mycol')
++        # Ensure conversion references field and both time zone identifiers.
++        self.assertIn('mycol', converted)
++        self.assertIn(ops.connection.timezone_name, converted)
++        self.assertIn('Africa/Nairobi', converted)
++
++    @override_settings(USE_TZ=True)
++    def test_oracle_convert_field_to_tz_equal_and_different(self):
++        try:
++            from django.db.backends.oracle.operations import DatabaseOperations as OracleOps
++        except Exception as e:
++            self.skipTest('Oracle operations not importable: %s' % e)
++        class DummyConn:
++            def __init__(self, tzname):
++                self.timezone_name = tzname
++        ops = OracleOps(DummyConn('Africa/Nairobi'))
++        # Equal timezone names: no conversion.
++        self.assertEqual(ops._convert_field_to_tz('mycol', 'Africa/Nairobi'), 'mycol')
++        # Different timezone names: conversion via FROM_TZ/AT TIME ZONE.
++        ops = OracleOps(DummyConn('UTC'))
++        converted = ops._convert_field_to_tz('mycol', 'Africa/Nairobi')
++        self.assertNotEqual(converted, 'mycol')
++        # Ensure conversion references field and both time zone identifiers.
++        self.assertIn('mycol', converted)
++        self.assertIn(ops.connection.timezone_name, converted)
++        self.assertIn('Africa/Nairobi', converted)
++
++    @override_settings(USE_TZ=False)
++    def test_sqlite_ops_convert_tznames_to_sql_nulls_under_use_tz_false(self):
++        try:
++            from django.db.backends.sqlite3.operations import DatabaseOperations as SQLiteOps
++        except Exception as e:
++            self.skipTest('SQLite operations not importable: %s' % e)
++        class DummyConn:
++            timezone_name = 'Africa/Nairobi'
++        ops = SQLiteOps(DummyConn())
++        tz_app, tz_conn = ops._convert_tznames_to_sql('Africa/Nairobi')
++        # Under USE_TZ=False, the app timezone shouldn't be propagated to SQL args.
++        self.assertNotIn('Africa/Nairobi', tz_app or '')
++        self.assertNotIn('Africa/Nairobi', tz_conn or '')

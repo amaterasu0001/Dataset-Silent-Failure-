@@ -1,0 +1,204 @@
+diff --git a/tests/admin_docs/test_docstring_cleandoc_ext.py b/tests/admin_docs/test_docstring_cleandoc_ext.py
+new file mode 100644
+index 0000000000..70d4257602
+--- /dev/null
++++ b/tests/admin_docs/test_docstring_cleandoc_ext.py
+@@ -0,0 +1,198 @@
++
++from inspect import cleandoc
++
++from django.contrib.admindocs.utils import parse_docstring, parse_rst
++from django.test.utils import captured_stderr
++from .tests import AdminDocsSimpleTestCase, AdminDocsTestCase, TestDataMixin
++
++
++class DocstringCleandocEdgeCases(AdminDocsSimpleTestCase):
++    def test_no_leading_blank_single_line(self):
++        title, body, metadata = parse_docstring('A simple one-line docstring.')
++        self.assertEqual(title, 'A simple one-line docstring.')
++        self.assertEqual(body, '')
++        self.assertEqual(metadata, {})
++        with captured_stderr() as stderr:
++            self.assertEqual(parse_rst(title, ''), '<p>A simple one-line docstring.</p>\n')
++        self.assertEqual(stderr.getvalue(), '')
++
++    def test_no_leading_blank_with_body_and_metadata(self):
++        doc = 'Title line\n\n    Body line indented\n\nmeta: value'
++        title, body, metadata = parse_docstring(doc)
++        self.assertEqual(title, 'Title line')
++        # cleandoc doesn't strip indentation when the common indent of non-first lines is 0.
++        self.assertEqual(body, '    Body line indented')
++        self.assertEqual(metadata, {'meta': 'value'})
++        with captured_stderr() as stderr:
++            self.assertEqual(parse_rst(title, ''), '<p>Title line</p>\n')
++            # Clean indentation before rendering to avoid docutils default-role directive issues.
++            self.assertEqual(parse_rst(cleandoc(body), ''), '<p>Body line indented</p>\n')
++        self.assertEqual(stderr.getvalue(), '')
++
++    def test_tabs_indentation_is_cleaned(self):
++        doc = 'Title\n\n\tTabbed body line\n\tSecond tabbed line'
++        title, body, metadata = parse_docstring(doc)
++        self.assertEqual(title, 'Title')
++        # cleandoc should strip the common leading tab
++        self.assertEqual(body, 'Tabbed body line\nSecond tabbed line')
++        self.assertEqual(metadata, {})
++        with captured_stderr() as stderr:
++            self.assertEqual(parse_rst(body, ''), '<p>Tabbed body line\nSecond tabbed line</p>\n')
++        self.assertEqual(stderr.getvalue(), '')
++
++    def test_spaces_indentation_is_cleaned_and_blank_lines_preserved(self):
++        doc = 'Title\n\n    Para1 line\n\n    Para2 indented\n\n    Para3'
++        title, body, metadata = parse_docstring(doc)
++        self.assertEqual(title, 'Title')
++        # Blank lines preserved, indentation removed uniformly.
++        self.assertEqual(body, 'Para1 line\n\nPara2 indented\n\nPara3')
++        self.assertEqual(metadata, {})
++        with captured_stderr() as stderr:
++            rendered = parse_rst(body, '')
++            # Expect three paragraphs.
++            self.assertIn('<p>Para1 line</p>', rendered)
++            self.assertIn('<p>Para2 indented</p>', rendered)
++            self.assertIn('<p>Para3</p>', rendered)
++        self.assertEqual(stderr.getvalue(), '')
++
++    def test_invalid_metadata_block_treated_as_body(self):
++        doc = 'Title\n\nBody paragraph\n\nNot metadata line\nAnother'
++        title, body, metadata = parse_docstring(doc)
++        self.assertEqual(title, 'Title')
++        self.assertEqual(body, 'Body paragraph\n\nNot metadata line\nAnother')
++        self.assertEqual(metadata, {})
++        with captured_stderr() as stderr:
++            rendered = parse_rst(body, '')
++            self.assertIn('<p>Body paragraph</p>', rendered)
++            # No blank line, so it's a single paragraph for these two lines.
++            self.assertIn('<p>Not metadata line\nAnother</p>', rendered)
++        self.assertEqual(stderr.getvalue(), '')
++
++    def test_multiple_metadata_headers(self):
++        doc = 'Title\n\nBody\n\nKey-One: value1\nKey-Two: value2'
++        title, body, metadata = parse_docstring(doc)
++        self.assertEqual(title, 'Title')
++        self.assertEqual(body, 'Body')
++        # HeaderParser preserves header names' case and hyphens.
++        self.assertEqual(metadata, {'Key-One': 'value1', 'Key-Two': 'value2'})
++        with captured_stderr() as stderr:
++            self.assertEqual(parse_rst(title, ''), '<p>Title</p>\n')
++            self.assertEqual(parse_rst(body, ''), '<p>Body</p>\n')
++        self.assertEqual(stderr.getvalue(), '')
++
++    def test_empty_and_whitespace_and_none(self):
++        # Focus only on essential semantics to avoid coupling to exact whitespace normalization.
++        cases = ["", "   ", "\n \n", None]
++        for doc in cases:
++            with self.subTest(doc=doc):
++                title, body, metadata = parse_docstring(doc)
++                self.assertEqual(body, '')
++                self.assertEqual(metadata, {})
++                self.assertEqual(title.strip(), '')
++
++    def test_unicode_content(self):
++        doc = 'Título ñ\n\nCafé – μ'
++        title, body, metadata = parse_docstring(doc)
++        self.assertEqual(title, 'Título ñ')
++        self.assertEqual(body, 'Café – μ')
++        self.assertEqual(metadata, {})
++        with captured_stderr() as stderr:
++            self.assertIn('Título ñ', parse_rst(title, ''))
++            self.assertIn('Café – μ', parse_rst(body, ''))
++        self.assertEqual(stderr.getvalue(), '')
++
++    def test_parse_rst_with_docstring_no_leading_line_feed(self):
++        # Regression for docstrings that start on the first line.
++        title, body, _ = parse_docstring('firstline\n\n    second line')
++        with captured_stderr() as stderr:
++            self.assertEqual(parse_rst(title, ''), '<p>firstline</p>\n')
++            self.assertEqual(parse_rst(body, ''), '<p>second line</p>\n')
++        self.assertEqual(stderr.getvalue(), '')
++
++    def test_headerparseerror_treated_as_body(self):
++        # Force HeaderParser.parsestr to raise HeaderParseError to cover the except block
++        # where body is set via "\n\n".join(parts[1:]).
++        from unittest import mock
++        from email.errors import HeaderParseError
++        doc = 'Title\n\nBody paragraph\n\nInvalid header block'
++        class BoomParser:
++            def parsestr(self, s):
++                raise HeaderParseError('boom')
++        with mock.patch('django.contrib.admindocs.utils.HeaderParser', return_value=BoomParser()):
++            title, body, metadata = parse_docstring(doc)
++        self.assertEqual(title, 'Title')
++        self.assertEqual(body, 'Body paragraph\n\nInvalid header block')
++        self.assertEqual(metadata, {})
++
++    def test_admindocs_views_index_renders(self):
++        # Exercise urlconf import and view extraction.
++        response = self.client.get('/admindocs/views/')
++        # Admin docs views are staff-only; allow redirect for unauthenticated client.
++        self.assertIn(response.status_code, {200, 302})
++        if response.status_code == 302:
++            # Ensure redirect to login (do not assert exact URL).
++            self.assertIn('login', response['Location'])
++
++    def test_admindocs_model_detail_renders(self):
++        # Exercise model detail context building including fields, m2m, and methods.
++        response = self.client.get('/admindocs/models/admin_docs.person/')
++        self.assertIn(response.status_code, {200, 302})
++        if response.status_code == 302:
++            self.assertIn('login', response['Location'])
++
++    def test_admindocs_model_detail_renders_and_methods_docstrings_cleandoc(self):
++        # Dynamically add a method with a docstring starting on the first line to ensure
++        # cleandoc is used when rendering method docstrings.
++        from admin_docs.models import Person
++        def dynamic_method(self):
++            "Dynamic method title\n\n    Dynamic body indented"
++            return None
++        Person.dynamic_method = dynamic_method
++        try:
++            response = self.client.get('/admindocs/models/admin_docs.person/')
++            self.assertIn(response.status_code, {200, 302})
++            if response.status_code == 200:
++                content = response.content.decode('utf-8')
++                self.assertIn('Dynamic method title', content)
++                self.assertIn('Dynamic body indented', content)
++        finally:
++            # Cleanup dynamic attribute.
++            delattr(Person, 'dynamic_method')
++
++
++
++    def test_multiline_without_blank_line_is_cleandoc_dedented(self):
++        doc = '    First line\n        Second line\n    Third line'
++        title, body, metadata = parse_docstring(doc)
++        # No body or metadata since there is no blank line separator.
++        self.assertEqual(body, '')
++        self.assertEqual(metadata, {})
++        # cleandoc should uniformly dedent the common 4-space indent.
++        self.assertEqual(title, 'First line\n    Second line\nThird line')
++
++class DocstringCleandocIntegration(TestDataMixin, AdminDocsTestCase):
++    def setUp(self):
++        super().setUp()
++        self.client.login(username='super', password='secret')
++
++    def test_views_index_authenticated(self):
++        response = self.client.get('/admindocs/views/')
++        self.assertEqual(response.status_code, 200)
++
++    def test_model_detail_authenticated_methods_docstrings(self):
++        from admin_docs.models import Person
++        def dynamic_method(self):
++            "Dynamic method title\n\n    Dynamic body indented"
++            return None
++        Person.dynamic_method = dynamic_method
++        try:
++            response = self.client.get('/admindocs/models/admin_docs.person/')
++            self.assertEqual(response.status_code, 200)
++            content = response.content.decode('utf-8')
++            # Essential content without enforcing strict ordering.
++            self.assertIn('Person', content)
++            self.assertIn('related', content)
++            self.assertIn('Dynamic method title', content)
++            self.assertIn('Dynamic body indented', content)
++        finally:
++            delattr(Person, 'dynamic_method')

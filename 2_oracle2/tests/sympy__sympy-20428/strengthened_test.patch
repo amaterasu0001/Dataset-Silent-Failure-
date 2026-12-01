@@ -1,0 +1,117 @@
+diff --git a/sympy/polys/tests/test_issue_20427_more.py b/sympy/polys/tests/test_issue_20427_more.py
+new file mode 100644
+index 0000000000..6ada9d5cad
+--- /dev/null
++++ b/sympy/polys/tests/test_issue_20427_more.py
+@@ -0,0 +1,111 @@
++from sympy import Poly, S, symbols, sqrt, sin, cos, pi
++from sympy.core.power import Pow
++
++x = symbols("x")
++
++def test_clear_denoms_zero_poly_behavior_and_methods():
++    f = Poly(-117968192370600*Pow(18, S(1)/3)/(217603955769048*(24201 +
++        253*sqrt(9165))**(S(1)/3) + 2273005839412*sqrt(9165)*(24201 +
++        253*sqrt(9165))**(S(1)/3)) - 15720318185*Pow(2, S(2)/3)*Pow(3, S(1)/3)*(24201
++        + 253*sqrt(9165))**(S(2)/3)/(217603955769048*(24201 + 253*sqrt(9165))**
++        (S(1)/3) + 2273005839412*sqrt(9165)*(24201 + 253*sqrt(9165))**(S(1)/3))
++        + 15720318185*Pow(12, S(1)/3)*(24201 + 253*sqrt(9165))**(S(2)/3)/(
++        217603955769048*(24201 + 253*sqrt(9165))**(S(1)/3) + 2273005839412*
++        sqrt(9165)*(24201 + 253*sqrt(9165))**(S(1)/3)) + 117968192370600*Pow(2,
++        S(1)/3)*Pow(3, S(2)/3)/(217603955769048*(24201 + 253*sqrt(9165))**(S(1)/3)
++        + 2273005839412*sqrt(9165)*(24201 + 253*sqrt(9165))**(S(1)/3)), x)
++
++    # Ensure the polynomial is zero in EX domain
++    assert f == Poly(0, x, domain='EX')
++
++    # Now check that clear_denoms() returns a properly stripped zero polynomial
++    coeff, p = f.clear_denoms()
++    assert p == Poly(0, x, domain='EX')
++    assert p.is_zero
++    assert p.as_expr() == 0
++
++    # The following methods used to crash for the "bad" zero poly. Ensure they don't.
++    J, tg = p.terms_gcd()
++    # terms_gcd should return a zero polynomial
++    assert isinstance(J, tuple)
++    assert tg.as_expr() == 0
++
++    cont, prim = p.primitive()
++    assert prim.as_expr() == 0
++
++
++def test_EX_bool_on_various_zero_expressions():
++    # Import EX domain
++    from sympy.polys.domains import EX
++
++    # Expressions that are mathematically zero
++    exprs = [
++        sin(pi),                    # exactly zero
++        sqrt(8) - 2*sqrt(2),        # 2*sqrt(2) - 2*sqrt(2) = 0
++        cos(pi) + 1,                # -1 + 1 = 0
++    ]
++
++    for e in exprs:
++        ex_elem = EX.from_sympy(e)
++        assert ex_elem.ex.is_zero is True
++        # The bool(EX(...)) must be False for zero-like expressions
++        assert bool(ex_elem) is False
++
++
++def test_Poly_zero_with_EX_domain_from_zero_like_exprs():
++    # Construct polynomials with EX domain from expressions that are 0
++    zero_like = [
++        sqrt(8) - 2*sqrt(2),
++        sin(pi),
++        cos(pi) + 1,
++    ]
++
++    for z in zero_like:
++        # Force EX domain to ensure the path exercises ExpressionDomain __bool__
++        p = Poly(z, x, domain='EX')
++        assert p == Poly(0, x, domain='EX')
++        assert p.is_zero
++        assert p.as_expr() == 0
++
++        # Also ensure basic ops on this zero poly do not error
++        J, tg = p.terms_gcd()
++        assert tg.as_expr() == 0
++        cont, prim = p.primitive()
++        assert prim.as_expr() == 0
++def test_EX_bool_non_numeric_unknown_is_zero_behaviour():
++    # Import EX domain
++    from sympy.polys.domains import EX
++    # Non-numeric expressions with unknown zero-ness
++    y = symbols('y')
++    e_symbol = EX.from_sympy(y)
++    # Sanity: y is not a number and is_zero is unknown
++    assert e_symbol.ex.is_number is False
++    assert e_symbol.ex.is_zero is None
++    # bool(EX(y)) must be a proper Python bool and should be True (unknown zero treated as nonzero)
++    assert isinstance(bool(e_symbol), bool)
++    assert bool(e_symbol) is True
++
++    e_sin = EX.from_sympy(sin(y))
++    assert e_sin.ex.is_number is False
++    assert e_sin.ex.is_zero is None
++    assert isinstance(bool(e_sin), bool)
++    assert bool(e_sin) is True
++def test_EX_bool_respects_is_zero_without_invoking_ne_on_non_numeric():
++    from sympy.core.expr import Expr
++    from sympy.polys.domains import EX
++
++    class TrickExpr(Expr):
++        is_number = False
++        is_zero = True
++        def __new__(cls):
++            return Expr.__new__(cls)
++        def __ne__(self, other):
++            # If __ne__ is invoked, the mutated patch is using e != 0 path incorrectly
++            raise AssertionError("NE CALLED")
++
++    e = TrickExpr()
++    ex_elem = EX.from_sympy(e)
++
++    # Gold patch: uses not is_zero -> False and does not call __ne__
++    # Mutated patch: calls e != 0 leading to AssertionError -> test fails
++    assert bool(ex_elem) is False

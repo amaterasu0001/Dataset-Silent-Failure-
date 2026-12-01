@@ -1,0 +1,131 @@
+diff --git a/tests/test_modify_sys_path_ext.py b/tests/test_modify_sys_path_ext.py
+new file mode 100644
+index 00000000..088d47e8
+--- /dev/null
++++ b/tests/test_modify_sys_path_ext.py
+@@ -0,0 +1,125 @@
++import os
++import sys
++from contextlib import contextmanager
++import pytest
++
++from pylint import modify_sys_path
++
++@contextmanager
++def environ_pythonpath(value=None):
++    old = os.environ.get("PYTHONPATH")
++    if value is None:
++        if "PYTHONPATH" in os.environ:
++            del os.environ["PYTHONPATH"]
++    else:
++        os.environ["PYTHONPATH"] = value
++    try:
++        yield
++    finally:
++        if old is None:
++            if "PYTHONPATH" in os.environ:
++                del os.environ["PYTHONPATH"]
++        else:
++            os.environ["PYTHONPATH"] = old
++
++def run_case(paths, env_val, expected):
++    orig = sys.path[:]
++    try:
++        sys.path = list(paths)
++        with environ_pythonpath(env_val):
++            modify_sys_path()
++        assert sys.path == expected
++    finally:
++        sys.path = orig
++
++def test_remove_first_when_empty_dot_or_cwd():
++    cwd = os.getcwd()
++    run_case(["", "A", "B"], None, ["A", "B"])
++    run_case([".", "A", "B"], None, ["A", "B"])
++    run_case([cwd, "A", "B"], None, ["A", "B"])
++
++def test_do_not_remove_arbitrary_first_item():
++    run_case(["/do_not_remove", "A", "B"], None, ["/do_not_remove", "A", "B"])
++    run_case(["something", "A", "B"], None, ["something", "A", "B"])
++    cwd = os.getcwd()
++    run_case([cwd + "/", "A", "B"], None, [cwd + "/", "A", "B"])
++
++def test_single_removal_with_duplicate_entries():
++    run_case([".", ".", "A"], None, [".", "A"])
++    run_case(["", "", "A"], None, ["", "A"])
++    cwd = os.getcwd()
++    run_case([cwd, cwd, "A"], None, [cwd, "A"])
++
++def test_pythonpath_startswith_colon_custom_path_extra_removal():
++    cwd = os.getcwd()
++    run_case(["", cwd, "X"], ":/custom_pythonpath", ["X"])
++
++def test_pythonpath_endswith_colon_custom_path_extra_removal():
++    cwd = os.getcwd()
++    run_case([cwd, "M", "N"], "/custom_pythonpath:", ["M"])
++
++def test_pythonpath_startswith_colon_allowed_no_extra_removal():
++    cwd = os.getcwd()
++    run_case([".", "A", "B"], ":.", ["A", "B"])
++    run_case([cwd, "A", "B"], f":{cwd}", ["A", "B"])
++
++def test_pythonpath_endswith_colon_allowed_no_extra_removal():
++    cwd = os.getcwd()
++    run_case([cwd, "A", "B"], f"{cwd}:", ["A", "B"])
++    run_case([".", "A", "B"], ".:", ["A", "B"])
++
++def test_pythonpath_both_sides_colon_only_one_extra_removal():
++    cwd = os.getcwd()
++    run_case(["", cwd, "Y", "Z"], ":/custom_pythonpath:", ["Y", "Z"])
++
++def test_no_env_pythonpath_set():
++    run_case(["", "A", "B"], None, ["A", "B"])
++    run_case([".", "A", "B"], None, ["A", "B"])
++    cwd = os.getcwd()
++    run_case([cwd, "A", "B"], None, ["A", "B"])
++
++def test_repro_runpy_scenario_semantics():
++    run_case(["something", "lib1", "lib2"], None, ["something", "lib1", "lib2"])
++def test_do_not_remove_realpath_of_symlinked_cwd(tmp_path):
++    if not hasattr(os, "symlink"):
++        pytest.skip("os.symlink not supported on this platform")
++    real_dir = tmp_path / "real"
++    real_dir.mkdir()
++    symlink_dir = tmp_path / "link"
++    try:
++        os.symlink(str(real_dir), str(symlink_dir))
++    except (OSError, NotImplementedError):
++        pytest.skip("symlink creation not permitted")
++    orig_cwd = os.getcwd()
++    try:
++        os.chdir(str(symlink_dir))
++        cwd = os.getcwd()
++        real_cwd = os.path.realpath(cwd)
++        # Ensure the symlink is effective; otherwise, the test isn't meaningful.
++        if real_cwd == cwd:
++            pytest.skip("realpath equals cwd; symlink not effective")
++        # Gold behavior: do NOT remove realpath(cwd) when cwd is a symlinked path.
++        run_case([real_cwd, "A", "B"], None, [real_cwd, "A", "B"])
++        # Sanity check: still remove cwd (symlink path) as first item.
++        run_case([cwd, "A", "B"], None, ["A", "B"])
++    finally:
++        os.chdir(orig_cwd)
++def test_do_not_remove_realpath_of_mocked_cwd(monkeypatch, tmp_path):
++    if not hasattr(os, "symlink"):
++        pytest.skip("os.symlink not supported on this platform")
++    real_dir = tmp_path / "real_dir_for_mock"
++    real_dir.mkdir()
++    symlink_dir = tmp_path / "link_dir_for_mock"
++    try:
++        os.symlink(str(real_dir), str(symlink_dir))
++    except (OSError, NotImplementedError):
++        pytest.skip("symlink creation not permitted")
++    # Ensure symlink resolves to real directory
++    if os.path.realpath(str(symlink_dir)) != str(real_dir):
++        pytest.skip("symlink not effective")
++    # Monkeypatch cwd to return the symlink path
++    monkeypatch.setattr(os, "getcwd", lambda: str(symlink_dir))
++    # Expectation: do NOT remove realpath(cwd) (i.e., real_dir) from first position.
++    run_case([str(real_dir), "A", "B"], None, [str(real_dir), "A", "B"])
++    # Sanity check: should remove cwd (symlink path) when it's first.
++    run_case([str(symlink_dir), "A", "B"], None, ["A", "B"])

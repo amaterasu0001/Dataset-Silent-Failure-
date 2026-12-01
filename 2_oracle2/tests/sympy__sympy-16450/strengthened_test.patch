@@ -1,0 +1,197 @@
+diff --git a/sympy/simplify/tests/test_posify_assumptions.py b/sympy/simplify/tests/test_posify_assumptions.py
+new file mode 100644
+index 000000000..d40c6b0c9
+--- /dev/null
++++ b/sympy/simplify/tests/test_posify_assumptions.py
+@@ -0,0 +1,191 @@
++from sympy import (
++    Symbol, Dummy, Sum, Integral, log, Eq,
++)
++from sympy.abc import x, y
++from sympy.simplify.simplify import posify
++
++
++def _get_single_replacement(expr):
++    """Helper: return (new_expr, new_symbol, old_symbol) for a single-symbol expression."""
++    new_expr, reps = posify(expr)
++    assert len(reps) == 1
++    (new_sym, old_sym), = reps.items()
++    assert isinstance(new_sym, Dummy)
++    assert isinstance(old_sym, Symbol)
++    return new_expr, new_sym, old_sym
++
++
++def test_posify_preserves_finite_and_infinite_assumptions():
++    # finite symbol should gain positivity while keeping finiteness info
++    k = Symbol('k', finite=True)
++    k_pos_expr, k_pos, k_old = _get_single_replacement(k)
++    assert k_pos_expr == k_pos
++    assert k_old is k
++
++    assert k_pos.is_positive is True
++    assert k_pos.is_finite is True
++    assert k_pos.is_infinite is False
++
++    # explicit infinite symbol is also posified (since is_positive is None)
++    m = Symbol('m', infinite=True)
++    m_pos_expr, m_pos, m_old = _get_single_replacement(m)
++    assert m_pos_expr == m_pos
++    assert m_old is m
++
++    # infinite-ness should be preserved
++    assert m_pos.is_infinite is True
++    assert m_pos.is_finite is False
++    # and positivity added
++    assert m_pos.is_positive is True
++
++
++def test_posify_preserves_integer_and_parity_assumptions():
++    # plain integer
++    n = Symbol('n', integer=True)
++    _, n_pos, _ = _get_single_replacement(n)
++    assert n_pos.is_integer is True
++    # parity unknown
++    assert n_pos.is_even is None
++    assert n_pos.is_odd is None
++
++    # even integer
++    e = Symbol('e', integer=True, even=True)
++    _, e_pos, _ = _get_single_replacement(e)
++    assert e_pos.is_integer is True
++    assert e_pos.is_even is True
++    assert e_pos.is_odd is False
++
++    # odd integer
++    o = Symbol('o', integer=True, odd=True)
++    _, o_pos, _ = _get_single_replacement(o)
++    assert o_pos.is_integer is True
++    assert o_pos.is_odd is True
++    assert o_pos.is_even is False
++
++    # prime integer: current behaviour is that such a symbol is not posified
++    # (no replacement). We still want to ensure that posify does not drop or
++    # alter its assumptions.
++    p = Symbol('p', integer=True, prime=True)
++    p_pos_expr, reps = posify(p)
++    assert reps == {}
++    assert p_pos_expr is p
++    assert p.is_integer is True
++    assert p.is_prime is True
++
++
++def test_posify_preserves_rational_and_real_assumptions():
++    q = Symbol('q', rational=True)
++    _, q_pos, _ = _get_single_replacement(q)
++    assert q_pos.is_rational is True
++    # q is now forced positive, hence real and nonzero
++    assert q_pos.is_real is True
++    assert q_pos.is_nonzero is True
++
++    r = Symbol('r', real=True)
++    _, r_pos, _ = _get_single_replacement(r)
++    assert r_pos.is_real is True
++    assert r_pos.is_rational is None  # not implied
++
++
++def test_posify_does_not_change_already_positive_symbol():
++    p = Symbol('p', positive=True, finite=True)
++    eq, reps = posify(p)
++    # Already positive -> no replacement should occur
++    assert eq == p
++    assert reps == {}
++
++
++def test_posify_skips_negative_and_zero_symbols_but_not_nonnegative():
++    # negative symbol: is_positive is False
++    n = Symbol('n', negative=True)
++    eq, reps = posify(n)
++    assert eq == n
++    assert reps == {}
++
++    # zero symbol
++    z = Symbol('z', zero=True)
++    eq, reps = posify(z)
++    assert eq == z
++    assert reps == {}
++
++    # nonnegative (could be zero): is_positive is None, so it *will* be posified
++    nn = Symbol('nn', nonnegative=True)
++    nn_pos_expr, nn_pos, nn_old = _get_single_replacement(nn)
++    assert nn_old is nn
++    # It becomes strictly positive but keeps nonnegative flag and others
++    assert nn_pos.is_positive is True
++    assert nn_pos.is_nonnegative is True
++    # zero must now be False
++    assert nn_pos.is_zero is False
++
++
++def test_posify_with_mixed_symbols_and_iterables():
++    a = Symbol('a', finite=True)
++    b = Symbol('b')                 # completely unrestricted
++    c = Symbol('c', positive=True)  # should not be replaced
++
++    expr_list = [a + b + c, 1 / a, b**2]
++    transformed, reps = posify(expr_list)
++
++    # Only symbols with is_positive is None are replaced
++    assert c not in reps.values()
++    assert len(reps) == 2
++
++    # Every new symbol should be positive and preserve finiteness when set
++    for new_sym, old_sym in reps.items():
++        assert isinstance(new_sym, Dummy)
++        assert isinstance(old_sym, Symbol)
++
++        assert new_sym.is_positive is True
++        # Assumptions like finite/infinite should be preserved when known
++        if old_sym.is_finite is not None:
++            assert new_sym.is_finite == old_sym.is_finite
++        if old_sym.is_infinite is not None:
++            assert new_sym.is_infinite == old_sym.is_infinite
++
++    # Substituting back should recover the original expressions
++    roundtrip = [t.subs(reps) for t in transformed]
++    assert roundtrip == expr_list
++
++
++def test_posify_in_integral_and_sum_context():
++    k = Symbol('k', finite=True)
++    expr = 1 / (k * x)
++
++    pos_expr, reps = posify(expr)
++
++    # k should be replaced; x (from sympy.abc) has no positivity assumption
++    # so it should also be replaced.
++    assert len(reps) == 2
++
++    int_expr = Integral(pos_expr, (y, 1, 3))
++    sum_expr = Sum(pos_expr, (y, 1, 3))
++
++    # After substituting back the original symbols we should recover
++    # the same expressions.
++    assert int_expr.subs(reps) == Integral(expr, (y, 1, 3))
++    assert sum_expr.subs(reps) == Sum(expr, (y, 1, 3))
++
++    # And using log, the classical example from the docstring, should still work.
++    p_expr, reps_single = posify(1/x)
++    assert log(p_expr).expand().subs(reps_single) == -log(x)
++
++
++def test_posify_equation_mapping_and_assumptions():
++    # Ensure equations with assumed-finite symbols produce a sensible mapping
++    # and that assumptions are preserved on the new Dummy symbol.
++    t = Symbol('t', finite=True)
++    eq = Eq(t**2 + 1, 0)
++
++    pos_eq, reps = posify(eq)
++    # The mapping should contain exactly one new symbol corresponding to t
++    assert len(reps) == 1
++    (new_sym, old_sym), = reps.items()
++    assert old_sym is t
++    assert isinstance(new_sym, Dummy)
++    # New symbol is positive and finite
++    assert new_sym.is_positive is True
++    assert new_sym.is_finite is True
++    # We do not assert anything about the precise Boolean value pos_eq, only
++    # that posify created the expected mapping and assumptions.
++    assert pos_eq is not None

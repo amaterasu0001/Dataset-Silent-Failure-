@@ -1,0 +1,276 @@
+diff --git a/sympy/utilities/tests/test_lambdify_mod_precedence.py b/sympy/utilities/tests/test_lambdify_mod_precedence.py
+new file mode 100644
+index 0000000000..5a1e051199
+--- /dev/null
++++ b/sympy/utilities/tests/test_lambdify_mod_precedence.py
+@@ -0,0 +1,270 @@
++import inspect
++import math
++
++
++from sympy import (
++    symbols, lambdify, Mod, Integer, sin, cos, Mul, Add, Pow, S
++)
++
++
++x, y, z = symbols('x y z', integer=True)
++
++
++def _src(f):
++    """Return source of a lambdified function if available, else its repr."""
++    try:
++        return inspect.getsource(f)
++    except (OSError, TypeError):  # builtins or dynamically created without source
++        return repr(f)
++
++
++def test_original_bug_minus_mod_with_empty_modules_numeric():
++    expr = -Mod(x, y)
++
++    f_default = lambdify([x, y], expr)              # uses sympy.Mod
++    f_empty = lambdify([x, y], expr, modules=[])    # uses Python %
++
++    # Basic numeric examples (including ones that used to fail)
++    for a, b in [(3, 7), (3, 5), (-3, 7), (3, -7), (-3, -7), (0, 7)]:
++        assert f_empty(a, b) == f_default(a, b)
++
++    # Check generated source uses parenthesised modulo: '-(x % y)'
++    src = _src(f_empty)
++    # We do not over-specify exact function body, just that the minus is outside modulo
++    assert '% y' in src or '%(y)' in src
++    # Ensure there is a '-(' directly preceding the modulo expression
++    assert '-(' in src
++
++
++def test_minus_mod_expression_structure_preserved():
++    expr = -Mod(x + 1, y - 1)
++
++    f_default = lambdify([x, y], expr)
++    f_empty = lambdify([x, y], expr, modules=[])
++
++    for a, b in [(3, 7), (10, 4), (-3, 7), (3, -7)]:
++        assert f_empty(a, b) == f_default(a, b)
++
++    src = _src(f_empty)
++    # We expect the entire modulo expression to be inside the unary minus
++    assert '-(' in src
++    assert '% (y - 1)' in src or '%(y - 1)' in src or '% (y-1)' in src or '%(y-1)' in src
++
++
++def test_mod_of_minus_argument_with_empty_modules():
++    expr = Mod(-x, y)
++
++    f_default = lambdify([x, y], expr)
++    f_empty = lambdify([x, y], expr, modules=[])
++
++    for a, b in [(3, 7), (10, 4), (-3, 7), (3, -7)]:
++        assert f_empty(a, b) == f_default(a, b)
++
++    src = _src(f_empty)
++    # Ensure the minus belongs to the first argument to %, not outside
++    # e.g. '(-x) % y' (spacing is not important)
++    assert '%' in src
++    assert 'x' in src
++    assert src.count('%') == 1
++
++
++def test_mul_times_mod_with_empty_modules_symmetry():
++    # Expressions of the form expr*Mod(a, b) and Mod(expr*a, b) should agree numerically
++    expr1 = (x + 1) * Mod(y, 5)
++    expr2 = Mod((x + 1) * y, 5)
++
++    f1_default = lambdify([x, y], expr1)
++    f2_default = lambdify([x, y], expr2)
++    f1_empty = lambdify([x, y], expr1, modules=[])
++    f2_empty = lambdify([x, y], expr2, modules=[])
++
++    for a in range(-3, 4):
++        for b in range(-3, 4):
++            if b == 0:
++                continue
++            v1_def = f1_default(a, b)
++            v2_def = f2_default(a, b)
++            v1_empty = f1_empty(a, b)
++            v2_empty = f2_empty(a, b)
++
++            assert v1_empty == v1_def
++            assert v2_empty == v2_def
++
++
++def test_nested_mod_and_minus_combinations():
++    exprs = [
++        -Mod(x, y) + 2,
++        2 - Mod(x, y),
++        -(Mod(x, y) + 1),
++        -Mod(x + y, 2),
++        Mod(-Mod(x, y), 3),
++        -Mod(-x, y),
++        -Mod(x, -y),
++    ]
++
++    for expr in exprs:
++        f_default = lambdify((x, y), expr)
++        f_empty = lambdify((x, y), expr, modules=[])
++
++        for a in range(-3, 4):
++            for b in range(-3, 4):
++                if b == 0:
++                    continue
++                assert f_empty(a, b) == f_default(a, b)
++
++
++def test_unary_minus_precedence_with_powers_and_mod():
++    # This exercises the new precedence handling in _print_Mul and Mod precedence
++    exprs = [
++        -x**4,
++        x**4 - x**2,
++        -x**2 * y,
++        -(x**2 * y),
++        -Mod(x**2, 5),
++        -(Mod(x**2, 5) + 1),
++        -Mod(x + 1, y)**2,
++        -Mod(x, y) * z,
++    ]
++
++    for expr in exprs:
++        f_default = lambdify((x, y, z), expr)
++        f_empty = lambdify((x, y, z), expr, modules=[])
++
++        # choose some z values as well
++        for a in range(-2, 3):
++            for b in range(-2, 3):
++                if b == 0:
++                    continue
++                for c in range(-2, 3):
++                    assert f_empty(a, b, c) == f_default(a, b, c)
++
++
++def test_lambdastr_and_generated_source_parentheses():
++    # lambdastr uses the same PythonCodePrinter; this directly checks printed form
++    from sympy.utilities.lambdify import lambdastr
++
++    e1 = -Mod(x, y)
++    e2 = Mod(-x, y)
++    e3 = -x**2
++    e4 = x**4 - x**2
++    e5 = Mod(x, 2)  # baseline
++
++    s1 = lambdastr((x, y), e1)
++    s2 = lambdastr((x, y), e2)
++    s3 = lambdastr((x,), e3)
++    s4 = lambdastr((x,), e4)
++    s5 = lambdastr((x,), e5)
++
++    # Expectation: modulo is parenthesised under unary minus
++    assert '(x % y)' in s1 or '(x%y)' in s1
++    # Mod(-x, y) should keep the '-' on x inside the % arguments
++    assert '(-x) % y' in s2 or '(-x)%y' in s2
++    # Powers under unary minus should also be parenthesised, but do not
++    # over-specify spacing
++    assert 'x**2' in s3
++    assert '-' in s3
++    assert 'x**4' in s4 and 'x**2' in s4
++
++
++def test_default_vs_empty_modules_equivalence_with_trig_and_mod():
++    # Mix sin/cos with Mod and unary minus to ensure printers and evaluation
++    # are consistent even when standard library math functions are in play.
++    expr = -Mod(x, 5) + sin(x) - cos(Mod(x, 3))
++
++    f_default = lambdify([x], expr)             # sympy-backed Mod
++    f_empty = lambdify([x], expr, modules=[])   # Python % plus math functions
++
++    for a in range(-10, 11):
++        v_def = f_default(a)
++        v_empty = f_empty(a)
++        # sine/cosine are floats; allow small numerical tolerance
++        assert abs(float(v_def) - float(v_empty)) < 1e-12
++
++
++def test_empty_modules_explicit_tuple_and_list_forms():
++    # Check that modules=() and modules=[] behave the same as omitted modules
++    expr = -Mod(x, 7)
++
++    f_default = lambdify([x], expr)
++    f_list = lambdify([x], expr, modules=[])
++    f_tuple = lambdify([x], expr, modules=())
++
++    for a in range(-5, 6):
++        v_def = f_default(a)
++        assert f_list(a) == v_def
++        assert f_tuple(a) == v_def
++
++
++def test_mod_with_non_integer_arguments_still_consistent():
++    # Even though Mod is integer-oriented, SymPy and Python both accept floats.
++    x_f, y_f = symbols('x_f y_f')
++    expr = -Mod(x_f, y_f)
++
++    f_default = lambdify((x_f, y_f), expr)
++    f_empty = lambdify((x_f, y_f), expr, modules=[])
++
++    vals = [
++        (3.5, 2.0),
++        (-3.5, 2.0),
++        (3.5, -2.0),
++        (-3.5, -2.0),
++    ]
++    for a, b in vals:
++        assert abs(f_default(a, b) - f_empty(a, b)) < 1e-12
++
++
++def test_denominator_grouping_and_parentheses_in_printer():
++    # Exercise denominator printing branches in CodePrinter._print_Mul:
++    # - single denominator (len(b)==1) -> uses "/"+b_str[0]
++    # - multiple denominators (len(b)>1) -> uses "/(%s)" % '*'.join(b_str)
++    # - pow_paren path for base that is a product in the denominator
++    from sympy.utilities.lambdify import lambdastr
++
++    def nospace(s):
++        return s.replace(" ", "")
++
++    # len(b) == 1: simple division should not force extra parentheses
++    e_single = x / y
++    s_single = lambdastr((x, y), e_single)
++    assert '/y' in s_single or '/(y)' in s_single
++
++    # pow_paren: denominator base is a product -> must be parenthesised
++    e_paren = S.One / (x*y)
++    s_paren = lambdastr((x, y), e_paren)
++    assert '/(x*y)' in nospace(s_paren)
++
++    # len(b) > 1: multiple denominator items should be grouped as "/(x*y)"
++    e_multi = x**-1 * y**-1
++    s_multi = lambdastr((x, y), e_multi)
++    assert '/(x*y)' in nospace(s_multi)
++
++
++
++def test_mod_times_symbol_no_parentheses_in_mul():
++    # Ensure numeric equivalence for product with unary minus and modulo
++    f_default = lambdify((x, y, z), -Mod(x, y) * z)
++    f_empty = lambdify((x, y, z), -Mod(x, y) * z, modules=[])
++    for a in range(-3, 4):
++        for b in range(-3, 4):
++            if b == 0:
++                continue
++            for c in range(-3, 4):
++                assert f_empty(a, b, c) == f_default(a, b, c)
++def test_mod_with_product_operand_parentheses_and_numeric_equivalence():
++    from sympy.utilities.lambdify import lambdastr
++    s = lambdastr((x, y, z), Mod(x, y*z)).replace(" ", "")
++    # Expect parentheses around the product operand: x%(y*z)
++    assert "%(y*z)" in s
++
++    f_default = lambdify((x, y, z), Mod(x, y*z))
++    f_empty = lambdify((x, y, z), Mod(x, y*z), modules=[])
++    # Choose values where missing parentheses would change meaning:
++    # x%(y*z) != (x%y)*z, e.g., 7%(3*5)=7 vs (7%3)*5=5
++    vals = [(7, 3, 5), (8, 3, 5), (14, 4, 3), (23, 5, 4)]
++    for a, b, c in vals:
++        assert f_empty(a, b, c) == f_default(a, b, c)
++
++def test_nested_mod_left_operand_parentheses_in_printer():
++    from sympy.utilities.lambdify import lambdastr
++    s = lambdastr((x, y, z), Mod(Mod(x, y), z)).replace(" ", "")
++    # Expect explicit parentheses around the left modulo result: (x%y)%z

@@ -1,0 +1,210 @@
+diff --git a/tests/prefetch_related/test_prefetch_slicing_more.py b/tests/prefetch_related/test_prefetch_slicing_more.py
+new file mode 100644
+index 0000000000..7aa23f5c7b
+--- /dev/null
++++ b/tests/prefetch_related/test_prefetch_slicing_more.py
+@@ -0,0 +1,204 @@
++from django.test import TestCase
++from django.db.models import Prefetch
++
++from .models import Author, Book, BookWithYear
++from .tests import TestDataMixin
++
++
++class ExtendedPrefetchLimitTests(TestDataMixin, TestCase):
++    def test_m2m_forward_bounded_slice(self):
++        authors = Author.objects.all()  # Uses Meta.ordering by id
++        with self.assertNumQueries(3):
++            books = list(
++                Book.objects.prefetch_related(
++                    Prefetch("authors", authors),
++                    Prefetch("authors", authors[:2], to_attr="authors_first2"),
++                )
++            )
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(book.authors_first2, list(book.authors.all())[:2])
++
++    def test_m2m_reverse_bounded_slice(self):
++        books = Book.objects.order_by("title")
++        with self.assertNumQueries(3):
++            authors = list(
++                Author.objects.prefetch_related(
++                    Prefetch("books", books),
++                    Prefetch("books", books[:2], to_attr="books_first2"),
++                )
++            )
++        for author in authors:
++            with self.subTest(author=author):
++                self.assertEqual(author.books_first2, list(author.books.all())[:2])
++
++    def test_foreignkey_reverse_bounded_slice(self):
++        authors = Author.objects.order_by("-name")
++        with self.assertNumQueries(3):
++            books = list(
++                Book.objects.prefetch_related(
++                    Prefetch("first_time_authors", authors),
++                    Prefetch(
++                        "first_time_authors",
++                        authors[:2],
++                        to_attr="first_time_authors_first2",
++                    ),
++                )
++            )
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(
++                    book.first_time_authors_first2,
++                    list(book.first_time_authors.all().order_by("-name"))[:2],
++                )
++
++    def test_m2m_forward_low_high_slice(self):
++        authors = Author.objects.all()
++        with self.assertNumQueries(3):
++            books = list(
++                Book.objects.prefetch_related(
++                    Prefetch("authors", authors),
++                    Prefetch("authors", authors[1:3], to_attr="authors_1_3"),
++                )
++            )
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(book.authors_1_3, list(book.authors.all())[1:3])
++
++    def test_m2m_forward_empty_slice_zero(self):
++        authors = Author.objects.all()
++        with self.assertNumQueries(2):
++            books = list(
++                Book.objects.prefetch_related(
++                    Prefetch("authors", authors),
++                    Prefetch("authors", authors[:0], to_attr="authors_empty"),
++                )
++            )
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(book.authors_empty, [])
++
++    def test_m2m_forward_empty_slice_large_range(self):
++        authors = Author.objects.all()
++        with self.assertNumQueries(3):
++            books = list(
++                Book.objects.prefetch_related(
++                    Prefetch("authors", authors),
++                    Prefetch("authors", authors[100:200], to_attr="authors_empty_big"),
++                )
++            )
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(book.authors_empty_big, [])
++
++    def test_m2m_forward_explicit_ordering_bounded_slice(self):
++        # Explicit ordering different from Meta to ensure order_by is respected.
++        authors = Author.objects.order_by("-name")
++        with self.assertNumQueries(3):
++            books = list(
++                Book.objects.prefetch_related(
++                    Prefetch("authors", authors),
++                    Prefetch(
++                        "authors",
++                        authors[1:3],
++                        to_attr="authors_byname_1_3",
++                    ),
++                )
++            )
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(
++                    book.authors_byname_1_3,
++                    list(book.authors.all().order_by("-name"))[1:3],
++                )
++
++    def test_m2m_forward_on_book_with_no_authors(self):
++        # Add a book with no authors to test per-partition slicing on empty relation.
++        empty_book = Book.objects.create(title="No Authors")
++        authors = Author.objects.all()
++        with self.assertNumQueries(3):
++            books = list(
++                Book.objects.order_by("id").prefetch_related(
++                    Prefetch("authors", authors),
++                    Prefetch("authors", authors[:2], to_attr="authors_first2"),
++                )
++            )
++        # Find the empty book in the prefetched list and assert empty slice returns [].
++        for book in books:
++            if book.pk == empty_book.pk:
++                self.assertEqual(book.authors_first2, [])
++        # Sanity for other books still matches sliced authors.
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(book.authors_first2, list(book.authors.all())[:2])
++class O2OPrefetchCacheTests(TestDataMixin, TestCase):
++    def test_forward_o2o_prefetch_default_queryset_sets_reverse_cache(self):
++        # Create a child with a forward OneToOneField to Book (parent link).
++        w = BookWithYear.objects.create(
++            id=self.book1.id, title=self.book1.title, published_year=2000
++        )
++        # Forward O2O: prefetch default queryset (queryset=None) for 'book'.
++        with self.assertNumQueries(2):
++            childs = list(BookWithYear.objects.prefetch_related("book"))
++        # Accessing o2o reverse from parent should be cached with no extra queries.
++        with self.assertNumQueries(0):
++            self.assertIs(childs[0].book.bookwithyear, childs[0])
++            self.assertEqual(childs[0].book_id, w.book_id)
++
++    def test_reverse_o2o_prefetch_default_queryset_sets_reverse_cache(self):
++        # Create a child with a forward OneToOneField to Book (parent link).
++        BookWithYear.objects.create(
++            id=self.book2.id, title=self.book2.title, published_year=1999
++        )
++        # Reverse O2O accessor from Book is 'bookwithyear'.
++        # Use default queryset (queryset=None) to hit internal get_queryset path.
++        with self.assertNumQueries(2):
++            parents = list(Book.objects.prefetch_related("bookwithyear"))
++        # Find the parent with a related child and ensure reverse is set and cached.
++        for p in parents:
++            with self.subTest(book=p):
++                with self.assertNumQueries(0):
++                    try:
++                        cw = p.bookwithyear
++                    except BookWithYear.DoesNotExist:
++                        cw = None
++                if p.pk == self.book2.pk:
++                    self.assertIsNotNone(cw)
++                    self.assertEqual(cw.book_id, p.id)
++                else:
++                    self.assertIsNone(cw)
++
++    def test_default_queryset_paths_for_m2m_and_reverse_fk(self):
++        # Ensure default prefetch (no explicit queryset) works alongside sliced prefetch
++        # and triggers internal queryset=None code paths.
++        authors = Author.objects.all()
++        with self.assertNumQueries(3):
++            books = list(
++                Book.objects.prefetch_related(
++                    "authors",  # default queryset path
++                    Prefetch("authors", authors[1:2], to_attr="authors_sliced"),
++                )
++            )
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(book.authors_sliced, list(book.authors.all())[1:2])
++
++        # Reverse FK default prefetch combined with sliced variant.
++        authors_ordered = Author.objects.order_by("-id")
++        with self.assertNumQueries(3):
++            books = list(
++                Book.objects.prefetch_related(
++                    "first_time_authors",  # default queryset path
++                    Prefetch(
++                        "first_time_authors",
++                        authors_ordered[:1],
++                        to_attr="first_time_authors_first",
++                    ),
++                )
++            )
++        for book in books:
++            with self.subTest(book=book):
++                self.assertEqual(
++                    book.first_time_authors_first,
++                    list(book.first_time_authors.all().order_by("-id"))[:1],
++                )

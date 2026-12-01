@@ -1,0 +1,147 @@
+diff --git a/tests/migrations/test_loader_namespace_and_fileless.py b/tests/migrations/test_loader_namespace_and_fileless.py
+new file mode 100644
+index 0000000000..ff8ac32749
+--- /dev/null
++++ b/tests/migrations/test_loader_namespace_and_fileless.py
+@@ -0,0 +1,141 @@
++from importlib import import_module
++
++from django.db import connection
++from django.db.migrations.loader import MigrationLoader
++from django.test import TestCase, override_settings
++
++
++class LoaderNamespaceAndFilelessTests(TestCase):
++    @override_settings(MIGRATION_MODULES={'migrations': 'migrations.test_migrations'})
++    def test_loading_package_without__file__(self):
++        """
++        Regular packages without __file__ still have their migrations loaded to
++        support frozen environments.
++        """
++        test_module = import_module('migrations.test_migrations')
++        # Save original attributes to restore after test.
++        module_file = getattr(test_module, '__file__', None)
++        module_origin = getattr(test_module.__spec__, 'origin', None)
++        module_has_location = getattr(test_module.__spec__, 'has_location', True)
++        try:
++            if hasattr(test_module, '__file__'):
++                delattr(test_module, '__file__')
++            test_module.__spec__.origin = None
++            test_module.__spec__.has_location = False
++            # Construct the loader after modifying attributes so the new
++            # conditional in load_disk() is exercised.
++            loader = MigrationLoader(connection)
++            loader.load_disk()
++            migrations = [
++                name for app, name in loader.disk_migrations if app == 'migrations'
++            ]
++            # All migrations should still be discovered.
++            self.assertCountEqual(migrations, ['0001_initial', '0002_second'])
++            # App should not be marked unmigrated.
++            self.assertNotIn('migrations', loader.unmigrated_apps)
++        finally:
++            # Restore original attributes.
++            if module_file is not None:
++                test_module.__file__ = module_file
++            elif hasattr(test_module, '__file__'):
++                delattr(test_module, '__file__')
++            test_module.__spec__.origin = module_origin
++            test_module.__spec__.has_location = module_has_location
++
++    @override_settings(MIGRATION_MODULES={'migrations': 'migrations.test_migrations'})
++    def test_rejects_nonlist_path_with_no__file__(self):
++        """
++        Simulate a PEP 420 namespace: no __file__ and __path__ not a list ->
++        should be rejected and marked as unmigrated.
++        """
++        test_module = import_module('migrations.test_migrations')
++        # Save originals.
++        orig_file = getattr(test_module, '__file__', None)
++        orig_origin = getattr(test_module.__spec__, 'origin', None)
++        orig_has_location = getattr(test_module.__spec__, 'has_location', True)
++        orig_path = getattr(test_module, '__path__', None)
++        try:
++            # Simulate namespace-like: no __file__ and non-list __path__.
++            if hasattr(test_module, '__file__'):
++                delattr(test_module, '__file__')
++            test_module.__spec__.origin = None
++            test_module.__spec__.has_location = False
++            # Make __path__ a tuple to simulate a non-list path container.
++            if orig_path is not None:
++                test_module.__path__ = tuple(orig_path)
++            loader = MigrationLoader(connection)
++            loader.load_disk()
++            # No migrations should be discovered for this app.
++            migrations = [name for app, name in loader.disk_migrations if app == 'migrations']
++            self.assertEqual(migrations, [])
++            # App should be marked as unmigrated.
++            self.assertIn('migrations', loader.unmigrated_apps)
++        finally:
++            # Restore originals.
++            if orig_file is not None:
++                test_module.__file__ = orig_file
++            elif hasattr(test_module, '__file__'):
++                delattr(test_module, '__file__')
++            test_module.__spec__.origin = orig_origin
++            test_module.__spec__.has_location = orig_has_location
++            if orig_path is not None:
++                test_module.__path__ = orig_path
++
++    @override_settings(MIGRATION_MODULES={'migrations': 'migrations.models'})
++    def test_non_package_module_marked_unmigrated(self):
++        """
++        If MIGRATION_MODULES points to a non-package module (no __path__),
++        it should be marked as unmigrated.
++        """
++        loader = MigrationLoader(connection)
++        loader.load_disk()
++        self.assertIn('migrations', loader.unmigrated_apps)
++        # Ensure no migrations discovered for this app.
++        migrations = [name for app, name in loader.disk_migrations if app == 'migrations']
++        self.assertEqual(migrations, [])
++    @override_settings(MIGRATION_MODULES={'migrations': 'migrations.test_migrations'})
++    def test_loading_package_without__file___with_list_subclass_path(self):
++        """
++        Regular packages without __file__ and with a __path__ that is a subclass
++        of list should still have their migrations loaded.
++        This ensures isinstance(..., list) is used rather than strict type checks.
++        """
++        test_module = import_module('migrations.test_migrations')
++        # Save original attributes to restore after test.
++        module_file = getattr(test_module, '__file__', None)
++        module_origin = getattr(test_module.__spec__, 'origin', None)
++        module_has_location = getattr(test_module.__spec__, 'has_location', True)
++        orig_path = getattr(test_module, '__path__', None)
++
++        class MyList(list):
++            pass
++
++        try:
++            if hasattr(test_module, '__file__'):
++                delattr(test_module, '__file__')
++            test_module.__spec__.origin = None
++            test_module.__spec__.has_location = False
++            # Make __path__ a subclass of list to simulate list-like container.
++            if orig_path is not None:
++                test_module.__path__ = MyList(orig_path)
++            # Construct the loader after modifying attributes so the new
++            # conditional in load_disk() is exercised.
++            loader = MigrationLoader(connection)
++            loader.load_disk()
++            migrations = [
++                name for app, name in loader.disk_migrations if app == 'migrations'
++            ]
++            # All migrations should still be discovered.
++            self.assertCountEqual(migrations, ['0001_initial', '0002_second'])
++            # App should not be marked unmigrated.
++            self.assertNotIn('migrations', loader.unmigrated_apps)
++        finally:
++            # Restore original attributes.
++            if module_file is not None:
++                test_module.__file__ = module_file
++            elif hasattr(test_module, '__file__'):
++                delattr(test_module, '__file__')
++            test_module.__spec__.origin = module_origin
++            test_module.__spec__.has_location = module_has_location
++            if orig_path is not None:
++                test_module.__path__ = orig_path

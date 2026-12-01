@@ -1,0 +1,226 @@
+diff --git a/tests/test_legend_no_offset.py b/tests/test_legend_no_offset.py
+new file mode 100644
+index 00000000..c2ac383a
+--- /dev/null
++++ b/tests/test_legend_no_offset.py
+@@ -0,0 +1,220 @@
++import numpy as np
++import matplotlib as mpl
++import seaborn as sns
++import seaborn.objects as so
++
++import pytest
++
++
++def _assert_all_texts_parse_as_floats(texts):
++    # Helper to ensure legend entries are numeric
++    for t in texts:
++        s = t.get_text()
++        assert s.strip() != ""
++        # Normalize unicode minus to ASCII hyphen for float parsing
++        s = s.replace("−", "-")
++        val = float(s)
++        assert isinstance(val, float)
++
++
++class TestObjectsLegendNoOffsetScientific:
++
++    def test_large_positive_color_no_offset(self, long_df):
++        # Map color to large values that would trigger an offset
++        color = long_df["z"] + 1e8
++        p = so.Plot(long_df, x="x", y="y", color=color).add(so.Dot()).plot()
++        legend = p._figure.legends[0]
++        assert legend.texts
++        _assert_all_texts_parse_as_floats(legend.texts)
++        for text in legend.texts:
++            s = text.get_text().replace("−", "-")
++            assert float(s) > 1e7
++
++    def test_large_positive_size_no_offset(self, long_df):
++        # Map size to large values that would trigger an offset
++        size = long_df["z"] + 1e8
++        p = so.Plot(long_df, x="x", y="y", pointsize=size).add(so.Dot()).plot()
++        legend = p._figure.legends[0]
++        assert legend.texts
++        _assert_all_texts_parse_as_floats(legend.texts)
++        for text in legend.texts:
++            s = text.get_text().replace("−", "-")
++            assert float(s) > 1e7
++
++    def test_large_negative_color_no_offset(self, long_df):
++        color = -long_df["z"] - 1e8
++        p = so.Plot(long_df, x="x", y="y", color=color).add(so.Dot()).plot()
++        legend = p._figure.legends[0]
++        assert legend.texts
++        _assert_all_texts_parse_as_floats(legend.texts)
++        for text in legend.texts:
++            s = text.get_text().replace("−", "-")
++            assert float(s) < -1e7
++
++    def test_small_values_color_no_scientific(self, long_df):
++        # Use very small values that might otherwise be formatted in scientific notation
++        color = long_df["f"] * 1e-8
++        p = so.Plot(long_df, x="x", y="y", color=color).add(so.Dot()).plot()
++        legend = p._figure.legends[0]
++        assert legend.texts
++        # Assert legend text values are very small in magnitude regardless of formatting
++        for text in legend.texts:
++            s = text.get_text().replace("−", "-")
++            val = float(s)
++            assert abs(val) < 1e-7
++
++    def test_rcparams_offset_enabled_but_legend_has_no_offset(self, long_df):
++        # Force rcParams to values that normally cause offset/scientific notation
++        old_useoffset = mpl.rcParams.get("axes.formatter.useoffset")
++        old_threshold = mpl.rcParams.get("axes.formatter.offset_threshold")
++        try:
++            mpl.rcParams["axes.formatter.useoffset"] = True
++            mpl.rcParams["axes.formatter.offset_threshold"] = 1
++            color = long_df["z"] + 1e8
++            p = so.Plot(long_df, x="x", y="y", color=color).add(so.Dot()).plot()
++            legend = p._figure.legends[0]
++            assert legend.texts
++            _assert_all_texts_parse_as_floats(legend.texts)
++            for text in legend.texts:
++                s = text.get_text().replace("−", "-")
++                assert float(s) > 1e7
++        finally:
++            mpl.rcParams["axes.formatter.useoffset"] = old_useoffset
++            mpl.rcParams["axes.formatter.offset_threshold"] = old_threshold
++
++    def test_objects_nominal_scale_categorical_color(self, long_df):
++        # Exercise Nominal._setup path with categorical color to cover copy/tick/label/CatScale/PseudoAxis
++        p = so.Plot(long_df, x="x", y="y", color=long_df["a"]).add(so.Dot()).plot()
++        legend = p._figure.legends[0]
++        assert legend.texts
++        # Ensure legend labels correspond to categories in "a"
++        cat_levels = sorted(set(long_df["a"]))
++        # Extract legend label texts
++        labels = [t.get_text() for t in legend.texts if t.get_text().strip()]
++        # We do not assume ordering; just check that labels are a subset of categories
++        assert set(labels).issubset(set(map(str, cat_levels)))
++        # And at least one category is present
++        assert any(lbl in map(str, cat_levels) for lbl in labels)
++
++
++class TestRelationalLegendNoOffsetScientific:
++
++    def test_relplot_hue_large_positive_no_offset(self, long_df):
++        g = sns.relplot(data=long_df, x="x", y="y", hue=long_df["z"] + 1e8)
++        assert g.legend is not None
++        assert g.legend.texts
++        _assert_all_texts_parse_as_floats(g.legend.texts)
++        for text in g.legend.texts:
++            s = text.get_text().replace("−", "-")
++            assert float(s) > 1e7
++
++    def test_scatterplot_size_large_positive_no_offset(self, long_df):
++        ax = sns.scatterplot(data=long_df, x="x", y="y", size=long_df["z"] + 1e8)
++        legend = ax.get_legend()
++        assert legend is not None
++        texts = legend.texts
++        assert texts
++        _assert_all_texts_parse_as_floats(texts)
++        for text in texts:
++            s = text.get_text().replace("−", "-")
++            assert float(s) > 1e7
++
++    def test_relplot_hue_large_negative_no_offset(self, long_df):
++        g = sns.relplot(data=long_df, x="x", y="y", hue=-(long_df["z"] + 1e8))
++        assert g.legend is not None
++        assert g.legend.texts
++        _assert_all_texts_parse_as_floats(g.legend.texts)
++        for text in g.legend.texts:
++            s = text.get_text().replace("−", "-")
++            assert float(s) < -1e7
++
++    def test_relplot_hue_small_values_numeric_and_small(self, long_df):
++        # For classical API, colorbar/tick formatting may still use scientific notation.
++        # We assert that labels are numeric and have small magnitude.
++        g = sns.relplot(data=long_df, x="x", y="y", hue=long_df["f"] * 1e-8)
++        assert g.legend is not None
++        assert g.legend.texts
++        _assert_all_texts_parse_as_floats(g.legend.texts)
++        for text in g.legend.texts:
++            s = text.get_text().replace("−", "-")
++            val = float(s)
++            assert abs(val) < 1e-7
++
++    def test_relplot_hue_lognorm_triggers_loglocator_and_logformatter(self, long_df):
++        # Use LogNorm to ensure LogLocator is selected and LogFormatter branch is exercised
++        # Use strictly positive values for log normalization
++        positive_vals = long_df["z"] + 1  # z is lognormal, but ensure >0
++        g = sns.relplot(
++            data=long_df, x="x", y="y", hue=positive_vals,
++            hue_norm=mpl.colors.LogNorm()
++        )
++        assert g.legend is not None
++        assert g.legend.texts
++        # Labels should be numeric; they may include scientific notation or powers of 10
++        for text in g.legend.texts:
++            s = text.get_text().replace("−", "-")
++            # Accept labels like '1e+01' or '10' etc.
++            float(s)
++
++    def test_relplot_rcparams_offset_enabled_but_legend_has_no_offset(self, long_df):
++        old_useoffset = mpl.rcParams.get("axes.formatter.useoffset")
++        old_threshold = mpl.rcParams.get("axes.formatter.offset_threshold")
++        try:
++            mpl.rcParams["axes.formatter.useoffset"] = True
++            mpl.rcParams["axes.formatter.offset_threshold"] = 1
++            g = sns.relplot(data=long_df, x="x", y="y", hue=long_df["z"] + 1e12)
++            assert g.legend is not None
++            assert g.legend.texts
++            _assert_all_texts_parse_as_floats(g.legend.texts)
++            for text in g.legend.texts:
++                # Very large values should still be printed without offset/scientific in seaborn-generated legends
++                s = text.get_text().replace("−", "-")
++                assert float(s) > 1e11
++        finally:
++            mpl.rcParams["axes.formatter.useoffset"] = old_useoffset
++            mpl.rcParams["axes.formatter.offset_threshold"] = old_threshold
++class TestAdditionalCoverage:
++
++    def test_objects_nominal_color_categorical_legend(self, long_df):
++        # Use a categorical variable for color to trigger Nominal._setup with axis=None
++        p = so.Plot(long_df, x="x", y="y", color="a").add(so.Dot()).plot()
++        legend = p._figure.legends[0]
++        assert legend is not None
++        labels = [t.get_text() for t in legend.texts if t.get_text().strip()]
++        # Assert we got the unique categories (order-insensitive)
++        expected = set(long_df["a"].astype(str).unique().tolist())
++        assert set(labels) == expected
++
++    def test_utils_locator_to_legend_entries_logformatter_branch(self):
++        import matplotlib as mpl
++        from seaborn.utils import locator_to_legend_entries
++        # Create a LogLocator so the function uses LogFormatter branch
++        locator = mpl.ticker.LogLocator(base=10.0)
++        limits = (1e-2, 1e2)
++        raw, formatted = locator_to_legend_entries(locator, limits, float)
++        assert isinstance(raw, list) and isinstance(formatted, list)
++        assert len(raw) == len(formatted)
++        assert len(raw) > 0
++        # Ensure raw levels are within limits
++        assert all(limits[0] <= v <= limits[1] for v in raw)
++        # Ensure formatted labels are non-empty strings
++        assert all(isinstance(s, str) and s.strip() != "" for s in formatted)
++
++class TestPrecisionRetentionLargeFractional:
++
++    def test_objects_color_large_fractional_values_preserve_decimals(self, long_df):
++        import seaborn.objects as so
++        # Create large values near 1e7 with a very small fractional span to induce fractional ticks
++        frac_small = (long_df["x"] % 3) / 10.0  # 0.0, 0.1, 0.2
++        color = 10000000.25 + frac_small        # Range: [10000000.25, 10000000.45]
++        p = so.Plot(long_df, x="x", y="y", color=color).add(so.Dot()).plot()
++        legend = p._figure.legends[0]
++        assert legend is not None and legend.texts
++        texts = [t.get_text() for t in legend.texts if t.get_text().strip()]
++        # Ensure at least one label contains a decimal point, indicating fractional ticks are preserved
++        assert any("." in s for s in texts), f"Expected decimal point in legend labels, got: {texts}"
++        # Ensure labels are numeric and within the large-magnitude range
++        for s in texts:
++            s_norm = s.replace("−", "-")
++            val = float(s_norm)
++            assert val >= 1e7

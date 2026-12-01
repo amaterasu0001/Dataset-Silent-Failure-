@@ -1,0 +1,146 @@
+diff --git a/tests/dbshell/test_postgresql.py b/tests/dbshell/test_postgresql.py
+index 02924d0bcc..c25a0add48 100644
+--- a/tests/dbshell/test_postgresql.py
++++ b/tests/dbshell/test_postgresql.py
+@@ -151,10 +151,139 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+             ),
+         )
+ 
+-    def test_parameters(self):
++    def test_parameters_single_flag_with_dbname(self):
++        # Single parameter should appear before the database name.
+         self.assertEqual(
+             self.settings_to_cmd_args_env({"NAME": "dbname"}, ["--help"]),
+-            (["psql", "dbname", "--help"], None),
++            (["psql", "--help", "dbname"], None),
++        )
++
++    def test_parameters_multiple_flags_and_values_with_dbname(self):
++        # Multiple parameters (flags and values) should preserve order and
++        # appear before the database name.
++        params = ["-c", "SELECT 1;", "-f", "myfile.sql", "--single-transaction"]
++        args, env = self.settings_to_cmd_args_env({"NAME": "dbname"}, params)
++        self.assertIsNone(env)
++        # psql executable first.
++        self.assertEqual(args[0], "psql")
++        # Parameters should be inserted as-is before dbname.
++        self.assertEqual(
++            args[1:1 + len(params)],
++            params,
++        )
++        # Last argument should be the database name.
++        self.assertEqual(args[-1], "dbname")
++        # No duplication of dbname.
++        self.assertEqual(args.count("dbname"), 1)
++
++    def test_parameters_without_dbname(self):
++        # When no NAME is given, parameters should still be passed through and
++        # any default database name (if appended by the backend) must come
++        # after all parameters.
++        params = ["-c", "SELECT 1;"]
++        args, env = self.settings_to_cmd_args_env({}, params)
++        self.assertIsNone(env)
++        # psql executable and parameters are preserved at the beginning.
++        self.assertEqual(args[: 1 + len(params)], ["psql"] + params)
++        # There may or may not be a default database name appended; if it is,
++        # it must be a single extra argument after the parameters.
++        self.assertGreaterEqual(len(args), 1 + len(params))
++        if len(args) > 1 + len(params):
++            # Only one extra element is allowed and it acts as the dbname.
++            self.assertEqual(len(args), 1 + len(params) + 1)
++
++    def test_parameters_empty_list_with_dbname(self):
++        # Empty parameters list should behave exactly like no parameters.
++        args_with, env_with = self.settings_to_cmd_args_env({"NAME": "dbname"}, [])
++        args_without, env_without = self.settings_to_cmd_args_env({"NAME": "dbname"})
++        self.assertEqual(env_with, env_without)
++        self.assertEqual(
++            args_with,
++            ["psql", "dbname"],
++        )
++        self.assertEqual(args_with, args_without)
++
++    def test_parameters_with_spaces_and_special_chars(self):
++        # Parameters containing spaces or special characters must be passed
++        # through as separate list items (the calling layer handles quoting).
++        query = "SELECT 'a b'::text;"
++        params = ["-c", query]
++        args, env = self.settings_to_cmd_args_env({"NAME": "dbname"}, params)
++        self.assertIsNone(env)
++        self.assertEqual(args[0], "psql")
++        self.assertEqual(args[1], "-c")
++        self.assertEqual(args[2], query)
++        self.assertEqual(args[-1], "dbname")
++
++    def test_parameters_combined_with_connection_options(self):
++        # Connection options (-U/-h/-p) must precede custom parameters, which in
++        # turn must precede the database name.
++        settings = {
++            "NAME": "dbname",
++            "USER": "someuser",
++            "HOST": "somehost",
++            "PORT": "444",
++        }
++        params = ["-c", "SELECT 1;"]
++        args, env = self.settings_to_cmd_args_env(settings, params)
++        self.assertIsNone(env)
++        # Basic structure and ordering.
++        self.assertEqual(
++            args,
++            [
++                "psql",
++                "-U",
++                "someuser",
++                "-h",
++                "somehost",
++                "-p",
++                "444",
++            ]
++            + params
++            + ["dbname"],
++        )
++
++    def test_parameters_with_environment_options(self):
++        # Environment-based options (service, ssl, passfile) must not disturb
++        # the ordering of parameters vs dbname in the args list.
++        settings = {
++            "NAME": "dbname",
++            "USER": "user",
++            "PASSWORD": "pwd",
++            "HOST": "host",
++            "PORT": "5432",
++            "OPTIONS": {
++                "service": "django_test",
++                "sslmode": "require",
++                "passfile": "~/.pgpass",
++            },
++        }
++        params = ["-c", "SELECT 1;"]
++        args, env = self.settings_to_cmd_args_env(settings, params)
++        # Check environment variables.
++        self.assertEqual(
++            env,
++            {
++                "PGSERVICE": "django_test",
++                "PGSSLMODE": "require",
++                "PGPASSFILE": "~/.pgpass",
++                "PGPASSWORD": "pwd",
++            },
++        )
++        # Args ordering: psql, connection flags, params, dbname.
++        self.assertEqual(
++            args,
++            [
++                "psql",
++                "-U",
++                "user",
++                "-h",
++                "host",
++                "-p",
++                "5432",
++            ]
++            + params
++            + ["dbname"],
+         )
+ 
+     @skipUnless(connection.vendor == "postgresql", "Requires a PostgreSQL connection")

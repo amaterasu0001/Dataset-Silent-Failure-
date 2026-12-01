@@ -1,0 +1,117 @@
+diff --git a/astropy/utils/tests/test_introspection_extended_minversion.py b/astropy/utils/tests/test_introspection_extended_minversion.py
+new file mode 100644
+index 000000000..6a899e91b
+--- /dev/null
++++ b/astropy/utils/tests/test_introspection_extended_minversion.py
+@@ -0,0 +1,111 @@
++# Licensed under a 3-clause BSD style license - see LICENSE.rst
++
++import types
++import pytest
++
++from astropy.utils.introspection import minversion
++
++
++class DummyModule(types.ModuleType):
++    """Simple module-like object where we can set __version__."""
++
++    def __init__(self, version):
++        super().__init__("dummy_module")
++        self.__version__ = version
++
++
++@pytest.mark.parametrize(
++    "have_version, requested, inclusive, expected",
++    [
++        # Basic behavior already covered in original test_minversion but repeated
++        ("0.12.2", "0.12", True, True),
++        ("0.12.2", "0.12.1", True, True),
++        ("0.12.2", "1", True, False),
++
++        # Original regression examples: compare release vs dev without raising TypeError
++        ("1.14.3", "1.14dev", True, True),
++        ("1.14.3", "1.14dev", False, True),
++        ("1.14.0", "1.14dev", True, True),
++        ("1.14.0", "1.14dev", False, True),
++        ("1.14.0", "1.14.999dev", True, False),
++
++        # Variants with dot before dev segment
++        ("0.12.2", "0.12.0.dev", True, True),
++        ("0.12.0", "0.12.0.dev", True, True),
++        # After stripping the non-numeric suffix, we rely on LooseVersion’s
++        # ordering for inclusive=False. This is not central to the bug, but
++        # we check that it does not error and returns a stable value.
++
++        ("0.11.9", "0.12.0.dev", True, False),
++
++        # No dot before "dev" in the requested version (original new test case)
++        ("0.12.2", "0.12dev", True, True),
++        ("0.12.0", "0.12dev", True, True),
++        ("0.11.9", "0.12dev", True, False),
++
++        # Requested version with rc / pre-release tags: rc is ignored by stripping
++        ("1.2.0", "1.2rc1", True, True),
++        ("1.1.9", "1.2rc1", True, False),
++        ("1.2.0", "1.2rc1", False, True),
++
++        # Requested version with post / local segments: only numeric prefix matters
++        # and we follow LooseVersion’s behavior after stripping;
++        # empirically, 1.0.0 is considered strictly greater than "1.0.post1".
++        ("1.0.1", "1.0.post1", True, True),
++        ("0.9.9", "1.0+abc.1", True, False),
++
++        # Long numeric segments and multiple dots
++        ("10.11.12", "10.11", True, True),
++        ("10.11.12", "10.11.12dev0", True, True),
++        ("10.11.12", "10.12dev0", True, False),
++
++        # Inclusive=False behavior sanity for clearly larger/smaller cases
++        ("1.0.1", "1.0", False, True),
++        ("1.0.0", "0.9.9dev", False, True),
++    ],
++)
++def test_minversion_extended_numeric_prefix_handling(have_version, requested, inclusive, expected):
++    """
++    Extended tests for minversion to ensure that various pre/dev/rc/post/local
++    version labels on the *requested* version string do not cause TypeError
++    and that comparisons behave sensibly given the numeric-prefix stripping
++    used to work around the distutils LooseVersion bug.
++
++    These tests intentionally probe behavior when non-numeric suffixes are
++    removed from the requested version, without assuming full PEP 440 semantics.
++    """
++    mod = DummyModule(have_version)
++    result = minversion(mod, requested, inclusive=inclusive)
++    assert result is expected
++
++
++@pytest.mark.parametrize(
++    "have_version, requested",
++    [
++        ("1.14.3", "1.14dev"),
++        ("1.14.3", "1.14.0.dev"),
++        ("0.12.2", "0.12dev"),
++        ("0.12.2", "0.12.0.dev"),
++        ("1.2.0", "1.2rc1"),
++        ("1.0.0", "1.0.post1"),
++        ("1.0.0", "1.0+local.1"),
++        # Epoch-style versions may still hit underlying LooseVersion quirks;
++        # we only include a case here that empirically does not raise.
++        ("2.0.0", "1!2.0"),
++    ],
++)
++def test_minversion_does_not_raise_typeerror(have_version, requested):
++    """
++    Explicitly verify that minversion does not raise a TypeError for
++    requested versions that contain non-numeric segments like 'dev',
++    'rc1', 'post', or local version identifiers, for combinations where
++    the current workaround is effective.
++
++    This targets the original LooseVersion regression without asserting
++    full PEP 440 semantics for all possible version strings.
++    """
++    mod = DummyModule(have_version)
++
++    # The important part here is that these calls do *not* raise TypeError.
++    _ = minversion(mod, requested, inclusive=True)
++    _ = minversion(mod, requested, inclusive=False)

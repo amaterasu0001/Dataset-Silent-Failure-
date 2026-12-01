@@ -1,0 +1,122 @@
+diff --git a/tests/decorators/test_method_decorator_wrapper_assignments.py b/tests/decorators/test_method_decorator_wrapper_assignments.py
+new file mode 100644
+index 0000000000..429c6def28
+--- /dev/null
++++ b/tests/decorators/test_method_decorator_wrapper_assignments.py
+@@ -0,0 +1,116 @@
++from functools import wraps
++from django.test import SimpleTestCase
++
++from django.utils.decorators import method_decorator
++
++
++class MethodDecoratorWrapperAssignmentsTests(SimpleTestCase):
++    def test_preserves_basic_wrapper_assignments_single_decorator(self):
++        captured = []
++
++        def decorator(func):
++            @wraps(func)
++            def inner(*args, **kwargs):
++                captured.append({
++                    'name': getattr(func, '__name__', None),
++                    'module': getattr(func, '__module__', None),
++                    'qualname': getattr(func, '__qualname__', None),
++                    'doc': getattr(func, '__doc__', None),
++                })
++                return func(*args, **kwargs)
++            return inner
++
++        class Test:
++            @method_decorator(decorator)
++            def method(self):
++                """method docstring"""
++                return 'ok'
++
++        Test().method()
++        self.assertEqual(len(captured), 1)
++        self.assertEqual(captured[0]['name'], 'method')
++        self.assertIsNotNone(captured[0]['module'])
++        # Qualname often includes the class; ensure it contains method name.
++        self.assertIn('method', captured[0]['qualname'] or '')
++        self.assertEqual(captured[0]['doc'], 'method docstring')
++
++    def test_preserves_wrapper_assignments_with_multiple_decorators(self):
++        captured1 = []
++        captured2 = []
++
++        def decorator1(func):
++            @wraps(func)
++            def inner(*args, **kwargs):
++                captured1.append({
++                    'name': getattr(func, '__name__', None),
++                    'module': getattr(func, '__module__', None),
++                })
++                return func(*args, **kwargs)
++            return inner
++
++        def decorator2(func):
++            @wraps(func)
++            def inner(*args, **kwargs):
++                captured2.append({
++                    'name': getattr(func, '__name__', None),
++                    'module': getattr(func, '__module__', None),
++                })
++                return func(*args, **kwargs)
++            return inner
++
++        class Test:
++            @method_decorator([decorator1, decorator2])
++            def method(self):
++                return 'ok'
++
++        Test().method()
++        self.assertEqual(len(captured1), 1)
++        self.assertEqual(len(captured2), 1)
++        self.assertEqual(captured1[0]['name'], 'method')
++        self.assertIsNotNone(captured1[0]['module'])
++        self.assertEqual(captured2[0]['name'], 'method')
++        self.assertIsNotNone(captured2[0]['module'])
++
++    def test_wrapper_assignments_available_in_exception_handling(self):
++        captured = {}
++
++        def logger(func):
++            @wraps(func)
++            def inner(*args, **kwargs):
++                try:
++                    return func(*args, **kwargs)
++                except Exception:
++                    return 'err'
++                finally:
++                    captured['name'] = getattr(func, '__name__', None)
++                    captured['module'] = getattr(func, '__module__', None)
++            return inner
++
++        class Test:
++            @method_decorator(logger)
++            def method(self):
++                raise RuntimeError('boom')
++
++        self.assertEqual(Test().method(), 'err')
++        self.assertEqual(captured.get('name'), 'method')
++        self.assertIsNotNone(captured.get('module'))
++
++    def test_wrapped_attribute_points_to_original_method(self):
++        captured_wrapped_name = None
++
++        def decorator(func):
++            @wraps(func)
++            def inner(*args, **kwargs):
++                nonlocal captured_wrapped_name
++                wrapped = getattr(func, '__wrapped__', None)
++                captured_wrapped_name = getattr(wrapped, '__name__', None)
++                return func(*args, **kwargs)
++            return inner
++
++        class Test:
++            @method_decorator(decorator)
++            def method(self):
++                return 'ok'
++
++        Test().method()
++        self.assertEqual(captured_wrapped_name, 'method')

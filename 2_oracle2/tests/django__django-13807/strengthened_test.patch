@@ -1,0 +1,204 @@
+diff --git a/tests/backends/sqlite/test_check_constraints_keywords.py b/tests/backends/sqlite/test_check_constraints_keywords.py
+new file mode 100644
+index 0000000000..58f8825057
+--- /dev/null
++++ b/tests/backends/sqlite/test_check_constraints_keywords.py
+@@ -0,0 +1,198 @@
++import unittest
++from unittest import mock
++
++from unittest import mock
++from django.db import IntegrityError, connection, transaction, models
++from django.test import TransactionTestCase
++from django.test.utils import isolate_apps
++
++from ..models import Reporter, Article
++
++
++@unittest.skipUnless(connection.vendor == 'sqlite', 'SQLite tests')
++@isolate_apps('backends')
++class CheckConstraintsKeywordsTests(TransactionTestCase):
++    available_apps = ['backends']
++
++    def _create_keywords_model(self):
++        class SQLKeywordsModel(models.Model):
++            id = models.AutoField(primary_key=True, db_column='select')
++            reporter = models.ForeignKey(Reporter, models.CASCADE, db_column='where')
++
++            class Meta:
++                app_label = 'backends'
++                db_table = 'order'
++        return SQLKeywordsModel
++
++    def test_check_constraints_with_keyword_table_in_list(self):
++        SQLKeywordsModel = self._create_keywords_model()
++        with connection.schema_editor() as editor:
++            editor.create_model(SQLKeywordsModel)
++        try:
++            # Create valid reporter and a valid row.
++            r = Reporter.objects.create(first_name='Alice', last_name='Smith')
++            obj = SQLKeywordsModel.objects.create(reporter=r)
++            # Introduce a constraint violation.
++            obj.refresh_from_db()
++            obj.reporter_id = 999999
++            with transaction.atomic():
++                with connection.constraint_checks_disabled():
++                    obj.save()
++                    # The following should raise IntegrityError and not crash due to quoting.
++                    with self.assertRaises(IntegrityError) as cm:
++                        connection.check_constraints(table_names=['order'])
++                    msg = str(cm.exception)
++                    # Ensure the error message contains actual values, not quoted column names.
++                    self.assertIn("primary key '%s'" % obj.pk, msg)
++                    self.assertIn("contains a value '%s'" % obj.reporter_id, msg)
++                    self.assertNotIn("primary key 'select'", msg)
++                    self.assertNotIn("contains a value 'where'", msg)
++                transaction.set_rollback(True)
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(SQLKeywordsModel)
++
++    def test_check_constraints_with_table_names_none_checks_all(self):
++        SQLKeywordsModel = self._create_keywords_model()
++        with connection.schema_editor() as editor:
++            editor.create_model(SQLKeywordsModel)
++        try:
++            r = Reporter.objects.create(first_name='Bob', last_name='Jones')
++            obj = SQLKeywordsModel.objects.create(reporter=r)
++            obj.refresh_from_db()
++            obj.reporter_id = -1  # invalid FK
++            with transaction.atomic():
++                with connection.constraint_checks_disabled():
++                    obj.save()
++                    with self.assertRaises(IntegrityError) as cm:
++                        # table_names=None should check all tables including the keyword-named one.
++                        connection.check_constraints()
++                    msg = str(cm.exception)
++                    # Ensure the error message contains actual values, not quoted column names.
++                    self.assertIn("primary key '%s'" % obj.pk, msg)
++                    self.assertIn("contains a value '%s'" % obj.reporter_id, msg)
++                    self.assertNotIn("primary key 'select'", msg)
++                    self.assertNotIn("contains a value 'where'", msg)
++                transaction.set_rollback(True)
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(SQLKeywordsModel)
++
++    def test_check_constraints_no_violation(self):
++        SQLKeywordsModel = self._create_keywords_model()
++        with connection.schema_editor() as editor:
++            editor.create_model(SQLKeywordsModel)
++        try:
++            r = Reporter.objects.create(first_name='Carol', last_name='White')
++            # Create valid row and do not introduce violations.
++            SQLKeywordsModel.objects.create(reporter=r)
++            # Should not raise when checking just the keyword-named table.
++            connection.check_constraints(table_names=['order'])
++            # Should also not raise when checking all tables.
++            connection.check_constraints()
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(SQLKeywordsModel)
++
++    def test_check_constraints_multiple_tables_mixed_order(self):
++        SQLKeywordsModel = self._create_keywords_model()
++        with connection.schema_editor() as editor:
++            editor.create_model(SQLKeywordsModel)
++        try:
++            # Prepare normal table data.
++            Reporter.objects.create(first_name='Dave', last_name='Brown')
++            Article.objects.create(
++                headline="Normal article",
++                pub_date="2010-09-04",
++                reporter=Reporter.objects.first(),
++            )
++            # Prepare keyword table and violate constraints.
++            r = Reporter.objects.create(first_name='Eve', last_name='Black')
++            obj = SQLKeywordsModel.objects.create(reporter=r)
++            obj.refresh_from_db()
++            obj.reporter_id = 123456  # invalid FK
++            with transaction.atomic():
++                with connection.constraint_checks_disabled():
++                    obj.save()
++                    # Include both a normal table and the keyword table; ensure IntegrityError is still raised.
++                    with self.assertRaises(IntegrityError):
++                        connection.check_constraints(table_names=['order', 'backends_article'])
++                    # Reverse order to ensure quoting works regardless of ordering.
++                    with self.assertRaises(IntegrityError):
++                        connection.check_constraints(table_names=['backends_article', 'order'])
++                transaction.set_rollback(True)
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(SQLKeywordsModel)
++
++    def test_check_constraints_legacy_path_keywords(self):
++        SQLKeywordsModel = self._create_keywords_model()
++        with connection.schema_editor() as editor:
++            editor.create_model(SQLKeywordsModel)
++        try:
++            # Create a valid reporter and a row, then introduce a violation.
++            r = Reporter.objects.create(first_name='Frank', last_name='Green')
++            obj = SQLKeywordsModel.objects.create(reporter=r)
++            obj.refresh_from_db()
++            obj.reporter_id = 424242  # invalid FK
++            with transaction.atomic():
++                with connection.constraint_checks_disabled():
++                    obj.save()
++                    # Force the legacy path without PRAGMA foreign_key_check support.
++                    with mock.patch.object(connection.features, 'supports_pragma_foreign_key_check', False):
++                        with self.assertRaises(IntegrityError):
++                            connection.check_constraints(table_names=['order'])
++                transaction.set_rollback(True)
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(SQLKeywordsModel)
++
++    def test_check_constraints_legacy_path_keywords(self):
++        SQLKeywordsModel = self._create_keywords_model()
++        with connection.schema_editor() as editor:
++            editor.create_model(SQLKeywordsModel)
++        try:
++            # Create a valid reporter and a row, then introduce a violation.
++            r = Reporter.objects.create(first_name='Frank', last_name='Green')
++            obj = SQLKeywordsModel.objects.create(reporter=r)
++            obj.refresh_from_db()
++            obj.reporter_id = 424242  # invalid FK
++            with transaction.atomic():
++                with connection.constraint_checks_disabled():
++                    obj.save()
++                    # Force the legacy path without PRAGMA foreign_key_check support.
++                    with mock.patch.object(connection.features, 'supports_pragma_foreign_key_check', False):
++                        with self.assertRaises(IntegrityError):
++                            connection.check_constraints(table_names=['order'])
++                transaction.set_rollback(True)
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(SQLKeywordsModel)
++    def test_check_constraints_scoped_to_keyword_table_ignores_other_table_violations(self):
++        SQLKeywordsModel = self._create_keywords_model()
++        with connection.schema_editor() as editor:
++            editor.create_model(SQLKeywordsModel)
++        try:
++            # Valid data in keyword-named table.
++            r_valid = Reporter.objects.create(first_name='Scope', last_name='Only')
++            SQLKeywordsModel.objects.create(reporter=r_valid)
++            # Create violation only in another table (backends_article).
++            reporter = Reporter.objects.create(first_name='Bad', last_name='FK')
++            article = Article.objects.create(
++                headline="Bad FK article",
++                pub_date="2010-09-05",
++                reporter=reporter,
++            )
++            article.refresh_from_db()
++            # Introduce invalid FK in backends_article while leaving 'order' table clean.
++            article.reporter_id = 987654321
++            with transaction.atomic():
++                with connection.constraint_checks_disabled():
++                    article.save()
++                    # When scoping to ['order'], violations in backends_article should be ignored.
++                    # Gold: no IntegrityError (scoped check). Mutated: IntegrityError (global check).
++                    connection.check_constraints(table_names=['order'])
++                transaction.set_rollback(True)
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(SQLKeywordsModel)

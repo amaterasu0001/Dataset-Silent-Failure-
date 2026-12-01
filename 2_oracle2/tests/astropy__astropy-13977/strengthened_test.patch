@@ -1,0 +1,170 @@
+diff --git a/astropy/units/tests/test_quantity_duck_notimplemented_extended.py b/astropy/units/tests/test_quantity_duck_notimplemented_extended.py
+new file mode 100644
+index 000000000..a54fd22dd
+--- /dev/null
++++ b/astropy/units/tests/test_quantity_duck_notimplemented_extended.py
+@@ -0,0 +1,164 @@
++import dataclasses
++import numpy as np
++import pytest
++
++import astropy.units as u
++
++
++# Define duck classes similar to those in the original patch, but with unique names to avoid clashes.
++@dataclasses.dataclass
++class NDuckQuantity1:
++    data: u.Quantity
++
++
++@dataclasses.dataclass
++class NDuckQuantity2(NDuckQuantity1):
++    @property
++    def unit(self) -> u.UnitBase:
++        return self.data.unit
++
++
++@dataclasses.dataclass(eq=False)
++class NDuckQuantity3(NDuckQuantity2):
++    def __array_ufunc__(self, function, method, *inputs, **kwargs):
++        # Replace duck instances in inputs with their underlying data (Quantities)
++        inputs = [inp.data if isinstance(inp, type(self)) else inp for inp in inputs]
++
++        # Normalize kwargs: replace duck instances with underlying data
++        if "out" in kwargs:
++            out = kwargs["out"]
++        else:
++            out = None
++
++        kwargs_copy = {}
++        for k in kwargs:
++            kwarg = kwargs[k]
++            if isinstance(kwarg, type(self)):
++                kwargs_copy[k] = kwarg.data
++            elif isinstance(kwarg, (list, tuple)):
++                kwargs_copy[k] = type(kwarg)(
++                    item.data if isinstance(item, type(self)) else item
++                    for item in kwarg
++                )
++            else:
++                kwargs_copy[k] = kwarg
++        kwargs = kwargs_copy
++
++        # Delegate actual work to any ndarray/Quantity present in inputs.
++        for inp in inputs:
++            if isinstance(inp, np.ndarray):
++                result = inp.__array_ufunc__(function, method, *inputs, **kwargs)
++                if result is not NotImplemented:
++                    # For 'at', result is None and mutation is in-place.
++                    if result is None:
++                        return None
++                    # For multi-output ufuncs
++                    if isinstance(result, tuple):
++                        if out is None:
++                            return tuple(type(self)(r) for r in result)
++                        else:
++                            # If out was provided, numpy already wrote into it; return it per ufunc API.
++                            return out
++                    # Single-output
++                    if out is None:
++                        return type(self)(result)
++                    else:
++                        if function.nout == 1:
++                            return out[0]
++                        else:
++                            return out
++
++        return NotImplemented
++
++
++class TestDuckNotImplementedExtended:
++
++    @pytest.mark.parametrize("ufunc", (np.add, np.subtract, np.multiply, np.less))
++    @pytest.mark.parametrize("quantity", (1 * u.m, np.array([1.0, 2.0]) * u.m))
++    @pytest.mark.parametrize(
++        "duck", (NDuckQuantity3(1 * u.mm), NDuckQuantity3(np.array([1.0, 2.0]) * u.mm))
++    )
++    def test_binary_quantity_left_reflection_and_out(self, ufunc, quantity, duck):
++        # When left is Quantity and right is duck with different but compatible units,
++        # Quantity.__array_ufunc__ should return NotImplemented so duck's __array_ufunc__ can handle it.
++        # No out
++        result = ufunc(quantity, duck)
++        assert isinstance(result, type(duck))
++        expected = ufunc(quantity, duck.data)
++        # For comparison ufuncs, result unit is None: duck.data will be ndarray of bool,
++        # but our duck wraps it as NDuckQuantity3. So compare .data values for equality.
++        if isinstance(expected, np.ndarray) and expected.dtype == bool:
++            assert np.array_equal(result.data, expected)
++        else:
++            assert np.all(result.data == expected)
++
++        # With out as duck
++        out = type(duck)(np.empty_like(expected))
++        result_out = ufunc(quantity, duck, out=out)
++        assert result_out is out
++        if isinstance(expected, np.ndarray) and expected.dtype == bool:
++            assert np.array_equal(out.data, expected)
++        else:
++            assert np.all(out.data == expected)
++
++    @pytest.mark.parametrize("ufunc", (np.add, np.subtract, np.multiply, np.less))
++    @pytest.mark.parametrize("quantity", (1 * u.m, np.array([1.0, 2.0]) * u.m))
++    @pytest.mark.parametrize(
++        "duck", (NDuckQuantity3(1 * u.mm), NDuckQuantity3(np.array([1.0, 2.0]) * u.mm))
++    )
++    def test_binary_duck_left_direct(self, ufunc, duck, quantity):
++        # When left is duck, it should operate by delegating to Quantity ndarray path directly.
++        result = ufunc(duck, quantity)
++        assert isinstance(result, type(duck))
++        expected = ufunc(duck.data, quantity)
++        if isinstance(expected, np.ndarray) and expected.dtype == bool:
++            assert np.array_equal(result.data, expected)
++        else:
++            assert np.all(result.data == expected)
++
++    @pytest.mark.parametrize(
++        "duck",
++        (
++            NDuckQuantity3(1.5 * u.dimensionless_unscaled),
++            NDuckQuantity3(np.array([1.5, 2.25]) * u.dimensionless_unscaled),
++        ),
++    )
++    def test_unary_multioutput_modf(self, duck):
++        # Test multi-output unary ufunc np.modf with and without out
++        frac_int = np.modf(duck)
++        assert isinstance(frac_int, tuple) and len(frac_int) == 2
++        assert all(isinstance(x, type(duck)) for x in frac_int)
++        expected = np.modf(duck.data)
++        assert np.all(frac_int[0].data == expected[0])
++        assert np.all(frac_int[1].data == expected[1])
++
++        # With out as tuple of ducks
++        out = (type(duck)(np.empty_like(expected[0])), type(duck)(np.empty_like(expected[1])))
++        ret = np.modf(duck, out=out)
++        # For ufuncs with multiple outputs, return value is the out tuple itself
++        assert ret is out
++        assert np.all(out[0].data == expected[0])
++        assert np.all(out[1].data == expected[1])
++
++    def test_ufunc_at_inplace_duck_target_with_quantity_value(self):
++        # Start with mm, add 1 m at index 1 -> adds 1000 mm
++        arr = NDuckQuantity3(np.array([1000.0, 2000.0]) * u.mm)
++        np.add.at(arr, [1], 1.0 * u.m)
++        assert np.all(arr.data == np.array([1000.0, 3000.0]) * u.mm)
++
++        # Also test adding mm values in-place
++        np.add.at(arr, [0], 500.0 * u.mm)
++        assert np.all(arr.data == np.array([1500.0, 3000.0]) * u.mm)
++
++    def test_reduce_with_initial_unit_conversion(self):
++        # Ensure initial is converted to the output unit for reduce.
++        q = np.array([1.0, 2.0]) * u.mm
++        res = np.add.reduce(q, initial=1.0 * u.m)  # 1 m = 1000 mm
++        assert res.unit == u.mm
++        assert res == 1003.0 * u.mm
++
++    def test_error_without_duck_notimplemented(self):
++        # If the other operand does not implement __array_ufunc__, Quantity should raise, not return NotImplemented
++        q = 1 * u.m
++        with pytest.raises(TypeError):
++            np.add(q, {"a": 1})

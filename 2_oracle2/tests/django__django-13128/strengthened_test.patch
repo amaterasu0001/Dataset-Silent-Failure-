@@ -1,0 +1,183 @@
+diff --git a/tests/expressions/test_temporal_subtraction_no_wrapper.py b/tests/expressions/test_temporal_subtraction_no_wrapper.py
+new file mode 100644
+index 0000000000..a76eff39d9
+--- /dev/null
++++ b/tests/expressions/test_temporal_subtraction_no_wrapper.py
+@@ -0,0 +1,177 @@
++from django.core.exceptions import FieldError
++import datetime
++
++from django.core.exceptions import FieldError
++from django.db import connection
++from django.db.models import (
++    Case, DateField, DateTimeField, DurationField, ExpressionWrapper, F, OuterRef, Q, TimeField, Value, When,
++)
++from django.db.models.expressions import RawSQL
++from django.test import TestCase, skipUnlessDBFeature
++
++from .models import Experiment, Time, Number
++
++
++@skipUnlessDBFeature('supports_temporal_subtraction')
++class TemporalAutoOutputFieldTests(TestCase):
++    def test_mixed_datetime_date_subtraction_raises_type_error(self):
++        with self.assertRaises(TypeError):
++            Experiment.objects.annotate(mix=F('start') - F('assigned')).get(pk=self.exp.pk)
++
++    def test_mixed_date_datetime_subtraction_raises_field_error(self):
++        with self.assertRaises(FieldError):
++            Experiment.objects.annotate(mix=F('assigned') - F('start')).get(pk=self.exp.pk)
++    @classmethod
++    def setUpTestData(cls):
++        # Common datetimes and durations used across tests.
++        cls.base_date = datetime.date(2020, 1, 1)
++        cls.start_dt = datetime.datetime(2020, 1, 1, 10, 0, 0, 123456)
++        cls.delta_small = datetime.timedelta(seconds=5, microseconds=654321)
++        cls.delta_day = datetime.timedelta(days=1)
++        cls.zero = datetime.timedelta()
++
++        # One experiment with non-zero duration.
++        cls.exp = Experiment.objects.create(
++            name='exp0',
++            assigned=cls.base_date,
++            completed=(cls.start_dt + cls.delta_day).date(),
++            estimated_time=cls.delta_small,
++            start=cls.start_dt,
++            end=cls.start_dt + cls.delta_small,
++        )
++
++        # Another experiment with zero duration.
++        cls.exp_zero = Experiment.objects.create(
++            name='exp1',
++            assigned=cls.base_date,
++            completed=cls.base_date,
++            estimated_time=cls.zero,
++            start=cls.start_dt,
++            end=cls.start_dt,
++        )
++
++        # Time row for time subtraction tests.
++        Time.objects.create(time=datetime.time(12, 30, 15, 2345))
++
++    def test_datetime_subtraction_plus_zero_duration_no_wrapper(self):
++        # This matches the PR scenario: (end - start) + Value(timedelta(), DurationField()).
++        qs = Experiment.objects.annotate(
++            delta=(F('end') - F('start')) + Value(datetime.timedelta(), output_field=DurationField()),
++        )
++        res = {e.name: e.delta for e in qs}
++        self.assertEqual(res['exp0'], self.delta_small)
++        self.assertEqual(res['exp1'], self.zero)
++
++    def test_datetime_subtraction_chain_add_and_sub_duration(self):
++        one_day = datetime.timedelta(days=1)
++        qs = Experiment.objects.annotate(
++            chain=(F('end') - F('start')) + Value(one_day, output_field=DurationField()) - Value(one_day, output_field=DurationField()),
++        ).order_by('name')
++        res = {e.name: e.chain for e in qs}
++        self.assertEqual(res['exp0'], self.delta_small)
++        self.assertEqual(res['exp1'], self.zero)
++
++    def test_datetime_subtraction_minus_estimated_duration(self):
++        qs = Experiment.objects.annotate(
++            diff=(F('end') - F('start')) - F('estimated_time'),
++        ).order_by('name')
++        res = {e.name: e.diff for e in qs}
++        self.assertEqual(res['exp0'], self.zero)
++        self.assertEqual(res['exp1'], self.zero)
++
++    def test_date_subtraction_plus_zero_duration(self):
++        qs = Experiment.objects.annotate(
++            ddiff=F('completed') - F('assigned') + Value(datetime.timedelta(), output_field=DurationField()),
++        ).order_by('name')
++        res = {e.name: e.ddiff for e in qs}
++        self.assertEqual(res['exp0'], self.delta_day)
++        self.assertEqual(res['exp1'], self.zero)
++
++    def test_time_subtraction_plus_zero_duration(self):
++        t0 = datetime.time(11, 15, 0)
++        qs = Time.objects.annotate(
++            difference=F('time') - Value(t0, output_field=TimeField()) + Value(datetime.timedelta(), output_field=DurationField()),
++        )
++        obj = qs.get()
++        self.assertEqual(
++            obj.difference,
++            datetime.timedelta(hours=1, minutes=15, seconds=15, microseconds=2345)
++        )
++
++    def test_datetime_subtraction_with_null_then_add_duration_results_null(self):
++        qs = Experiment.objects.annotate(
++            difference=F('start') - Value(None, output_field=DateTimeField()) + Value(datetime.timedelta(), output_field=DurationField()),
++        ).order_by('name')
++        self.assertIsNone(qs.first().difference)
++
++    def test_subquery_datetime_subtraction_plus_zero_duration(self):
++        subquery = Experiment.objects.filter(pk=OuterRef('pk')).values('start')
++        qs = Experiment.objects.annotate(
++            sdiff=subquery - F('start') + Value(datetime.timedelta(), output_field=DurationField()),
++        ).filter(sdiff=datetime.timedelta())
++        self.assertTrue(qs.exists())
++
++    def test_case_date_subtraction_plus_zero_duration(self):
++        queryset = Experiment.objects.annotate(
++            date_case=Case(
++                When(Q(name='exp0'), then=F('completed')),
++                default=F('completed'),
++                output_field=DateField(),
++            ),
++            completed_value=Value(
++                self.exp.completed,
++                output_field=DateField(),
++            ),
++            difference=F('date_case') - F('completed_value') + Value(datetime.timedelta(), output_field=DurationField()),
++        ).filter(difference=datetime.timedelta())
++        self.assertTrue(queryset.filter(pk=self.exp.pk).exists())
++
++    def test_large_microseconds_delta_stability_with_add_zero(self):
++        big = datetime.timedelta(microseconds=8999999999999999)
++        Experiment.objects.filter(pk=self.exp.pk).update(end=F('start') + big)
++        qs = Experiment.objects.annotate(delta=(F('end') - F('start')) + Value(datetime.timedelta(), output_field=DurationField()))
++        obj = qs.get(pk=self.exp.pk)
++        self.assertEqual(obj.delta, big)
++    def test_durationexpression_uses_super_when_native_duration_field(self):
++        # Monkeypatch features to exercise DurationExpression.as_sql early return and verify correct operand order.
++        orig = connection.features.has_native_duration_field
++        connection.features.has_native_duration_field = True
++        try:
++            qs = Experiment.objects.annotate(
++                # Mixed types: Duration (estimated_time) with non-duration RawSQL causes DurationExpression.
++                shifted=ExpressionWrapper(
++                    F('estimated_time') - RawSQL('0', ()),
++                    output_field=DurationField(),
++                ),
++            ).order_by('name')
++            res = {e.name: e.shifted for e in qs}
++            # Depending on backend/converter path, result may be timedelta or integer microseconds.
++            def assert_duration(name, expected_td):
++                val = res[name]
++                if isinstance(val, datetime.timedelta):
++                    self.assertEqual(val, expected_td)
++                else:
++                    # Expect integer microseconds on SQLite when native flag is forced.
++                    self.assertIsInstance(val, int)
++                    self.assertEqual(val, int(expected_td.total_seconds() * 1_000_000))
++            # Expect identity: x - 0 == x. Mutant erroneously computes 0 - x (negative).
++            assert_duration('exp0', self.delta_small)
++            assert_duration('exp1', self.zero)
++        finally:
++            connection.features.has_native_duration_field = orig
++
++
++class NonTemporalBinaryResolveTests(TestCase):
++    def test_rawsql_missing_output_field_type_resolution(self):
++        # Both sides without output_field cause AttributeError on get_internal_type,
++        # covering lhs_type = None and rhs_type = None branches.
++        Number.objects.create(integer=5, float=1.0)
++        qs = Number.objects.annotate(const=RawSQL('1', ()) + RawSQL('2', ()))
++        self.assertEqual(qs.get().const, 3)
++
++    def test_binary_expression_copy_path(self):
++        # Simple integer addition that doesn't trigger temporal/duration conversions
++        # ensures the resolve_expression fallback executes self.copy().
++        Number.objects.create(integer=7, float=1.0)
++        qs = Number.objects.annotate(val=F('integer') + Value(0))
++        self.assertEqual(qs.get().val, 7)

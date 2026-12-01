@@ -1,0 +1,114 @@
+diff --git a/tests/contenttypes_tests/test_operations_router_multi.py b/tests/contenttypes_tests/test_operations_router_multi.py
+new file mode 100644
+index 0000000000..4bbe677d28
+--- /dev/null
++++ b/tests/contenttypes_tests/test_operations_router_multi.py
+@@ -0,0 +1,108 @@
++from django.apps.registry import apps
++from django.conf import settings
++from django.contrib.contenttypes import management as contenttypes_management
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++from django.db import migrations, models
++from django.test import TransactionTestCase, override_settings
++
++
++@override_settings(
++    MIGRATION_MODULES=dict(
++        settings.MIGRATION_MODULES,
++        contenttypes_tests='contenttypes_tests.operations_migrations',
++    ),
++)
++class ContentTypeOperationsRouterMultiDBTests(TransactionTestCase):
++    databases = {'default', 'other'}
++    available_apps = [
++        'contenttypes_tests',
++        'django.contrib.contenttypes',
++    ]
++
++    class RouterDefaultForWrites:
++        def db_for_write(self, model, **hints):
++            return 'default'
++
++    class RouterOtherForWrites:
++        def db_for_write(self, model, **hints):
++            return 'other'
++
++    def setUp(self):
++        app_config = apps.get_app_config('contenttypes_tests')
++        models.signals.post_migrate.connect(self.assertOperationsInjected, sender=app_config)
++
++    def tearDown(self):
++        app_config = apps.get_app_config('contenttypes_tests')
++        models.signals.post_migrate.disconnect(self.assertOperationsInjected, sender=app_config)
++
++    def assertOperationsInjected(self, plan, **kwargs):
++        for migration, _backward in plan:
++            operations = iter(migration.operations)
++            for operation in operations:
++                if isinstance(operation, migrations.RenameModel):
++                    next_operation = next(operations)
++                    self.assertIsInstance(next_operation, contenttypes_management.RenameContentType)
++                    self.assertEqual(next_operation.app_label, migration.app_label)
++                    self.assertEqual(next_operation.old_model, operation.old_name_lower)
++                    self.assertEqual(next_operation.new_model, operation.new_name_lower)
++
++    @override_settings(DATABASE_ROUTERS=[RouterDefaultForWrites()])
++    def test_existing_content_type_rename_other_database(self):
++        # Create initial content type on 'other' and run migration targeting 'other'.
++        ContentType.objects.using('other').create(app_label='contenttypes_tests', model='foo')
++        other_cts = ContentType.objects.using('other').filter(app_label='contenttypes_tests')
++        call_command('migrate', 'contenttypes_tests', database='other', interactive=False, verbosity=0)
++        self.assertFalse(other_cts.filter(model='foo').exists())
++        self.assertTrue(other_cts.filter(model='renamedfoo').exists())
++        # Reverse migration.
++        call_command('migrate', 'contenttypes_tests', 'zero', database='other', interactive=False, verbosity=0)
++        self.assertTrue(other_cts.filter(model='foo').exists())
++        self.assertFalse(other_cts.filter(model='renamedfoo').exists())
++
++    @override_settings(DATABASE_ROUTERS=[RouterDefaultForWrites()])
++    def test_content_type_rename_conflict_other_database(self):
++        # Create conflicting content types on 'other'.
++        ContentType.objects.using('other').create(app_label='contenttypes_tests', model='foo')
++        ContentType.objects.using('other').create(app_label='contenttypes_tests', model='renamedfoo')
++        other_cts = ContentType.objects.using('other').filter(app_label='contenttypes_tests')
++        call_command('migrate', 'contenttypes_tests', database='other', interactive=False, verbosity=0)
++        # Conflict should be gracefully handled: both remain.
++        self.assertTrue(other_cts.filter(model='foo').exists())
++        self.assertTrue(other_cts.filter(model='renamedfoo').exists())
++        # Reverse migration should also keep both as they existed initially.
++        call_command('migrate', 'contenttypes_tests', 'zero', database='other', interactive=False, verbosity=0)
++        self.assertTrue(other_cts.filter(model='foo').exists())
++        self.assertTrue(other_cts.filter(model='renamedfoo').exists())
++
++    @override_settings(DATABASE_ROUTERS=[RouterDefaultForWrites()])
++    def test_missing_content_type_rename_ignore_other_database(self):
++        # No initial 'foo' on 'other'. Migration should create ContentType for renamed model on 'other'.
++        other_cts = ContentType.objects.using('other').filter(app_label='contenttypes_tests')
++        call_command('migrate', 'contenttypes_tests', database='other', interactive=False, verbosity=0)
++        self.assertFalse(other_cts.filter(model='foo').exists())
++        self.assertTrue(other_cts.filter(model='renamedfoo').exists())
++        # Reverse migration should recreate 'foo' and remove 'renamedfoo' on 'other'.
++        call_command('migrate', 'contenttypes_tests', 'zero', database='other', interactive=False, verbosity=0)
++        self.assertTrue(other_cts.filter(model='foo').exists())
++        self.assertFalse(other_cts.filter(model='renamedfoo').exists())
++
++    @override_settings(DATABASE_ROUTERS=[RouterOtherForWrites()])
++    def test_existing_content_type_rename_default_database_router_prefers_other(self):
++        # Symmetric case: router prefers 'other' for writes, but we migrate 'default'.
++        ContentType.objects.using('default').create(app_label='contenttypes_tests', model='foo')
++        default_cts = ContentType.objects.using('default').filter(app_label='contenttypes_tests')
++        call_command('migrate', 'contenttypes_tests', database='default', interactive=False, verbosity=0)
++        self.assertFalse(default_cts.filter(model='foo').exists())
++        self.assertTrue(default_cts.filter(model='renamedfoo').exists())
++        # Reverse migration.
++        call_command('migrate', 'contenttypes_tests', 'zero', database='default', interactive=False, verbosity=0)
++        self.assertTrue(default_cts.filter(model='foo').exists())
++        self.assertFalse(default_cts.filter(model='renamedfoo').exists())
++
++
++if __name__ == '__main__':
++    # Allow running this file directly for debugging.
++    import sys
++    from tests.runtests import main
++    sys.exit(main())

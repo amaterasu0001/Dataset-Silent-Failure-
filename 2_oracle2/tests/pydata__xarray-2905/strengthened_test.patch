@@ -1,0 +1,390 @@
+diff --git a/xarray/tests/test_values_attr_behavior.py b/xarray/tests/test_values_attr_behavior.py
+new file mode 100644
+index 00000000..8410251f
+--- /dev/null
++++ b/xarray/tests/test_values_attr_behavior.py
+@@ -0,0 +1,384 @@
++import numpy as np
++import pandas as pd
++import pytest
++import xarray as xr
++from xarray.core.variable import Variable
++
++class HasValues:
++    def __init__(self, value=5):
++        self.values = value
++
++def test_variable_keeps_custom_object_with_values_attr_0d():
++    # Custom object with .values attribute should be preserved (not coerced)
++    obj = HasValues(np.arange(3))
++    var = Variable(dims=(), data=obj)
++    # Ensure object is stored as-is inside 0d object array
++    assert isinstance(var._data, np.ndarray)
++    assert var._data.shape == ()
++    stored = var._data.item()
++    assert isinstance(stored, HasValues)
++    # Check that .values on variable is object dtype with the same stored object
++    assert var.values.dtype == object
++    assert isinstance(var.values.item(), HasValues)
++
++def test_variable_keeps_custom_object_inside_object_array():
++    # Store custom objects inside object dtype array
++    arr = np.empty(2, dtype=object)
++    obj0 = HasValues(1)
++    obj1 = HasValues(2)
++    arr[0] = obj0
++    arr[1] = obj1
++    var = Variable(dims=("x",), data=arr)
++    assert var.values.dtype == object
++    assert isinstance(var.values[0], HasValues)
++    assert isinstance(var.values[1], HasValues)
++    assert var.values[0].values == 1
++    assert var.values[1].values == 2
++
++def test_variable_unwraps_pandas_series_values():
++    s = pd.Series([1, 2, 3])
++    var = Variable(dims=("x",), data=s)
++    # Should unwrap to ndarray representation
++    assert isinstance(var.values, np.ndarray)
++    assert np.array_equal(var.values, np.array([1, 2, 3]))
++
++def test_variable_unwraps_pandas_index_values():
++    idx = pd.Index([10, 20, 30])
++    var = Variable(dims=("x",), data=idx)
++    # Internal storage may use PandasIndexAdapter; assert on external values
++    assert isinstance(var.values, np.ndarray)
++    assert np.array_equal(var.values, np.array([10, 20, 30]))
++
++def test_variable_unwraps_pandas_dataframe_values_via_series_path():
++    df = pd.DataFrame({"a": [1, 2], "b": [3, 4]})
++    var = Variable(dims=("x",), data=df["a"])
++    assert isinstance(var.values, np.ndarray)
++    assert np.array_equal(var.values, np.array([1, 2]))
++
++def test_dataarray_loc_assignment_custom_object_with_values_attr_scalar():
++    # Reproduce PR example: assigning object with .values should store the object itself
++    good_indexed = xr.DataArray([None], dims=["dim_0"])
++    bad_indexed = xr.DataArray([None], dims=["dim_0"])
++    # Assign a normal python object
++    good_indexed.loc[{"dim_0": 0}] = set()
++    assert isinstance(good_indexed.values[0], set)
++    # Assign custom object with .values attribute
++    obj = HasValues(5)
++    bad_indexed.loc[{"dim_0": 0}] = obj
++    # Ensure we stored the object itself, not coerced to obj.values
++    assert isinstance(bad_indexed.values[0], HasValues)
++    assert bad_indexed.values.dtype == object
++
++def test_dataarray_loc_assignment_slice_with_custom_objects():
++    # Assign over a slice with list of custom objects
++    arr = xr.DataArray([None, None, None], dims=["x"])
++    objs = [HasValues(i) for i in range(2)]
++    arr.loc[{"x": slice(0, 2)}] = objs
++    assert isinstance(arr.values[0], HasValues)
++    assert isinstance(arr.values[1], HasValues)
++    assert arr.values[0].values == 0
++    assert arr.values[1].values == 1
++
++def test_dataarray_loc_assignment_pandas_series_unwrapped_into_values():
++    # Assign pandas series into numeric array yields ndarray values
++    arr = xr.DataArray(np.zeros(3), dims=["x"])
++    s = pd.Series([1, 2, 3])
++    arr.loc[{"x": slice(0, 3)}] = s
++    assert np.array_equal(arr.values, np.array([1.0, 2.0, 3.0])) or np.array_equal(arr.values, np.array([1, 2, 3]))
++
++def test_variable_creation_with_tuple_becomes_object_array_not_unwrapped_by_values():
++    # Ensure tuples are handled as 0d object arrays and not touched by .values logic
++    t = (1, 2, 3)
++    var = Variable(dims=(), data=t)
++    assert var.values.dtype == object
++    assert var.values.shape == ()
++    assert var.values.item() == t
++
++def test_custom_class_with_values_attr_returns_numpy_array_but_should_not_coerce_on_scalar():
++    class CustomWithValuesArray:
++        def __init__(self, array):
++            self.values = np.asarray(array)
++    obj = CustomWithValuesArray([1, 2, 3])
++    # 0d variable with custom object should store object, not its .values
++    var = Variable(dims=(), data=obj)
++    assert isinstance(var.values.item(), CustomWithValuesArray)
++    # Ensure pandas types still unwrap when appropriate
++    s = pd.Series([4, 5])
++    var2 = Variable(dims=("x",), data=s)
++    assert isinstance(var2.values, np.ndarray)
++
++def test_dataarray_object_dtype_element_assignment_pandas_series_raises_shape_mismatch():
++    # Assigning a 1D series into a scalar position should raise a shape mismatch
++    arr = xr.DataArray([None], dims=["x"])
++    s = pd.Series([7, 8])
++    with pytest.raises(ValueError):
++        arr.loc[{"x": 0}] = s
++
++def test_dataarray_slice_assignment_pandas_index_unwrapped():
++    arr = xr.DataArray(np.zeros(3), dims=["x"])
++    idx = pd.Index([4, 5, 6])
++    arr.loc[{"x": slice(0, 3)}] = idx
++    assert np.array_equal(arr.values, np.array([4.0, 5.0, 6.0])) or np.array_equal(arr.values, np.array([4, 5, 6]))
++
++def test_dataarray_object_dtype_element_assignment_custom_object_preserved():
++    arr = xr.DataArray([None], dims=["x"])
++    obj = HasValues(np.array([1, 2, 3]))
++    arr.loc[{"x": 0}] = obj
++    assert isinstance(arr.values[0], HasValues)
++from datetime import datetime, timedelta as py_timedelta
++from xarray.core.variable import as_compatible_data, IS_NEP18_ACTIVE
++
++def test_variable_input_returns_underlying_data():
++    # as_compatible_data(Variable) should return the underlying data, avoiding nesting
++    base = Variable(dims=("x",), data=np.array([1, 2, 3]))
++    wrapped = Variable(dims=("y",), data=base)
++    assert np.array_equal(wrapped.values, base.values)
++
++def test_pd_timestamp_converts_to_datetime64_ns_scalar():
++    ts = pd.Timestamp("2020-01-01 00:00:00.123456789")
++    var = Variable(dims=(), data=ts)
++    # Expect a 0d ndarray with dtype datetime64[ns]
++    assert var.values.dtype.kind == "M"
++    expected = np.datetime64("2020-01-01T00:00:00.123456789", "ns")
++    assert np.array_equal(var.values.astype("datetime64[ns]"), np.array(expected, dtype="datetime64[ns]"))
++
++def test_pd_timedelta_converts_to_timedelta64_ns_scalar():
++    td = pd.Timedelta("1 microsecond")
++    var = Variable(dims=(), data=td)
++    assert var.values.dtype.kind == "m"
++    expected = np.timedelta64(1000, "ns")
++    assert np.array_equal(var.values.astype("datetime64[ns]"), np.array(expected, dtype="datetime64[ns]"))
++
++def test_masked_array_with_mask_promotes_and_fills():
++    # One masked entry should promote dtype and fill with appropriate fill_value (e.g., NaN for floats)
++    data = np.ma.array([1, 2], mask=[False, True])
++    var = Variable(dims=("x",), data=data)
++    # dtype should be promoted (likely to float) and masked filled
++    assert var.values.dtype.kind in ("f", "O")  # float or object depending on promotion rules
++    if var.values.dtype.kind == "f":
++        assert np.isnan(var.values[1])
++    else:
++        # Object dtype path: fill_value could be np.nan
++        assert var.values[1] is np.nan or (isinstance(var.values[1], float) and np.isnan(var.values[1]))
++
++def test_masked_array_without_mask_any_false_asarray_branch():
++    data = np.ma.array([1, 2], mask=[False, False])
++    var = Variable(dims=("x",), data=data)
++    # Should be a plain ndarray with original values
++    assert isinstance(var.values, np.ndarray)
++    assert np.array_equal(var.values, np.array([1, 2]))
++
++def test_nep18_array_function_returns_data_directly_or_raises():
++    class NepArray:
++        def __array_function__(self, func, types, args, kwargs):
++            return NotImplemented
++    obj = NepArray()
++    if IS_NEP18_ACTIVE:
++        result = as_compatible_data(obj)
++        assert result is obj
++    else:
++        with pytest.raises(TypeError):
++            as_compatible_data(obj)
++
++def test_datetime64_array_kind_M_path():
++    arr = np.array(["2021-01-01", "2021-01-02"], dtype="datetime64[ns]")
++    var = Variable(dims=("t",), data=arr)
++    assert var.values.dtype.kind == "M"
++    assert np.array_equal(var.values.astype("datetime64[ns]"), arr)
++
++def test_timedelta64_array_kind_m_path():
++    arr = np.array([1, 2], dtype="timedelta64[ns]")
++    var = Variable(dims=("t",), data=arr)
++    assert var.values.dtype.kind == "m"
++    assert np.array_equal(var.values.astype("timedelta64[ns]"), arr)
++from xarray.core.variable import as_compatible_data, IS_NEP18_ACTIVE
++import datetime as dt
++
++class FakeArray:
++    # Minimal NumPy-like class advertising __array_function__
++    def __array_function__(self, func, types, args, kwargs):
++        return NotImplemented
++
++def test_as_compatible_data_returns_data_for_variable_input():
++    # When passing a Variable to as_compatible_data, it should return the .data attribute
++    v = Variable(dims=("x",), data=np.arange(3))
++    result = as_compatible_data(v)
++    assert result is v.data
++
++def test_as_compatible_data_pd_timestamp_to_datetime64_ns():
++    ts = pd.Timestamp("2020-01-01 00:00:00")
++    result = as_compatible_data(ts)
++    # Should be numpy datetime64 with ns precision
++    assert np.array(result).dtype == "datetime64[ns]"
++    assert result == np.datetime64("2020-01-01T00:00:00", "ns")
++
++def test_as_compatible_data_timedelta_to_timedelta64_ns():
++    delta = dt.timedelta(seconds=2)
++    result = as_compatible_data(delta)
++    # dtype may be ns, but equality across units should hold
++    assert np.array(result).dtype.kind == "m"
++    assert result == np.timedelta64(2, "s")
++
++def test_as_compatible_data_masked_array_with_mask_promotes_and_fills():
++    ma = np.ma.array([1, 2], mask=[True, False], dtype=np.int64)
++    result = as_compatible_data(ma)
++    assert isinstance(result, np.ndarray)
++    # ints with mask should be promoted (typically to float64) and masked filled with NaN
++    assert result.dtype.kind == "f"
++    assert np.isnan(result[0])
++    assert result[1] == 2.0
++
++def test_as_compatible_data_masked_array_no_mask_plain_ndarray():
++    ma = np.ma.array([1, 2], mask=[False, False], dtype=np.int64)
++    result = as_compatible_data(ma)
++    assert isinstance(result, np.ndarray)
++    assert np.array_equal(result, np.array([1, 2], dtype=np.int64))
++
++def test_as_compatible_data_nep18_array_function_behavior():
++    fake = FakeArray()
++    if IS_NEP18_ACTIVE:
++        # Should return the object unchanged when NEP18 is active
++        result = as_compatible_data(fake)
++        assert result is fake
++    else:
++        # Should raise if NEP18 is not active
++        with pytest.raises(TypeError):
++            as_compatible_data(fake)
++
++def test_as_compatible_data_datetime64_array_hits_M_branch():
++    arr = np.array(["2020-01-01", "2020-01-02"], dtype="datetime64[ns]")
++    result = as_compatible_data(arr)
++    assert isinstance(result, np.ndarray)
++    assert result.dtype.kind == "M"
++    assert np.array_equal(result, arr)
++
++def test_as_compatible_data_timedelta64_array_hits_m_branch():
++    arr = np.array([1, 2], dtype="timedelta64[s]")
++    result = as_compatible_data(arr)
++    assert isinstance(result, np.ndarray)
++    assert result.dtype.kind == "m"
++    assert np.array_equal(result, arr)
++from xarray.core.variable import as_compatible_data
++from datetime import timedelta
++from xarray.core.npcompat import IS_NEP18_ACTIVE
++
++def test_as_compatible_data_with_variable_input_returns_underlying_data():
++    arr = np.array([1, 2, 3])
++    var = Variable(dims=("x",), data=arr)
++    result = as_compatible_data(var)
++    assert result is var.data
++
++def test_as_compatible_data_converts_pd_timestamp_to_np_datetime64_ns_and_handles_kind_M():
++    ts = pd.Timestamp("2020-01-01T00:00:00")
++    result = as_compatible_data(ts)
++    # After as_compatible_data, result should be a 0d ndarray of datetime64[ns]
++    assert isinstance(result, np.ndarray)
++    assert result.shape == ()
++    assert result.dtype.kind == "M"
++    # Value equality check via astype to ns for consistency
++    assert np.datetime_as_string(result.astype("datetime64[ns]")) == "2020-01-01T00:00:00.000000000"
++
++def test_as_compatible_data_converts_timedelta_to_np_timedelta64_ns_and_handles_kind_m():
++    td = timedelta(seconds=1)
++    result = as_compatible_data(td)
++    assert isinstance(result, np.ndarray)
++    assert result.shape == ()
++    assert result.dtype.kind == "m"
++    # 1 second in nanoseconds
++    assert result.astype("timedelta64[ns]").astype(np.int64) == np.int64(1_000_000_000)
++
++def test_as_compatible_data_masks_array_with_mask_true_promotes_and_fills():
++    data = np.ma.array([1, 2], mask=[False, True])
++    result = as_compatible_data(data)
++    # Masked element should be filled with appropriate fill_value and dtype promoted
++    assert isinstance(result, np.ndarray)
++    assert result.dtype.kind in ("f", "O")  # floats typically; object possible for non-numeric
++    if result.dtype.kind == "f":
++        assert np.isnan(result[1])
++    else:
++        assert result[1] is None
++
++def test_as_compatible_data_masks_array_with_no_mask_returns_plain_ndarray():
++    data = np.ma.array([1, 2], mask=[False, False])
++    result = as_compatible_data(data)
++    assert isinstance(result, np.ndarray)
++    assert result.dtype.kind in ("i", "f")  # int likely preserved
++    assert np.array_equal(result, np.array([1, 2]))
++
++class DummyArrayFunction:
++    # Minimal duck array advertising __array_function__
++    def __array_function__(self, func, types, args, kwargs):
++        return NotImplemented
++
++def test_as_compatible_data_with_array_function_duck_type_respects_nep18():
++    dummy = DummyArrayFunction()
++    if IS_NEP18_ACTIVE:
++        # Should return the object itself without coercion
++        result = as_compatible_data(dummy)
++        assert result is dummy
++    else:
++        with pytest.raises(TypeError):
++            as_compatible_data(dummy)
++def test_as_compatible_data_unwraps_pandas_dataframe_values_to_ndarray():
++    df = pd.DataFrame({"a": [1, 2], "b": [3, 4]})
++    result = as_compatible_data(df)
++    # Should unwrap to df.values (ndarray), not leave as pandas DataFrame
++    assert isinstance(result, np.ndarray)
++    assert not isinstance(result, pd.DataFrame)
++    assert np.array_equal(result, df.values)
++def test_variable_created_from_pandas_index_has_ndarray_values():
++    idx = pd.Index([1, 2, 3])
++    var = Variable(dims=("x",), data=idx)
++    # values should be a plain ndarray
++    assert isinstance(var.values, np.ndarray)
++    assert np.array_equal(var.values, np.array([1, 2, 3]))
++
++def test_variable_created_from_pandas_dataframe_column_has_ndarray_values():
++    df = pd.DataFrame({"a": [1, 2], "b": [3, 4]})
++    var = Variable(dims=("x",), data=df["a"])
++    assert isinstance(var.values, np.ndarray)
++    assert np.array_equal(var.values, np.array([1, 2]))
++def test_as_compatible_data_dataframe_subclass_prefers_values_over___array__():
++    class BadArrayDF(pd.DataFrame):
++        # Override __array__ to return incorrect data
++        def __array__(self, dtype=None):
++            return np.array([-999])
++    df = BadArrayDF({"a": [1, 2], "b": [3, 4]})
++    result = as_compatible_data(df)
++    # Correct behavior should ignore __array__ for DataFrame and use .values
++    assert isinstance(result, np.ndarray)
++    assert result.shape == (2, 2)
++    assert np.array_equal(result, df.values)
++class NonPandasValuesShape:
++    # Non-pandas object with .values and .shape attributes
++    def __init__(self, array):
++        self._arr = np.asarray(array)
++    @property
++    def values(self):
++        return self._arr
++    @property
++    def shape(self):
++        return self._arr.shape
++
++def test_as_compatible_data_does_not_unwrap_non_pandas_with_values_and_shape():
++    # Should not coerce to .values for non-pandas types even if they have values/shape
++    obj = NonPandasValuesShape([1, 2, 3])
++    result = as_compatible_data(obj)
++    assert isinstance(result, np.ndarray)
++    assert result.shape == ()
++    assert result.dtype.kind == "O"
++    assert result.item() is obj
++
++def test_variable_keeps_non_pandas_object_with_values_and_shape_not_coerced():
++    obj = NonPandasValuesShape([1, 2, 3])
++    var = Variable(dims=(), data=obj)
++    # Stored as an object, not coerced to ndarray via .values
++    assert var.values.dtype == object
++    stored = var.values.item()
++    assert isinstance(stored, NonPandasValuesShape)
++
++def test_dataarray_loc_assignment_non_pandas_object_with_values_and_shape_preserved():
++    arr = xr.DataArray([None], dims=["x"])
++    obj = NonPandasValuesShape([4, 5, 6])
++    arr.loc[{"x": 0}] = obj
++    assert isinstance(arr.values[0], NonPandasValuesShape)

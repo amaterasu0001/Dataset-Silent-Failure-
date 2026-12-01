@@ -1,0 +1,95 @@
+diff --git a/sympy/core/tests/test_sympify_kerns_extra.py b/sympy/core/tests/test_sympify_kerns_extra.py
+new file mode 100644
+index 0000000000..6fb4e2199f
+--- /dev/null
++++ b/sympy/core/tests/test_sympify_kerns_extra.py
+@@ -0,0 +1,89 @@
++from sympy import symbols, simplify
++from sympy.core.sympify import kernS, SympifyError
++from sympy.utilities.pytest import raises
++
++x, y = symbols('x y')
++
++def test_kernS_no_spaces_parentheses_division():
++    expr = kernS("(2*x)/(x-1)"); assert simplify(expr - 2*x/(x-1)) == 0
++
++def test_kernS_no_spaces_negated_parentheses():
++    # Ensure handling of "-( ... )" without spaces does not crash and returns correct expr
++    expr = kernS("-(x+1)"); assert simplify(expr - (-(x+1))) == 0
++
++def test_kernS_star_before_paren_transformation():
++    # Exercise the code path that introduces spaces via '*(' -> '* *('
++    expr = kernS("2*(x+1)"); assert simplify(expr - 2*(x+1)) == 0
++
++def test_kernS_no_spaces_nested_parentheses():
++    # Extra parentheses should be handled
++    assert kernS("(((x)))") == x
++
++def test_kernS_subtraction_of_parenthesized_without_spaces_simplifies_to_one():
++    # Avoid form-equality assumptions: verify mathematical equality
++    expr = kernS("x-(x-1)")
++    assert simplify(expr - 1) == 0
++
++def test_kernS_with_spaces_and_parentheses_division():
++    # Exercise the code path that replaces spaces with a unique kern
++    s = " ( 2 * x ) / ( x - 1 ) "
++    expr = kernS(s); assert simplify(expr - 2*x/(x-1)) == 0
++
++def test_kernS_unmatched_parenthesis_raises():
++    raises(SympifyError, lambda: kernS("((x)"))
++    raises(SympifyError, lambda: kernS("("))
++
++def test_kernS_no_parentheses_no_spaces():
++    # When there are no parentheses, the special path should be skipped cleanly
++    assert kernS("2*x+1") == 2*x + 1
++
++def test_kernS_no_parentheses_with_spaces():
++    # Spaces but no parentheses: still should parse without using kern logic
++    assert kernS(" 2 * x + 1 ") == 2*x + 1
++def test_kernS_typeerror_retry_uses_olds_and_succeeds():
++    # Force the TypeError path when kern has been inserted (hit=True),
++    # and verify kernS retries with olds and succeeds.
++    import importlib as _importlib; scs = _importlib.import_module('sympy.core.sympify')
++    from sympy import Symbol
++    from sympy import simplify as _simplify
++    orig = scs.sympify
++    def wrapper(arg, *a, **k):
++        # When kern is inserted, spaces are replaced and we expect something like "*_<kern>*(" to appear.
++        # Inject a TypeError exactly once in that scenario to trigger the retry logic.
++        if isinstance(arg, str) and '*_' in arg and not getattr(wrapper, 'done', False):
++            wrapper.done = True
++            raise TypeError("Injected TypeError for kern path")
++        return orig(arg, *a, **k)
++    scs.sympify = wrapper
++    try:
++        expr = kernS("2*(_kern+1)")
++        _kern = Symbol('_kern')
++        assert _simplify(expr - 2*(_kern+1)) == 0
++    finally:
++        scs.sympify = orig
++def test_kernS_non_typeerror_retry_not_swallowed():
++    # Ensure non-TypeError exceptions during kern processing are not swallowed.
++    # Monkeypatch sympify to raise ValueError exactly once when a kerned string is passed.
++    import importlib as _importlib
++    scs = _importlib.import_module('sympy.core.sympify')
++    orig = scs.sympify
++    def wrapper(arg, *a, **k):
++        # Kerned string will contain '*_' due to space before '(' replaced by kern starting with '_'
++        if isinstance(arg, str) and '*_' in arg and not getattr(wrapper, 'done', False):
++            wrapper.done = True
++            raise ValueError("Injected ValueError for kern path")
++        return orig(arg, *a, **k)
++    scs.sympify = wrapper
++    try:
++        # Gold: ValueError propagates; Mutated: swallowed and retried (incorrect).
++        raises(ValueError, lambda: kernS("2 * (_kern+1)"))
++    finally:
++        scs.sympify = orig
++def test_kernS_no_spaces_underscore_symbol_preserved():
++    # Parentheses present but no spaces: kern insertion should not occur,
++    # and the user-defined '_' symbol must not be replaced with 1.
++    expr = kernS("(_+x)")
++    from sympy import Symbol, simplify as _simplify
++    underscore = Symbol('_')
++    assert underscore in expr.free_symbols
++    assert _simplify(expr - (underscore + x)) == 0

@@ -1,0 +1,75 @@
+diff --git a/tests/model_enums/test_templates_enums.py b/tests/model_enums/test_templates_enums.py
+new file mode 100644
+index 0000000000..071d0fe5ce
+--- /dev/null
++++ b/tests/model_enums/test_templates_enums.py
+@@ -0,0 +1,69 @@
++from django.template import Context, Template
++from django.test import SimpleTestCase
++
++# Import existing enums defined in the test suite to reuse them.
++from tests.model_enums.tests import Suit, YearInSchool, Number, IPv4Address
++
++
++class TemplateEnumsTests(SimpleTestCase):
++    def test_integerchoices_member_access_in_template(self):
++        # Access label and value via template for IntegerChoices.
++        tpl = Template('{{ Suit.DIAMOND.label }}|{{ Suit.SPADE.value }}|{{ Suit.HEART.label }}|{{ Suit.CLUB.value }}')
++        out = tpl.render(Context({'Suit': Suit}))
++        self.assertEqual(out, 'Diamond|2|Heart|4')
++
++    def test_textchoices_member_access_in_template(self):
++        # Access label and value via template for TextChoices.
++        tpl = Template('{{ YearInSchool.FRESHMAN.label }}|{{ YearInSchool.SENIOR.value }}|{{ YearInSchool.GRADUATE.label }}')
++        out = tpl.render(Context({'YearInSchool': YearInSchool}))
++        self.assertEqual(out, 'Freshman|SR|Graduate')
++
++    def test_iteration_over_choices_in_template(self):
++        # Iterate over an enum class in a template and render labels and values.
++        tpl = Template('{% for m in Suit %}{{ m.label }}:{{ m.value }}{% if not forloop.last %}|{% endif %}{% endfor %}')
++        out = tpl.render(Context({'Suit': Suit}))
++        self.assertEqual(out, 'Diamond:1|Spade:2|Heart:3|Club:4')
++
++    def test_conditional_comparisons_in_template(self):
++        # Compare enum members in templates.
++        ctx = Context({'YearInSchool': YearInSchool, 'year': YearInSchool.SOPHOMORE})
++        tpl = Template('{% if year == YearInSchool.SOPHOMORE %}yes{% else %}no{% endif %}|'
++                       '{% if year != YearInSchool.JUNIOR %}yes{% else %}no{% endif %}|'
++                       '{% if year.value == "SO" %}yes{% else %}no{% endif %}')
++        out = tpl.render(ctx)
++        self.assertEqual(out, 'yes|yes|yes')
++
++    def test_direct_member_rendering_uses_value_str(self):
++        # Rendering enum members should use their value's string representation.
++        tpl = Template('{{ Suit.DIAMOND }}|{{ YearInSchool.SENIOR }}')
++        out = tpl.render(Context({'Suit': Suit, 'YearInSchool': YearInSchool}))
++        self.assertEqual(out, '1|SR')
++
++    def test_other_base_types_member_access_in_template(self):
++        # Verify template access works for other base types (Decimal and ipaddress).
++        tpl = Template('{{ Number.PI.label }}|{{ Number.PI.value }}')
++        out = tpl.render(Context({'Number': Number, 'IPv4Address': IPv4Address}))
++        # Decimal PI string representation and IPv4 string representation.
++        self.assertEqual(out, 'π|3.141592653589793')
++from django.db.models import IntegerChoices
++
++class ForceDoNotCallTests(SimpleTestCase):
++    def test_subclass_override_is_enforced_by_metaclass(self):
++        def define_class():
++            class CustomIntChoices(IntegerChoices):
++                do_not_call_in_templates = False
++                ONE = 1, 'One'
++                TWO = 2, 'Two'
++            return CustomIntChoices
++        try:
++            CustomIntChoices = define_class()
++        except AttributeError as e:
++            # In Gold patch, EnumMeta enforcement sets do_not_call_in_templates=True per subclass.
++            # Since the subclass predefines it, Enum prevents reassignment of members.
++            self.assertIn('Cannot reassign members', str(e))
++        else:
++            # If subclass creation succeeded, ensure metaclass still enforced True (should fail in Mutated).
++            self.assertTrue(getattr(CustomIntChoices, 'do_not_call_in_templates', None) is True)
++            tpl = Template('{{ CustomIntChoices.ONE.label }}|{{ CustomIntChoices.TWO.value }}')
++            out = tpl.render(Context({'CustomIntChoices': CustomIntChoices}))
++            self.assertEqual(out, 'One|2')

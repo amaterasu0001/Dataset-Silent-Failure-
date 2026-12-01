@@ -1,0 +1,120 @@
+diff --git a/tests/roots/test-ext-autodoc/target/case_sensitivity.py b/tests/roots/test-ext-autodoc/target/case_sensitivity.py
+new file mode 100644
+index 000000000..b828e9a46
+--- /dev/null
++++ b/tests/roots/test-ext-autodoc/target/case_sensitivity.py
+@@ -0,0 +1,7 @@
++class Foo:
++    """Class Foo."""
++    pass
++
++def foo():
++    """function foo."""
++    pass
+diff --git a/tests/test_ext_autodoc_private_members_selective.py b/tests/test_ext_autodoc_private_members_selective.py
+new file mode 100644
+index 000000000..24463927b
+--- /dev/null
++++ b/tests/test_ext_autodoc_private_members_selective.py
+@@ -0,0 +1,101 @@
++import os
++import pytest
++from test_ext_autodoc import do_autodoc
++from sphinx.ext.autodoc import ALL
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_private_members_selective_module_single(app):
++    # Only include a specific private (by metadata) function when specified
++    app.config.autoclass_content = 'class'
++    options = {"members": None, "private-members": "_public_function"}
++    actual = do_autodoc(app, 'module', 'target.private', options)
++    lines = list(actual)
++    # Should include module and only _public_function
++    assert '.. py:function:: _public_function(' in '\n'.join(lines)
++    assert 'public_function is a docstring().' in '\n'.join(lines)
++    assert ':meta public:' in '\n'.join(lines)
++    # And should not include private_function
++    assert '.. py:function:: private_function(' not in '\n'.join(lines)
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_private_members_all_includes_both_by_meta_and_underscore(app):
++    # With private-members: ALL, both private by metadata and by underscore should be included
++    app.config.autoclass_content = 'class'
++    options = {"members": None, "private-members": None}  # None -> ALL via members_option
++    actual = do_autodoc(app, 'module', 'target.private', options)
++    text = '\n'.join(list(actual))
++    assert '.. py:function:: _public_function(' in text
++    assert 'public_function is a docstring().' in text
++    assert ':meta public:' in text
++    assert '.. py:function:: private_function(' in text
++    assert 'private_function is a docstring().' in text
++    assert ':meta private:' in text
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_private_members_none_mean_default_exclude(app):
++    # Without private-members option, private-by-metadata items are excluded
++    app.config.autoclass_content = 'class'
++    options = {"members": None}
++    actual = do_autodoc(app, 'module', 'target.private', options)
++    text = '\n'.join(list(actual))
++    assert '.. py:function:: _public_function(' in text
++    assert '.. py:function:: private_function(' not in text
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_private_members_multiple_names(app):
++    # Specify multiple names: only those should appear; include one existing and one non-existing
++    app.config.autoclass_content = 'class'
++    opts = {"members": None, "private-members": "_public_function,nonexistent"}
++    actual = do_autodoc(app, 'module', 'target.private', opts)
++    text = '\n'.join(list(actual))
++    # existent appears
++    assert '.. py:function:: _public_function(' in text
++    # non-existent should not cause inclusion and not present
++    assert 'nonexistent' not in text
++    # still must not include private_function without underscore
++    assert '.. py:function:: private_function(' not in text
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_private_members_with_explicit_members_conflict_resolution(app):
++    # If members lists explicit names, private-members specific names should be merged
++    # into members when members is not ALL. Use a module with both names explicit.
++    app.config.autoclass_content = 'class'
++    # We will target the same module but give an explicit empty members list first to simulate not ALL
++    # Since do_autodoc doesn't easily pass an empty list via directive parsing, we simulate by using a specific member
++    options = {"members": "private_function", "private-members": "_public_function"}
++    actual = do_autodoc(app, 'module', 'target.private', options)
++    text = '\n'.join(list(actual))
++    # Both explicitly requested (private by metadata and underscored) should appear
++    assert '.. py:function:: private_function(' in text
++    assert '.. py:function:: _public_function(' in text
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_merge_members_case_sensitive_dedup(app):
++    # Create a module that defines both Foo (class) and foo (function).
++    # Ensure that merging members="Foo" with private-members="foo" preserves both,
++    # i.e., deduplication must be case-sensitive.
++    root = os.path.join(str(app.srcdir), 'target')
++    modpath = os.path.join(root, 'case_sensitivity.py')
++    with open(modpath, 'w') as f:
++        f.write('class Foo:\n    \"\"\"Class Foo.\"\"\"\n    pass\n\n'
++                'def foo():\n    \"\"\"function foo.\"\"\"\n    pass\n')
++    app.config.autoclass_content = 'class'
++    options = {"members": "Foo", "private-members": "foo"}
++    actual = do_autodoc(app, 'module', 'target.case_sensitivity', options)
++    text = '\n'.join(list(actual))
++    # Both should be present; mutated code doing case-insensitive dedup would drop one.
++    assert '.. py:class:: Foo' in text
++    assert '.. py:function:: foo(' in text
++
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_private_members_merged_when_members_empty_list(app):
++    # When members is an empty list (via empty string), private-members should be merged into members
++    app.config.autoclass_content = 'class'
++    # members="" -> members_option returns []
++    options = {"members": "", "private-members": "_public_function"}
++    actual = do_autodoc(app, 'module', 'target.private', options)
++    text = '\n'.join(list(actual))
++    # Should include the specifically requested private member
++    assert '.. py:function:: _public_function(' in text
++    # And should not include other private members not listed
++    assert '.. py:function:: private_function(' not in text

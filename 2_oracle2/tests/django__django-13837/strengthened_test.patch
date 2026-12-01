@@ -1,0 +1,162 @@
+diff --git a/tests/utils_tests/test_autoreload_spec.py b/tests/utils_tests/test_autoreload_spec.py
+new file mode 100644
+index 0000000000..6692056260
+--- /dev/null
++++ b/tests/utils_tests/test_autoreload_spec.py
+@@ -0,0 +1,149 @@
++
++from unittest import mock
++import sys
++import types
++import tempfile
++import importlib
++from pathlib import Path
++from subprocess import CompletedProcess
++
++from django.test import SimpleTestCase
++from django.utils import autoreload
++
++# Import a non-django package's __main__ to simulate `python -m tests.utils_tests.test_module`.
++test_main = importlib.import_module('tests.utils_tests.test_module.__main__')
++
++
++class TestChildArgumentsWithMainSpec(SimpleTestCase):
++    @mock.patch('sys.warnoptions', [])
++    def test_run_as_django_module_fake_main(self):
++        # Simulate `python -m django runserver` by providing a fake __main__ with spec.parent='django'.
++        fake_main = types.ModuleType('__main__')
++        fake_main.__spec__ = types.SimpleNamespace(parent='django')
++        fake_main.__file__ = '/path/to/django/__main__.py'
++        with mock.patch.dict(sys.modules, {'__main__': fake_main}):
++            with mock.patch('sys.argv', [fake_main.__file__, 'runserver']):
++                self.assertEqual(
++                    autoreload.get_child_arguments(),
++                    [sys.executable, '-m', 'django', 'runserver']
++                )
++
++    @mock.patch('sys.warnoptions', [])
++    def test_run_as_non_django_module(self):
++        # __main__.__spec__.parent should be 'tests.utils_tests.test_module'
++        with mock.patch.dict(sys.modules, {'__main__': test_main}):
++            with mock.patch('sys.argv', [test_main.__file__, 'runserver']):
++                self.assertEqual(
++                    autoreload.get_child_arguments(),
++                    [sys.executable, '-m', 'tests.utils_tests.test_module', 'runserver'],
++                )
++
++    @mock.patch('sys.warnoptions', [])
++    def test_main_spec_parent_empty_string(self):
++        # Simulate Python started with -m on a directory/zip where spec.parent is ''
++        with tempfile.TemporaryDirectory() as tmpdir:
++            script = Path(tmpdir) / 'manage.py'
++            script.touch()
++            fake_main = types.ModuleType('__main__')
++            fake_main.__file__ = str(script)
++            fake_main.__spec__ = types.SimpleNamespace(parent='')
++            with mock.patch.dict(sys.modules, {'__main__': fake_main}):
++                with mock.patch('sys.argv', [str(script), 'runserver']):
++                    self.assertEqual(
++                        autoreload.get_child_arguments(),
++                        [sys.executable, str(script), 'runserver'],
++                    )
++
++    @mock.patch('sys.warnoptions', [])
++    def test_main_spec_none(self):
++        # Simulate environments where __main__.__spec__ is None
++        with tempfile.TemporaryDirectory() as tmpdir:
++            script = Path(tmpdir) / 'manage.py'
++            script.touch()
++            fake_main = types.ModuleType('__main__')
++            fake_main.__file__ = str(script)
++            fake_main.__spec__ = None
++            with mock.patch.dict(sys.modules, {'__main__': fake_main}):
++                with mock.patch('sys.argv', [str(script), 'runserver']):
++                    self.assertEqual(
++                        autoreload.get_child_arguments(),
++                        [sys.executable, str(script), 'runserver'],
++                    )
++
++    @mock.patch('sys.warnoptions', ['error', 'default'])
++    def test_warnoptions_multiple(self):
++        # Ensure multiple -W flags are propagated
++        with tempfile.TemporaryDirectory() as tmpdir:
++            script = Path(tmpdir) / 'manage.py'
++            script.touch()
++            fake_main = types.ModuleType('__main__')
++            fake_main.__file__ = str(script)
++            fake_main.__spec__ = None
++            with mock.patch.dict(sys.modules, {'__main__': fake_main}):
++                with mock.patch('sys.argv', [str(script), 'runserver']):
++                    self.assertEqual(
++                        autoreload.get_child_arguments(),
++                        [sys.executable, '-Werror', '-Wdefault', str(script), 'runserver'],
++                    )
++
++
++class RestartWithReloaderSpecTests(SimpleTestCase):
++    executable = '/usr/bin/python'
++
++    def patch_autoreload(self, argv):
++        patch_call = mock.patch('django.utils.autoreload.subprocess.run', return_value=CompletedProcess(argv, 0))
++        patches = [
++            mock.patch('django.utils.autoreload.sys.argv', argv),
++            mock.patch('django.utils.autoreload.sys.executable', self.executable),
++            mock.patch('django.utils.autoreload.sys.warnoptions', ['all']),
++        ]
++        for p in patches:
++            p.start()
++            self.addCleanup(p.stop)
++        mock_call = patch_call.start()
++        self.addCleanup(patch_call.stop)
++        return mock_call
++
++    def test_restart_python_m_non_django_module(self):
++        argv = [test_main.__file__, 'runserver']
++        mock_call = self.patch_autoreload(argv)
++        with mock.patch.dict(sys.modules, {'__main__': test_main}):
++            autoreload.restart_with_reloader()
++        self.assertEqual(mock_call.call_count, 1)
++        self.assertEqual(
++            mock_call.call_args[0][0],
++            [self.executable, '-Wall', '-m', 'tests.utils_tests.test_module'] + argv[1:],
++        )
++
++    def test_restart_python_m_django_fake(self):
++        # Simulate `python -m django runserver` via fake __main__
++        fake_main = types.ModuleType('__main__')
++        fake_main.__spec__ = types.SimpleNamespace(parent='django')
++        fake_main.__file__ = '/path/to/django/__main__.py'
++        argv = [fake_main.__file__, 'runserver']
++        mock_call = self.patch_autoreload(argv)
++        with mock.patch.dict(sys.modules, {'__main__': fake_main}):
++            autoreload.restart_with_reloader()
++        self.assertEqual(mock_call.call_count, 1)
++        self.assertEqual(
++            mock_call.call_args[0][0],
++            [self.executable, '-Wall', '-m', 'django'] + argv[1:],
++        )
++
++from django.test import SimpleTestCase  # noqa: F401 (imported above)
++
++class TestEntryPointFallback(SimpleTestCase):
++    @mock.patch('sys.warnoptions', [])
++    def test_entrypoint_fallback_script(self):
++        with tempfile.TemporaryDirectory() as tmpdir:
++            base = Path(tmpdir) / 'tool'
++            script_entry = base.with_name('tool-script.py')
++            script_entry.touch()
++            fake_main = types.ModuleType('__main__')
++            fake_main.__spec__ = None
++            with mock.patch.dict(sys.modules, {'__main__': fake_main}):
++                with mock.patch('sys.argv', [str(base), 'runserver']):
++                    self.assertEqual(
++                        autoreload.get_child_arguments(),
++                        [sys.executable, str(script_entry), 'runserver'],
++                    )
+diff --git a/tests/utils_tests/test_module/__main__.py b/tests/utils_tests/test_module/__main__.py
+new file mode 100644
+index 0000000000..06c8239c40
+--- /dev/null
++++ b/tests/utils_tests/test_module/__main__.py
+@@ -0,0 +1 @@
++# __main__ for utils_tests.test_module

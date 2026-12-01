@@ -1,0 +1,133 @@
+diff --git a/tests/model_forms/test_model_to_dict_fields_exclude.py b/tests/model_forms/test_model_to_dict_fields_exclude.py
+new file mode 100644
+index 0000000000..1fe996e9d2
+--- /dev/null
++++ b/tests/model_forms/test_model_to_dict_fields_exclude.py
+@@ -0,0 +1,127 @@
++import datetime
++
++from django.test import TestCase
++from django.forms.models import model_to_dict
++
++from .models import (
++    BetterWriter,
++    Writer,
++    Article,
++    Category,
++)
++
++
++class ModelToDictFieldsExcludeTests(TestCase):
++    def test_fields_none_returns_all(self):
++        bw = BetterWriter.objects.create(name='Joe Better', score=10)
++        data = model_to_dict(bw)
++        self.assertCountEqual(data.keys(), ['id', 'name', 'score', 'writer_ptr'])
++
++    def test_fields_empty_list_returns_empty_dict(self):
++        bw = BetterWriter.objects.create(name='Joe Better', score=10)
++        data = model_to_dict(bw, fields=[])
++        self.assertEqual(data, {})
++
++    def test_fields_empty_tuple_returns_empty_dict(self):
++        bw = BetterWriter.objects.create(name='Joe Better', score=11)
++        data = model_to_dict(bw, fields=())
++        self.assertEqual(data, {})
++
++    def test_fields_set_returns_requested(self):
++        bw = BetterWriter.objects.create(name='Jane Better', score=12)
++        data = model_to_dict(bw, fields={'id', 'name'})
++        self.assertCountEqual(data.keys(), ['id', 'name'])
++
++    def test_fields_with_duplicates_and_unknowns(self):
++        bw = BetterWriter.objects.create(name='Dup Better', score=13)
++        # 'bogus' should be ignored; duplicates of 'id' should not affect result
++        data = model_to_dict(bw, fields=['id', 'name', 'id', 'bogus'])
++        self.assertCountEqual(data.keys(), ['id', 'name'])
++
++    def test_exclude_empty_list_returns_all(self):
++        bw = BetterWriter.objects.create(name='Exclude None', score=14)
++        data = model_to_dict(bw, exclude=[])
++        self.assertCountEqual(data.keys(), ['id', 'name', 'score', 'writer_ptr'])
++
++    def test_exclude_removes_specified(self):
++        bw = BetterWriter.objects.create(name='Exclude Some', score=15)
++        data = model_to_dict(bw, exclude=['id', 'name'])
++        self.assertCountEqual(data.keys(), ['score', 'writer_ptr'])
++
++    def test_fields_and_exclude_precedence(self):
++        bw = BetterWriter.objects.create(name='Precedence', score=16)
++        # 'name' is listed in fields but also excluded; should be excluded.
++        data = model_to_dict(bw, fields=['id', 'name'], exclude=['name'])
++        self.assertCountEqual(data.keys(), ['id'])
++
++    def test_exclude_unknown_names_ignored(self):
++        bw = BetterWriter.objects.create(name='Unknown Exclude', score=17)
++        data = model_to_dict(bw, exclude=['does_not_exist'])
++        self.assertCountEqual(data.keys(), ['id', 'name', 'score', 'writer_ptr'])
++
++    def test_non_editable_field_not_included_even_if_requested(self):
++        # Article.created has editable=False and should never be included.
++        w = Writer.objects.create(name='Author')
++        a = Article.objects.create(
++            headline='Non-editable check',
++            slug='non-editable-check',
++            pub_date=datetime.date(2020, 1, 1),
++            writer=w,
++            article='Body',
++        )
++        # Sanity: created exists on the model but is non-editable
++        self.assertTrue(hasattr(a, 'created'))
++        # fields=None should not include 'created'
++        data_all = model_to_dict(a)
++        self.assertNotIn('created', data_all)
++        # Even when explicitly requested, 'created' should be omitted
++        data_requested = model_to_dict(a, fields=['created', 'headline', 'writer'])
++        self.assertCountEqual(data_requested.keys(), ['headline', 'writer'])
++
++    def test_many_to_many_included_and_filtered(self):
++        # Create categories and article with m2m relations
++        c1 = Category.objects.create(name='C1', slug='c1', url='c1')
++        c2 = Category.objects.create(name='C2', slug='c2', url='c2')
++        w = Writer.objects.create(name='M2M Writer')
++        a = Article.objects.create(
++            headline='M2M Article',
++            slug='m2m-article',
++            pub_date=datetime.date(2021, 1, 1),
++            writer=w,
++            article='Text',
++        )
++        a.categories.add(c1, c2)
++
++        # With fields=None, categories should be present
++        all_data = model_to_dict(a)
++        self.assertIn('categories', all_data)
++        # Must be a collection containing the PKs of assigned categories
++        cat_values = [getattr(x, 'pk', x) for x in all_data['categories']]
++        self.assertCountEqual(cat_values, [c1.pk, c2.pk])
++
++        # With fields filtered to only categories
++        cat_only = model_to_dict(a, fields=['categories'])
++        self.assertEqual(list(cat_only.keys()), ['categories'])
++        self.assertCountEqual([getattr(x, 'pk', x) for x in cat_only['categories']], [c1.pk, c2.pk])
++
++        # With exclude removing categories
++        no_cat = model_to_dict(a, exclude=['categories'])
++        self.assertNotIn('categories', no_cat)
++
++        # With empty fields list, nothing returned (even though there are m2m values)
++        empty = model_to_dict(a, fields=[])
++        self.assertEqual(empty, {})
++
++    def test_many_to_many_empty_relation(self):
++        # If no categories assigned, categories should be an empty list-like
++        w = Writer.objects.create(name='M2M Empty Writer')
++        a = Article.objects.create(
++            headline='M2M Empty',
++            slug='m2m-empty',
++            pub_date=datetime.date(2022, 2, 2),
++            writer=w,
++            article='Empty',
++        )
++        data = model_to_dict(a)
++        self.assertIn('categories', data)
++        self.assertEqual(list(data['categories']), [])

@@ -1,0 +1,104 @@
+diff --git a/astropy/io/fits/tests/test_is_fits_extended.py b/astropy/io/fits/tests/test_is_fits_extended.py
+new file mode 100644
+index 000000000..ce29b7af8
+--- /dev/null
++++ b/astropy/io/fits/tests/test_is_fits_extended.py
+@@ -0,0 +1,98 @@
++# Licensed under a 3-clause BSD style license - see LICENSE.rst
++
++import io
++
++import pytest
++
++from astropy.io.fits import connect, HDUList, PrimaryHDU, TableHDU, BinTableHDU
++from astropy.io.fits.hdu.hdulist import FITS_SIGNATURE
++from astropy.io.registry import identify_format
++from astropy.table import Table
++
++
++def test_is_fits_gh_14305_original_regression():
++    """Original regression: non-FITS extension should return False (no IndexError)."""
++    assert not connect.is_fits("", "foo.bar", None)
++
++
++@pytest.mark.parametrize(
++    "filepath",
++    [
++        "data.txt",
++        "table.ecsv",
++        "image.png",
++        "doc.FOO",
++        "archive.tar.gz",
++        "noext",
++        ".hidden",
++        "multi.part.name.bar",
++    ],
++)
++def test_is_fits_non_fits_extensions(filepath):
++    """Non-FITS extensions should be identified as not FITS."""
++    assert not connect.is_fits("", filepath, None)
++
++
++@pytest.mark.parametrize(
++    "filepath",
++    [
++        "image.fits",
++        "image.fit",
++        "image.fts",
++        "image.fits.gz",
++        "image.fit.gz",
++        "image.fts.gz",
++        "IMAGE.FITS",
++        "IMAGE.FIT",
++        "IMAGE.FTS",
++        "IMAGE.FITS.GZ",
++        "IMAGE.FIT.GZ",
++        "IMAGE.FTS.GZ",
++        "path/to/IMAGE.FITS",
++        "path/with.dots/IMAGE.FIT",
++    ],
++)
++def test_is_fits_recognized_fits_extensions(filepath):
++    """Recognized FITS extensions should be identified as FITS."""
++    assert connect.is_fits("", filepath, None)
++
++
++def test_is_fits_fileobj_signature_true():
++    """File-like object with FITS signature should return True."""
++    bio = io.BytesIO(FITS_SIGNATURE + b"rest of file")
++    assert connect.is_fits("", None, bio)
++
++
++def test_is_fits_fileobj_signature_false():
++    """File-like object without FITS signature should return False."""
++    bio = io.BytesIO(b"NOT_A_FITS_SIGNATURE______" + b"x" * 10)
++    assert not connect.is_fits("", None, bio)
++
++
++def test_is_fits_args_only_branch_true_for_fits_objects():
++    """When filepath and fileobj are None, args[0] dictates result via isinstance."""
++    hdul = HDUList([PrimaryHDU()])
++    tbl_hdu = TableHDU()  # Construct a minimal TableHDU
++    bin_tbl_hdu = BinTableHDU.from_columns([])
++    assert connect.is_fits("", None, None, hdul)
++    assert connect.is_fits("", None, None, tbl_hdu)
++    assert connect.is_fits("", None, None, bin_tbl_hdu)
++
++
++def test_is_fits_args_only_branch_false_for_non_fits_object():
++    """args[0] not being a FITS HDU/HDUList should yield False."""
++    assert not connect.is_fits("", None, None, "not-a-fits-object")
++
++
++def test_identify_format_no_indexerror_and_no_fits_for_non_fits_extension():
++    """Integration with registry: ensure no IndexError and FITS is not suggested."""
++    formats = identify_format("write", Table, "bububu.ecsv", None, [], {})
++    assert "fits" not in formats
++    formats2 = identify_format("write", Table, "foo.bar", None, [], {})
++    assert "fits" not in formats2
++
++
++def test_identify_format_includes_fits_for_fits_extension():
++    """Integration: FITS should be among identified formats for .fits filename."""
++    formats = identify_format("write", Table, "image.fits", None, [], {})
++    assert "fits" in formats

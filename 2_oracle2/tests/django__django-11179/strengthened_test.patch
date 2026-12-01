@@ -1,0 +1,182 @@
+diff --git a/tests/delete/models.py b/tests/delete/models.py
+index 2fc5ebe217..e9db686076 100644
+--- a/tests/delete/models.py
++++ b/tests/delete/models.py
+@@ -1,4 +1,5 @@
+ from django.db import models
++import uuid
+ 
+ 
+ class R(models.Model):
+@@ -126,3 +127,7 @@ class Base(models.Model):
+ 
+ class RelToBase(models.Model):
+     base = models.ForeignKey(Base, models.DO_NOTHING)
++
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++
+diff --git a/tests/delete/test_fast_delete_pk_reset.py b/tests/delete/test_fast_delete_pk_reset.py
+new file mode 100644
+index 0000000000..84c130295f
+--- /dev/null
++++ b/tests/delete/test_fast_delete_pk_reset.py
+@@ -0,0 +1,158 @@
++
++from django.test import TestCase
++from django.db.models.deletion import Collector
++
++from .models import (
++    Avatar, AvatarProxy, User, HiddenUser, HiddenUserProfile, R,
++    Base, RelToBase, M, MR, MRNull, A, get_default_r, RChild, UUIDModel
++)
++
++
++class FastDeletePrimaryKeyResetTests(TestCase):
++    databases = {'default', 'other'}
++    def test_user_fast_delete_sets_pk_none(self):
++        # Keep one explicit fast-delete check to exercise the fast path.
++        u = User.objects.create()
++        collector = Collector(using='default')
++        self.assertTrue(collector.can_fast_delete(u))
++        u.delete()
++        self.assertIsNone(u.pk)
++
++    def test_user_with_avatar_delete_sets_pk_none(self):
++        a = Avatar.objects.create(desc='avatar')
++        u = User.objects.create(avatar=a)
++        # Regardless of fast/slow delete, instance.delete() should clear pk.
++        u.delete()
++        self.assertIsNone(u.pk)
++        # Parent still exists.
++        self.assertTrue(Avatar.objects.filter(pk=a.pk).exists())
++
++    def test_avatar_delete_sets_pk_none(self):
++        a = Avatar.objects.create(desc='x')
++        a.delete()
++        self.assertIsNone(a.pk)
++
++    def test_proxy_model_delete_sets_pk_none(self):
++        p = AvatarProxy.objects.create(desc='p')
++        p.delete()
++        self.assertIsNone(p.pk)
++
++    def test_queryset_delete_does_not_mutate_instance_pk(self):
++        u = User.objects.create()
++        # QuerySet.delete() should not mutate in-memory instance pk.
++        User.objects.filter(pk=u.pk).delete()
++        self.assertIsNotNone(u.pk)
++        self.assertFalse(User.objects.filter(pk=u.pk).exists())
++
++    def test_profile_delete_sets_pk_none(self):
++        r = R.objects.create()
++        hu = HiddenUser.objects.create(r=r)
++        hup = HiddenUserProfile.objects.create(user=hu)
++        hup.delete()
++        self.assertIsNone(hup.pk)
++
++    def test_non_fast_delete_instance_also_sets_pk_none(self):
++        # Avatar referenced by User may not be fast-deleted; ensure pk is None after delete.
++        a = Avatar.objects.create(desc='ref')
++        u = User.objects.create(avatar=a)
++        a.delete()
++        self.assertIsNone(a.pk)
++        # The referencing user should be cascaded and removed.
++        self.assertFalse(User.objects.filter(pk=u.pk).exists())
++
++    def test_rel_to_base_delete_sets_pk_none(self):
++        b = Base.objects.create()
++        rel = RelToBase.objects.create(base=b)
++        rel.delete()
++        self.assertIsNone(rel.pk)
++        # Base remains.
++        self.assertTrue(Base.objects.filter(pk=b.pk).exists())
++
++    def test_through_model_delete_sets_pk_none(self):
++        m = M.objects.create()
++        r = R.objects.create()
++        mr = MR.objects.create(m=m, r=r)
++        mr.delete()
++        self.assertIsNone(mr.pk)
++        self.assertTrue(M.objects.filter(pk=m.pk).exists())
++        self.assertTrue(R.objects.filter(pk=r.pk).exists())
++
++    def test_through_model_with_set_null_delete_sets_pk_none(self):
++        m = M.objects.create()
++        r = R.objects.create()
++        mrn = MRNull.objects.create(m=m, r=r)
++        mrn.delete()
++        self.assertIsNone(mrn.pk)
++        self.assertTrue(M.objects.filter(pk=m.pk).exists())
++        self.assertTrue(R.objects.filter(pk=r.pk).exists())
++
++    def test_field_updates_on_delete(self):
++        # Create an R that will be referenced by multiple A fields with SET_* behaviors.
++        r_target = R.objects.create()
++        # Create first A and point SET_* fields to r_target.
++        a1 = A.objects.create(
++            name='fu1',
++            auto=R.objects.create(),
++            auto_nullable=R.objects.create(),
++            setvalue=r_target,
++            setnull=r_target,
++            setdefault=r_target,
++            setdefault_none=r_target,
++            cascade=R.objects.create(),
++            cascade_nullable=R.objects.create(),
++            protect=R.objects.create(),
++            donothing=R.objects.create(),
++            child=RChild.objects.create(),
++            child_setnull=RChild.objects.create(),
++            o2o_setnull=R.objects.create(),
++        )
++        # Create second A to have multiple instances per update group.
++        a2 = A.objects.create(
++            name='fu2',
++            auto=R.objects.create(),
++            auto_nullable=R.objects.create(),
++            setvalue=r_target,
++            setnull=r_target,
++            setdefault=r_target,
++            setdefault_none=r_target,
++            cascade=R.objects.create(),
++            cascade_nullable=R.objects.create(),
++            protect=R.objects.create(),
++            donothing=R.objects.create(),
++            child=RChild.objects.create(),
++            child_setnull=RChild.objects.create(),
++            o2o_setnull=R.objects.create(),
++        )
++        # Delete the referenced R to trigger field updates loops in Collector.delete().
++        r_target.delete()
++        # Reload instances to verify DB updates.
++        a1 = A.objects.get(pk=a1.pk)
++        a2 = A.objects.get(pk=a2.pk)
++        # SET_NULL fields become None.
++        self.assertIsNone(a1.setnull_id)
++        self.assertIsNone(a2.setnull_id)
++        # SET_DEFAULT applies default (get_default_r).
++        default_pk = get_default_r()
++        self.assertEqual(a1.setdefault_id, default_pk)
++        self.assertEqual(a2.setdefault_id, default_pk)
++        # SET(get_default_r) applies the function value.
++        self.assertEqual(a1.setvalue_id, default_pk)
++        self.assertEqual(a2.setvalue_id, default_pk)
++        # SET_DEFAULT with None becomes None.
++        self.assertIsNone(a1.setdefault_none_id)
++        self.assertIsNone(a2.setdefault_none_id)
++
++    def test_user_fast_delete_non_default_alias_sets_pk_none(self):
++        # Ensure fast delete path on a non-default database alias also clears pk.
++        u = User.objects.using('other').create()
++        collector = Collector(using='other')
++        self.assertTrue(collector.can_fast_delete(u))
++        u.delete()
++        self.assertIsNone(u.pk)
++
++    def test_fast_delete_uuid_pk_sets_pk_none(self):
++        obj = UUIDModel.objects.create()
++        collector = Collector(using='default')
++        self.assertTrue(collector.can_fast_delete(obj))
++        obj.delete()
++        self.assertIsNone(obj.pk)

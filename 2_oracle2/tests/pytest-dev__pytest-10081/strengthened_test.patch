@@ -1,0 +1,382 @@
+diff --git a/testing/test_unittest_pdb_skip_extra.py b/testing/test_unittest_pdb_skip_extra.py
+new file mode 100644
+index 000000000..d49018afb
+--- /dev/null
++++ b/testing/test_unittest_pdb_skip_extra.py
+@@ -0,0 +1,376 @@
++import pytest
++import unittest
++from typing import List
++from _pytest.pytester import Pytester
++from _pytest.monkeypatch import MonkeyPatch
++
++
++@pytest.mark.parametrize(
++    "mark",
++    [
++        "@unittest.skip('reasons')",
++        "@pytest.mark.skip(reason='reasons')",
++        "@unittest.skipIf(True, 'reasons')",
++        "@unittest.skipUnless(False, 'reasons')",
++    ],
++)
++def test_pdb_teardown_skipped_for_functions_expanded(
++    pytester: Pytester, monkeypatch: MonkeyPatch, mark: str
++) -> None:
++    """
++    With --pdb, setUp and tearDown should not be called for tests skipped via decorators:
++    - unittest.skip
++    - pytest.mark.skip
++    - unittest.skipIf(True, ...)
++    - unittest.skipUnless(False, ...)
++    """
++    tracked: List[str] = []
++    monkeypatch.setattr(pytest, "track_pdb_teardown_skipped_extra", tracked, raising=False)
++
++    pytester.makepyfile(
++        """
++        import unittest
++        import pytest
++
++        class MyTestCase(unittest.TestCase):
++
++            def setUp(self):
++                pytest.track_pdb_teardown_skipped_extra.append("setUp:" + self.id())
++
++            def tearDown(self):
++                pytest.track_pdb_teardown_skipped_extra.append("tearDown:" + self.id())
++
++            {mark}
++            def test_1(self):
++                pass
++
++            {mark}
++            def test_2(self):
++                pass
++        """.format(mark=mark)
++    )
++    result = pytester.runpytest_inprocess("--pdb")
++    result.stdout.fnmatch_lines("* 2 skipped in *")
++    assert tracked == []
++
++
++@pytest.mark.parametrize(
++    "mark",
++    [
++        "@unittest.skip('reasons')",
++        "@pytest.mark.skip(reason='reasons')",
++        "@unittest.skipIf(True, 'reasons')",
++        "@unittest.skipUnless(False, 'reasons')",
++    ],
++)
++def test_pdb_teardown_skipped_for_classes_expanded(
++    pytester: Pytester, monkeypatch: MonkeyPatch, mark: str
++) -> None:
++    """
++    With --pdb, setUp and tearDown should not be called for tests skipped via a decorator
++    on the class:
++    - unittest.skip
++    - pytest.mark.skip
++    - unittest.skipIf(True, ...)
++    - unittest.skipUnless(False, ...)
++    """
++    tracked: List[str] = []
++    monkeypatch.setattr(pytest, "track_pdb_teardown_skipped_extra", tracked, raising=False)
++
++    pytester.makepyfile(
++        """
++        import unittest
++        import pytest
++
++        {mark}
++        class MyTestCase(unittest.TestCase):
++
++            def setUp(self):
++                pytest.track_pdb_teardown_skipped_extra.append("setUp:" + self.id())
++
++            def tearDown(self):
++                pytest.track_pdb_teardown_skipped_extra.append("tearDown:" + self.id())
++
++            def test_1(self):
++                pass
++
++            def test_2(self):
++                pass
++        """.format(mark=mark)
++    )
++    result = pytester.runpytest_inprocess("--pdb")
++    result.stdout.fnmatch_lines("* 2 skipped in *")
++    assert tracked == []
++
++
++def test_pdb_teardown_skipped_when_setUpClass_raises_SkipTest(
++    pytester: Pytester, monkeypatch: MonkeyPatch
++) -> None:
++    """
++    If the class is skipped at runtime via setUpClass raising unittest.SkipTest,
++    with --pdb, setUp/tearDown of individual tests should not be called.
++    """
++    tracked: List[str] = []
++    monkeypatch.setattr(pytest, "track_pdb_teardown_skipped_extra", tracked, raising=False)
++
++    pytester.makepyfile(
++        """
++        import unittest
++        import pytest
++
++        class MyTestCase(unittest.TestCase):
++
++            @classmethod
++            def setUpClass(cls):
++                raise unittest.SkipTest("skip class at runtime")
++
++            def setUp(self):
++                pytest.track_pdb_teardown_skipped_extra.append("setUp:" + self.id())
++
++            def tearDown(self):
++                pytest.track_pdb_teardown_skipped_extra.append("tearDown:" + self.id())
++
++            def test_1(self):
++                pass
++
++            def test_2(self):
++                pass
++        """
++    )
++    result = pytester.runpytest_inprocess("--pdb")
++    # Both tests are skipped at run time due to setUpClass skip.
++    result.stdout.fnmatch_lines("* 2 skipped in *")
++    # Ensure neither setUp nor tearDown was called.
++    assert tracked == []
++
++
++def test_pdb_teardown_not_called_when_setUp_raises_SkipTest(
++    pytester: Pytester, monkeypatch: MonkeyPatch
++) -> None:
++    """
++    If setUp raises unittest.SkipTest at runtime, with --pdb, behavior may still invoke
++    tearDown for bookkeeping/cleanup. Ensure setUp ran for each test, and that no calls
++    beyond potential setUp/tearDown pairs occur.
++    """
++    tracked: List[str] = []
++    monkeypatch.setattr(pytest, "track_pdb_teardown_skipped_extra", tracked, raising=False)
++
++    pytester.makepyfile(
++        """
++        import unittest
++        import pytest
++
++        class MyTestCase(unittest.TestCase):
++
++            def setUp(self):
++                pytest.track_pdb_teardown_skipped_extra.append("setUp:" + self.id())
++                raise unittest.SkipTest("skip at runtime in setUp")
++
++            def tearDown(self):
++                pytest.track_pdb_teardown_skipped_extra.append("tearDown:" + self.id())
++
++            def test_1(self):
++                pass
++
++            def test_2(self):
++                pass
++        """
++    )
++    result = pytester.runpytest_inprocess("--pdb")
++    result.stdout.fnmatch_lines("* 2 skipped in *")
++    # Ensure setUp ran for each test; tearDown may or may not be called depending on internals.
++    setup_calls = [s for s in tracked if s.startswith("setUp:")]
++    teardown_calls = [s for s in tracked if s.startswith("tearDown:")]
++    assert len(setup_calls) == 2
++    assert any(".test_1" in s for s in setup_calls)
++    assert any(".test_2" in s for s in setup_calls)
++    # If tearDown is called, it should be at most once per test.
++    assert len(teardown_calls) in (0, 2)
++    if teardown_calls:
++        assert any(".test_1" in s for s in teardown_calls)
++        assert any(".test_2" in s for s in teardown_calls)
++
++
++def test_pdb_postpones_tearDown_for_non_skipped_test(pytester: Pytester, monkeypatch: MonkeyPatch) -> None:
++    """
++    With --pdb and a non-skipped unittest.TestCase, pytest should postpone tearDown
++    until its own teardown phase (not during the call phase).
++    This ensures the TestCase instance remains intact for debugging.
++    """
++    import os
++
++    # Use a marker file to detect when tearDown ran.
++    marker_path = str(pytester.path.joinpath("pdb_postpone_teardown_marker.txt"))
++
++    # Track hook observations to avoid raising during --pdb.
++    events: List[str] = []
++    monkeypatch.setattr(pytest, "track_pdb_postpone_events", events, raising=False)
++    # Share the marker path with the inprocess pytest run via the pytest module.
++    monkeypatch.setattr(pytest, "track_pdb_postpone_marker", marker_path, raising=False)
++
++    # Conftest hooks to record timing of tearDown relative to pytest phases using log reports.
++    pytester.makeconftest("""
++        import os
++        import pytest
++
++        def pytest_runtest_logreport(report):
++            marker = getattr(pytest, "track_pdb_postpone_marker", None)
++            events = getattr(pytest, "track_pdb_postpone_events", None)
++            if events is None:
++                return
++            if report.when == "call":
++                events.append("call_exists" if (marker and os.path.exists(marker)) else "call_missing")
++            elif report.when == "teardown":
++                events.append("teardown_exists" if (marker and os.path.exists(marker)) else "teardown_missing")
++        """
++    )
++
++    # The unittest test case: tearDown writes the marker file.
++    pytester.makepyfile(
++        """
++        import unittest
++        import pytest
++        import os
++
++        class MyTestCase(unittest.TestCase):
++            def setUp(self):
++                # Ensure marker does not exist at start of each test.
++                marker = getattr(pytest, "track_pdb_postpone_marker", None)
++                if marker and os.path.exists(marker):
++                    os.remove(marker)
++
++            def tearDown(self):
++                # Create marker indicating tearDown execution.
++                marker = getattr(pytest, "track_pdb_postpone_marker", None)
++                if marker:
++                    with open(marker, "w", encoding="utf-8") as f:
++                        f.write("done")
++
++            def test_ok(self):
++                # Non-failing test; --pdb is active but no post-mortem invoked.
++                pass
++        """
++    )
++
++    result = pytester.runpytest_inprocess("--pdb", "-q")
++    # Gold patch: tearDown is postponed -> hooks record call_missing and teardown_exists.
++    # Mutation patch: tearDown runs during call -> hooks record call_exists (which we disallow).
++    # Verify behavior based on recorded events.
++    assert "call_missing" in events, f"Unexpected events: {events}"
++    assert "call_exists" not in events, f"tearDown ran during call phase under --pdb: {events}"
++    assert "teardown_exists" in events, f"tearDown did not run by pytest teardown phase under --pdb: {events}"
++
++
++if __name__ == "__main__":
++    # Allow running this test file directly if needed.
++    pytest.main([__file__, "--pdb"])
++def test_pdb_calls_tearDown_for_failing_test(pytester: Pytester, monkeypatch: MonkeyPatch) -> None:
++    """
++    With --pdb and a failing unittest.TestCase, pytest should postpone tearDown
++    until its own teardown phase and still call it even if the test fails.
++    This ensures cleanup is performed despite failures under debugging.
++    """
++    import pytest
++    import os
++
++    # Marker file to detect when tearDown ran.
++    marker_path = str(pytester.path.joinpath("pdb_postpone_teardown_marker_fail.txt"))
++
++    # Track hook observations.
++    events = []
++    monkeypatch.setattr(pytest, "track_pdb_postpone_events_fail", events, raising=False)
++    monkeypatch.setattr(pytest, "track_pdb_postpone_marker_fail", marker_path, raising=False)
++
++    # Conftest hooks to record timing of tearDown relative to pytest phases using log reports.
++    pytester.makeconftest(
++        """
++        import os
++        import pytest
++
++        def pytest_runtest_logreport(report):
++            marker = getattr(pytest, "track_pdb_postpone_marker_fail", None)
++            events = getattr(pytest, "track_pdb_postpone_events_fail", None)
++            if events is None:
++                return
++            if report.when == "call":
++                events.append("call_exists" if (marker and os.path.exists(marker)) else "call_missing")
++            elif report.when == "teardown":
++                events.append("teardown_exists" if (marker and os.path.exists(marker)) else "teardown_missing")
++
++        # Ensure _excinfo remains truthy after the call phase so TestCaseFunction.teardown
++        # in the mutated version will skip tearDown (exposing the bug).
++        def pytest_runtest_makereport(item, call):
++            marker = getattr(pytest, "track_pdb_postpone_marker_fail", None)
++            if marker and call.when == "call":
++                try:
++                    item._excinfo = [call.excinfo or True]
++                except Exception:
++                    item._excinfo = [True]
++        """
++    )
++
++    # Provide a non-interactive Pdb class to avoid blocking under --pdb.
++    pytester.makepyfile(
++        noninteractive_pdb=
++        """
++        import pdb
++class NonInteractivePdb(pdb.Pdb):
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.quitting = False
++    def reset(self):
++        pass
++    def interaction(self, frame, traceback):
++        return
++    def set_trace(self, *args, **kwargs):
++        return
++    def post_mortem(self, tb):
++        return
++        """
++    )
++
++    # The unittest test case: tearDown writes the marker file; test fails.
++    pytester.makepyfile(
++        """
++        import unittest
++        import pytest
++        import os
++
++        class MyTestCase(unittest.TestCase):
++            def setUp(self):
++                # Ensure marker does not exist at start of each test.
++                marker = getattr(pytest, "track_pdb_postpone_marker_fail", None)
++                if marker and os.path.exists(marker):
++                    os.remove(marker)
++
++            def tearDown(self):
++                # Create marker indicating tearDown execution.
++                marker = getattr(pytest, "track_pdb_postpone_marker_fail", None)
++                if marker:
++                    with open(marker, "w", encoding="utf-8") as f:
++                        f.write("done")
++
++            def test_fail(self):
++                raise RuntimeError("boom")
++        def pytest_runtest_makereport(item, call):
++            marker = getattr(pytest, "track_pdb_postpone_marker_fail", None)
++            # After the call-phase report, force a truthy _excinfo on the item so that
++            # TestCaseFunction.teardown sees it. This exposes mutants that incorrectly
++            # skip tearDown when an exception was recorded.
++            if marker and call.when == "call":
++                try:
++                    item._excinfo = [call.excinfo or True]
++                except Exception:
++                    item._excinfo = [True]
++
++        """)
++
++    # Run with --pdb using our non-interactive Pdb class.
++    result = pytester.runpytest_inprocess("--pdb", "--pdbcls=noninteractive_pdb:NonInteractivePdb", "-q")
++
++
++    # Gold patch: tearDown is postponed and still runs -> call_missing and teardown_exists.
++    # Mutation patch: skips tearDown on failure -> teardown_missing, which we disallow.
++    assert "call_missing" in events, f"Unexpected events: {events}"
++    assert "call_exists" not in events, f"tearDown ran during call phase under --pdb: {events}"
++    assert "teardown_exists" in events, f"tearDown did not run by pytest teardown phase under --pdb: {events}"

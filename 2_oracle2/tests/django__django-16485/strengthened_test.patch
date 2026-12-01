@@ -1,0 +1,143 @@
+diff --git a/tests/template_tests/filter_tests/test_floatformat_zero_regression.py b/tests/template_tests/filter_tests/test_floatformat_zero_regression.py
+new file mode 100644
+index 0000000000..d93241346f
+--- /dev/null
++++ b/tests/template_tests/filter_tests/test_floatformat_zero_regression.py
+@@ -0,0 +1,137 @@
++from decimal import Decimal, localcontext
++
++from django.template.defaultfilters import floatformat
++from django.test import SimpleTestCase
++from django.utils import translation
++
++
++class FloatformatZeroRegressionTests(SimpleTestCase):
++    def test_zero_values_string_and_decimal_precision_zero(self):
++        # Original regression: these used to raise ValueError due to prec range.
++        self.assertEqual(floatformat("0.00", 0), "0")
++        self.assertEqual(floatformat(Decimal("0.00"), 0), "0")
++
++        # Other equivalent textual zero representations.
++        for value in ["0", "0.0", "0.000", "+0.00", "-0.00", "000.000"]:
++            with self.subTest(value=value):
++                self.assertEqual(floatformat(value, 0), "0")
++
++        # With negative argument, behavior should match precision 0 for zero inputs.
++        self.assertEqual(floatformat("0.00", -1), "0")
++        self.assertEqual(floatformat(Decimal("0.00"), -2), "0")
++
++    def test_zero_values_string_and_decimal_positive_precision(self):
++        # Positive precisions should keep trailing zeros for zero values.
++        self.assertEqual(floatformat("0.00", 1), "0.0")
++        self.assertEqual(floatformat("0.00", 2), "0.00")
++        self.assertEqual(floatformat("0.00", 5), "0.00000")
++
++        self.assertEqual(floatformat(Decimal("0.00"), 1), "0.0")
++        self.assertEqual(floatformat(Decimal("0.00"), 2), "0.00")
++        self.assertEqual(floatformat(Decimal("0.00"), 5), "0.00000")
++
++        # Large positive precision should still be handled without errors.
++        self.assertEqual(floatformat("0.0", 20), "0." + "0" * 20)
++        self.assertEqual(floatformat(Decimal("0"), 20), "0." + "0" * 20)
++
++    def test_zero_values_numeric_precision_zero_and_negative(self):
++        # Ensure native numeric zeros behave consistently with the regression cases.
++        for value in (0, 0.0, -0.0, Decimal(0), Decimal("0"), Decimal("0.000")):
++            with self.subTest(value=value):
++                self.assertEqual(floatformat(value, 0), "0")
++                self.assertEqual(floatformat(value, -1), "0")
++                self.assertEqual(floatformat(value, -5), "0")
++
++        # Very small magnitude numbers that round to zero should not crash and
++        # should still respect the requested precision.
++        self.assertEqual(floatformat(1e-20, 0), "0")
++        # For negative precision, near-zero may produce "0.0" but must not error.
++        self.assertEqual(floatformat(1e-20, -1), "0.0")
++        self.assertEqual(floatformat(Decimal("0.000000000000000000001"), 0), "0")
++        # For negative precision, this near-zero Decimal may produce "0.0" but must not error.
++        self.assertEqual(floatformat(Decimal("0.000000000000000000001"), -1), "0.0")
++
++    def test_zero_values_with_grouping_and_unlocalize_suffixes(self):
++        # The "g" and "u" suffixes should work with zero without errors.
++        with translation.override("en"):
++            self.assertEqual(floatformat(0, "0g"), "0")
++            self.assertEqual(floatformat("0.00", "0g"), "0")
++            self.assertEqual(floatformat(Decimal("0.00"), "0g"), "0")
++            # With precision > 0 and grouping.
++            self.assertEqual(floatformat(0, "2g"), "0.00")
++            self.assertEqual(floatformat("0.00", "2g"), "0.00")
++            self.assertEqual(floatformat(Decimal("0.00"), "2g"), "0.00")
++        with translation.override("de", deactivate=True):
++            # In German locale, decimal separator changes but zero value remains zero.
++            self.assertEqual(floatformat(0, "2"), "0,00")
++            self.assertEqual(floatformat("0.00", "2"), "0,00")
++            self.assertEqual(floatformat(Decimal("0.00"), "2"), "0,00")
++            # "u" forces unlocalized output.
++            self.assertEqual(floatformat(0, "2u"), "0.00")
++            self.assertEqual(floatformat("0.00", "2u"), "0.00")
++            self.assertEqual(floatformat(Decimal("0.00"), "2u"), "0.00")
++
++    def test_zero_values_under_low_decimal_context_precision(self):
++        # Ensure that a limited decimal context precision does not reintroduce
++        # the ValueError and still formats zero correctly.
++        with localcontext() as ctx:
++            ctx.prec = 1
++            self.assertEqual(floatformat(Decimal("0.00"), 0), "0")
++            self.assertEqual(floatformat(Decimal("0.00"), -1), "0")
++            self.assertEqual(floatformat(Decimal("0.00"), 2), "0.00")
++            # Non-zero still respects context and precision.
++            self.assertEqual(floatformat(Decimal("0.04"), 1), "0.0")
++            self.assertEqual(floatformat(Decimal("0.05"), 1), "0.1")
++
++        with localcontext() as ctx:
++            ctx.prec = 2
++            # Ensure that using negative precision with very small numbers
++            # does not crash when results round to zero.
++            self.assertEqual(floatformat(Decimal("0.004"), -1), "0.0")
++            self.assertEqual(floatformat(Decimal("0.004"), -2), "0.00")
++
++    def test_near_zero_negative_values_with_zero_and_negative_precision(self):
++        # Negative near-zero values should not produce "-0" and should not crash.
++        cases = [
++            (-0.0001, 0, "0"),
++            (-0.0001, -1, "0.0"),
++            (-0.4, 0, "0"),
++            (Decimal("-0.0001"), 0, "0"),
++            (Decimal("-0.0001"), -2, "0.00"),
++            (Decimal("-0.4"), 0, "0"),
++        ]
++        for value, prec, expected in cases:
++            with self.subTest(value=value, precision=prec):
++                result = floatformat(value, prec)
++                # Ensure we never display a negative sign for values rounding to zero.
++                self.assertFalse(result.startswith("-"))
++                self.assertEqual(result, expected)
++
++    def test_suffix_both_without_precision_defaults(self):
++        # Cover arg = arg[:-2] or -1 by passing only "gu"/"ug" suffixes.
++        with translation.override("en"):
++            # Default precision (1) with grouping and unlocalize both applied.
++            self.assertEqual(floatformat(66666.666, "gu"), "66666.7")
++            self.assertEqual(floatformat(66666.666, "ug"), "66666.7")
++            # Zero values still formatted with default single decimal.
++            self.assertEqual(floatformat("0.00", "gu"), "0")
++            self.assertEqual(floatformat("0.00", "ug"), "0")
++
++    def test_zero_float_wrapper_precision_zero_uses_float_fallback(self):
++        # Cover d = Decimal(str(float(text))) via __float__ fallback for zero and negative zero.
++        class ZeroFloatWrapper:
++            def __float__(self):
++                return 0.0
++
++        class NegZeroFloatWrapper:
++            def __float__(self):
++                return -0.0
++
++        # Should not raise and should format to "0" (no "-0") with precision 0.
++        res1 = floatformat(ZeroFloatWrapper(), 0)
++        res2 = floatformat(NegZeroFloatWrapper(), 0)
++        self.assertFalse(res1.startswith("-"))
++        self.assertFalse(res2.startswith("-"))
++        self.assertEqual(res1, "0")
++        self.assertEqual(res2, "0")
++

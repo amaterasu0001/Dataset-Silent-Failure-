@@ -1,0 +1,146 @@
+diff --git a/astropy/coordinates/tests/test_sky_coord_subclass_attr_error.py b/astropy/coordinates/tests/test_sky_coord_subclass_attr_error.py
+new file mode 100644
+index 000000000..ccadb4cef
+--- /dev/null
++++ b/astropy/coordinates/tests/test_sky_coord_subclass_attr_error.py
+@@ -0,0 +1,140 @@
++
++import pytest
++from astropy.coordinates import SkyCoord
++
++
++def test_subclass_property_exception_error():
++    """Non-existing attribute access inside a property should give attribute
++    error for the attribute, not for the property (regression for gh-8340)."""
++    class custom_coord(SkyCoord):
++        @property
++        def prop(self):
++            return self.random_attr
++
++    c = custom_coord("00h42m30s", "+41d12m00s", frame="icrs")
++    with pytest.raises(AttributeError, match="random_attr"):
++        c.prop
++
++
++def test_subclass_property_exception_error_getattr():
++    """Same as above but using getattr inside the property."""
++    class custom_coord(SkyCoord):
++        @property
++        def prop(self):
++            return getattr(self, "random_attr")
++
++    c = custom_coord("00h42m30s", "+41d12m00s", frame="icrs")
++    with pytest.raises(AttributeError, match="random_attr"):
++        c.prop
++
++
++def test_subclass_property_exception_private_attr():
++    """Missing private attribute inside property should report the private name."""
++    class custom_coord(SkyCoord):
++        @property
++        def prop(self):
++            return self._random_attr
++
++    c = custom_coord("00h42m30s", "+41d12m00s", frame="icrs")
++    with pytest.raises(AttributeError, match="_random_attr"):
++        c.prop
++
++
++def test_subclass_property_missing_method():
++    """Calling a missing method inside property should report the method name."""
++    class custom_coord(SkyCoord):
++        @property
++        def prop(self):
++            return self.random_method()  # method does not exist
++
++    c = custom_coord("00h42m30s", "+41d12m00s", frame="icrs")
++    with pytest.raises(AttributeError, match="random_method"):
++        c.prop
++
++
++def test_plain_missing_attr_on_instance():
++    """Sanity check: missing attribute on instance still reports the correct name."""
++    c = SkyCoord("00h42m30s", "+41d12m00s", frame="icrs")
++    with pytest.raises(AttributeError, match="nonexistent_attribute"):
++        c.nonexistent_attribute
++
++
++def test_nested_missing_attr_on_frame():
++    """Missing attribute on the frame object accessed inside a property should
++    report the inner missing attribute name."""
++    class custom_coord(SkyCoord):
++        @property
++        def prop(self):
++            # Access missing attribute on the frame object
++            return self.frame.random_attr
++
++    c = custom_coord("00h42m30s", "+41d12m00s", frame="icrs")
++    with pytest.raises(AttributeError, match="random_attr"):
++        c.prop
++
++
++def test_subclass_overridden_getattribute_respected_in_getattr():
++    """If a SkyCoord subclass overrides __getattribute__, __getattr__ should
++    respect that override when ultimately failing attribute access. The final
++    AttributeError should carry the subclass-specific message (regression test
++    distinguishing self.__getattribute__ vs object.__getattribute__)."""
++    class custom_coord(SkyCoord):
++        def __getattribute__(self, name):
++            try:
++                return super().__getattribute__(name)
++            except AttributeError:
++                # Distinctive message to ensure override is respected.
++                raise AttributeError(f"override_active_for_{name}") from None
++
++        @property
++        def prop(self):
++            # Access a missing attribute to trigger SkyCoord.__getattr__ path.
++            return self.random_attr
++
++    c = custom_coord("00h42m30s", "+41d12m00s", frame="icrs")
++    # Gold patch should propagate the subclass override message.
++    # Mutated patch (using object.__getattribute__) will not, and thus fail.
++    import pytest
++    with pytest.raises(AttributeError, match="override_active_for_"):
++        c.prop
++def test_inherited_property_exception_error():
++    """Property inherited from a base class should still delegate to __getattribute__
++    in SkyCoord.__getattr__, so the error reports the inner missing attribute, not the
++    inherited property name."""
++    from astropy.coordinates import SkyCoord
++    import pytest
++
++    class Base:
++        @property
++        def inherited_prop(self):
++            # Access a missing attribute to trigger SkyCoord.__getattr__ path.
++            return self.random_attr
++
++    class custom_coord(Base, SkyCoord):
++        pass
++
++    c = custom_coord("00h42m30s", "+41d12m00s", frame="icrs")
++    # Gold patch: error should mention "random_attr".
++    # Mutated patch: will incorrectly raise about "inherited_prop".
++    with pytest.raises(AttributeError, match="random_attr"):
++        c.inherited_prop
++def test_subclass_overridden_getattribute_respected_for_missing_attr():
++    """Direct access to a missing attribute should delegate to the subclass's
++    __getattribute__ override via SkyCoord.__getattr__. Gold patch does so,
++    mutated patch does not."""
++    from astropy.coordinates import SkyCoord
++    import pytest
++
++    class custom_coord(SkyCoord):
++        def __getattribute__(self, name):
++            try:
++                return super().__getattribute__(name)
++            except AttributeError:
++                # Distinctive message to confirm override participation.
++                raise AttributeError(f"override_active_for_{name}") from None
++
++    c = custom_coord("00h42m30s", "+41d12m00s", frame="icrs")
++    # Gold patch should propagate the subclass override for the missing attr.
++    # Mutated patch will incorrectly raise the old message and fail this.
++    with pytest.raises(AttributeError, match="override_active_for_"):
++        c.random_missing

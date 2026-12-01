@@ -1,0 +1,374 @@
+diff --git a/tests/migrations/test_writer_ext.py b/tests/migrations/test_writer_ext.py
+new file mode 100644
+index 0000000000..8896e212a9
+--- /dev/null
++++ b/tests/migrations/test_writer_ext.py
+@@ -0,0 +1,368 @@
++import enum
++from django.test import SimpleTestCase
++from django.db.migrations.writer import MigrationWriter
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++
++class EnumSerializationTests(SimpleTestCase):
++    def test_serialize_enum_members_by_name(self):
++        class TextEnum(enum.Enum):
++            A = 'a-value'
++            B = 'value-b'
++
++        class TextTranslatedEnum(enum.Enum):
++            A = _('a-value')
++            B = _('value-b')
++
++        class BinaryEnum(enum.Enum):
++            A = b'a-value'
++            B = b'value-b'
++
++        class IntEnum(enum.IntEnum):
++            A = 1
++            B = 2
++
++        # Basic enum member serialization should use name subscription.
++        s, imports = MigrationWriter.serialize(TextEnum.A)
++        self.assertEqual(s, "migrations.test_writer_ext.TextEnum['A']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        s, imports = MigrationWriter.serialize(TextTranslatedEnum.A)
++        self.assertEqual(s, "migrations.test_writer_ext.TextTranslatedEnum['A']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        s, imports = MigrationWriter.serialize(BinaryEnum.A)
++        self.assertEqual(s, "migrations.test_writer_ext.BinaryEnum['A']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        s, imports = MigrationWriter.serialize(IntEnum.B)
++        self.assertEqual(s, "migrations.test_writer_ext.IntEnum['B']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++    def test_serialize_fields_with_enum_defaults_and_choices(self):
++        class TextEnum(enum.Enum):
++            A = 'a-value'
++            B = 'value-b'
++
++        class TextTranslatedEnum(enum.Enum):
++            A = _('a-value')
++            B = _('value-b')
++
++        class BinaryEnum(enum.Enum):
++            A = b'a-value'
++            B = b'value-b'
++
++        class IntEnum(enum.IntEnum):
++            A = 1
++            B = 2
++
++        # CharField with text enum default and choices
++        field = models.CharField(default=TextEnum.B, choices=[(m.value, m) for m in TextEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(choices=["
++            "('a-value', migrations.test_writer_ext.TextEnum['A']), "
++            "('value-b', migrations.test_writer_ext.TextEnum['B'])], "
++            "default=migrations.test_writer_ext.TextEnum['B'])"
++        )
++
++        # CharField with translated enum default and choices
++        field = models.CharField(default=TextTranslatedEnum.A, choices=[(m.value, m) for m in TextTranslatedEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(choices=["
++            "('a-value', migrations.test_writer_ext.TextTranslatedEnum['A']), "
++            "('value-b', migrations.test_writer_ext.TextTranslatedEnum['B'])], "
++            "default=migrations.test_writer_ext.TextTranslatedEnum['A'])"
++        )
++
++        # CharField with binary enum default and choices
++        field = models.CharField(default=BinaryEnum.B, choices=[(m.value, m) for m in BinaryEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(choices=["
++            "(b'a-value', migrations.test_writer_ext.BinaryEnum['A']), "
++            "(b'value-b', migrations.test_writer_ext.BinaryEnum['B'])], "
++            "default=migrations.test_writer_ext.BinaryEnum['B'])"
++        )
++
++        # IntegerField with int enum default and choices
++        field = models.IntegerField(default=IntEnum.A, choices=[(m.value, m) for m in IntEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.IntegerField(choices=["
++            "(1, migrations.test_writer_ext.IntEnum['A']), "
++            "(2, migrations.test_writer_ext.IntEnum['B'])], "
++            "default=migrations.test_writer_ext.IntEnum['A'])"
++        )
++
++    def test_serialize_intenum_negative_values(self):
++        class NegIntEnum(enum.IntEnum):
++            A = -1
++            B = 0
++
++        s, imports = MigrationWriter.serialize(NegIntEnum.A)
++        self.assertEqual(s, "migrations.test_writer_ext.NegIntEnum['A']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        field = models.IntegerField(default=NegIntEnum.B, choices=[(m.value, m) for m in NegIntEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.IntegerField(choices=["
++            "(-1, migrations.test_writer_ext.NegIntEnum['A']), "
++            "(0, migrations.test_writer_ext.NegIntEnum['B'])], "
++            "default=migrations.test_writer_ext.NegIntEnum['B'])"
++        )
++
++    def test_serialize_enum_with_aliases_uses_canonical_name(self):
++        class AliasedEnum(enum.Enum):
++            A = 'x'
++            ALIAS = 'x'  # alias of A
++            B = 'y'
++
++        # Aliased member should serialize using the canonical name 'A'
++        s, imports = MigrationWriter.serialize(AliasedEnum.ALIAS)
++        self.assertEqual(s, "migrations.test_writer_ext.AliasedEnum['A']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        # Ensure choices render correctly and default uses canonical name
++        field = models.CharField(default=AliasedEnum.ALIAS, choices=[(m.value, m) for m in AliasedEnum])
++        s = MigrationWriter.serialize(field)[0]
++        # Note: Enum iteration yields unique members by canonical names; aliases aren't included in iteration.
++        self.assertEqual(
++            s,
++            "models.CharField(choices=["
++            "('x', migrations.test_writer_ext.AliasedEnum['A']), "
++            "('y', migrations.test_writer_ext.AliasedEnum['B'])], "
++            "default=migrations.test_writer_ext.AliasedEnum['A'])"
++        )
++
++    def test_serialize_enum_with_custom_str(self):
++        class CustomStrEnum(enum.Enum):
++            GOOD = _('Good')
++            BAD = _('Bad')
++
++            def __str__(self):
++                return self.name
++
++        # Even with custom __str__, serialization should use name subscription.
++        s, imports = MigrationWriter.serialize(CustomStrEnum.GOOD)
++        self.assertEqual(s, "migrations.test_writer_ext.CustomStrEnum['GOOD']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        field = models.CharField(default=CustomStrEnum.BAD, choices=[(m.value, m) for m in CustomStrEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(choices=["
++            "('Good', migrations.test_writer_ext.CustomStrEnum['GOOD']), "
++            "('Bad', migrations.test_writer_ext.CustomStrEnum['BAD'])], "
++            "default=migrations.test_writer_ext.CustomStrEnum['BAD'])"
++        )
++    def test_serialize_enum_default_without_choices(self):
++        class SimpleEnum(enum.Enum):
++            A = 'x'
++            B = 'y'
++        field = models.CharField(default=SimpleEnum.A)
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(default=migrations.test_writer_ext.SimpleEnum['A'])"
++        )
++
++    def test_serialize_regexflag_member_and_validator_with_flag(self):
++        import re
++        from django.core.validators import RegexValidator
++
++        # Serialize a RegexFlag enum member directly.
++        s, imports = MigrationWriter.serialize(re.RegexFlag.S)
++        self.assertEqual(s, "re.RegexFlag['DOTALL']")
++        self.assertEqual(imports, {'import re'})
++
++        # Serialize a RegexValidator using a string pattern and flag.
++        validator = RegexValidator(r'^[0-9]+$', flags=re.S)
++        string = MigrationWriter.serialize(validator)[0]
++        self.assertEqual(string, "django.core.validators.RegexValidator('^[0-9]+$', flags=re.RegexFlag['DOTALL'])")
++
++    def test_serialize_translated_enum_non_ascii(self):
++        class NonAsciiEnum(enum.Enum):
++            UBER = _('Über')
++            CAFE = _('Café')
++
++        field = models.CharField(default=NonAsciiEnum.UBER, choices=[(m.value, m) for m in NonAsciiEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(choices=["
++            "('Über', migrations.test_writer_ext.NonAsciiEnum['UBER']), "
++            "('Café', migrations.test_writer_ext.NonAsciiEnum['CAFE'])], "
++            "default=migrations.test_writer_ext.NonAsciiEnum['UBER'])"
++        )
++
++    def test_serialize_enum_in_nested_structure(self):
++        class NestedEnum(enum.Enum):
++            A = 'alpha'
++            B = 'beta'
++
++        obj = {'default': NestedEnum.B, 'list': [NestedEnum.A, 'x']}
++        s, imports = MigrationWriter.serialize(obj)
++        self.assertEqual(
++            s,
++            "{'default': migrations.test_writer_ext.NestedEnum['B'], 'list': (migrations.test_writer_ext.NestedEnum['A'], 'x')}"
++        )
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++    def test_serialize_enum_default_without_choices(self):
++        class SimpleEnum(enum.Enum):
++            A = 'x'
++            B = 'y'
++        field = models.CharField(default=SimpleEnum.A)
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(default=migrations.test_writer_ext.SimpleEnum['A'])"
++        )
++
++    def test_serialize_regexflag_member_and_validator_with_flag(self):
++        import re
++        from django.core.validators import RegexValidator
++
++        # Serialize a RegexFlag enum member directly (alias 'S' should map to DOTALL canonical name).
++        s, imports = MigrationWriter.serialize(re.RegexFlag.S)
++        self.assertEqual(s, "re.RegexFlag['DOTALL']")
++        self.assertEqual(imports, {'import re'})
++
++        # Serialize a RegexValidator using a string pattern and flag.
++        validator = RegexValidator(r'^[0-9]+$', flags=re.S)
++        string = MigrationWriter.serialize(validator)[0]
++        self.assertEqual(string, "django.core.validators.RegexValidator('^[0-9]+$', flags=re.RegexFlag['DOTALL'])")
++
++    def test_serialize_translated_enum_non_ascii(self):
++        class NonAsciiEnum(enum.Enum):
++            UBER = _('Über')
++            CAFE = _('Café')
++
++        field = models.CharField(default=NonAsciiEnum.UBER, choices=[(m.value, m) for m in NonAsciiEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(choices=["
++            "('Über', migrations.test_writer_ext.NonAsciiEnum['UBER']), "
++            "('Café', migrations.test_writer_ext.NonAsciiEnum['CAFE'])], "
++            "default=migrations.test_writer_ext.NonAsciiEnum['UBER'])"
++        )
++
++    def test_serialize_enum_in_nested_structure(self):
++        class NestedEnum(enum.Enum):
++            A = 'alpha'
++            B = 'beta'
++
++        obj = {'default': NestedEnum.B, 'list': [NestedEnum.A, 'x']}
++        s, imports = MigrationWriter.serialize(obj)
++        self.assertEqual(
++            s,
++            "{'default': migrations.test_writer_ext.NestedEnum['B'], 'list': [migrations.test_writer_ext.NestedEnum['A'], 'x']}"
++        )
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++    def test_serialize_classmethod_reference(self):
++        class ClsMethodHolder:
++            @classmethod
++            def cmeth(cls):
++                return "x"
++
++        s, imports = MigrationWriter.serialize(ClsMethodHolder.cmeth)
++        self.assertEqual(s, "migrations.test_writer_ext.ClsMethodHolder.cmeth")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++    def test_serialize_types_with_type_serializer(self):
++        # User-defined class type (non-builtin module).
++        class LocalType:
++            pass
++
++        s, imports = MigrationWriter.serialize(LocalType)
++        self.assertEqual(s, "migrations.test_writer_ext.LocalType")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        # Non-builtin type from stdlib module.
++        s, imports = MigrationWriter.serialize(enum.Enum)
++        self.assertEqual(s, "enum.Enum")
++        self.assertEqual(imports, {'import enum'})
++
++        # Builtin type should not require imports.
++        s, imports = MigrationWriter.serialize(int)
++        self.assertEqual(s, "int")
++        self.assertEqual(imports, set())
++    def test_serialize_classmethod_reference(self):
++        class ClsMethodHolder:
++            @classmethod
++            def cmeth(cls):
++                return "x"
++
++        s, imports = MigrationWriter.serialize(ClsMethodHolder.cmeth)
++        self.assertEqual(s, "migrations.test_writer_ext.ClsMethodHolder.cmeth")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++    def test_serialize_types_with_type_serializer(self):
++        # User-defined class type (non-builtin module).
++        class LocalType:
++            pass
++
++        s, imports = MigrationWriter.serialize(LocalType)
++        self.assertEqual(s, "migrations.test_writer_ext.LocalType")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        # Non-builtin type from stdlib module.
++        s, imports = MigrationWriter.serialize(enum.Enum)
++        self.assertEqual(s, "enum.Enum")
++        self.assertEqual(imports, {'import enum'})
++
++        # Builtin type should not require imports.
++        s, imports = MigrationWriter.serialize(int)
++        self.assertEqual(s, "int")
++        self.assertEqual(imports, set())
++    def test_serialize_enum_preserves_member_case(self):
++        class CaseSensitiveEnum(enum.Enum):
++            low = 'x'
++            MixedCase = 'y'
++
++        # Direct enum member serialization should preserve exact member name case.
++        s, imports = MigrationWriter.serialize(CaseSensitiveEnum.low)
++        self.assertEqual(s, "migrations.test_writer_ext.CaseSensitiveEnum['low']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        s, imports = MigrationWriter.serialize(CaseSensitiveEnum.MixedCase)
++        self.assertEqual(s, "migrations.test_writer_ext.CaseSensitiveEnum['MixedCase']")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})
++
++        # CharField with enum default and choices should serialize using exact member names.
++        field = models.CharField(default=CaseSensitiveEnum.MixedCase, choices=[(m.value, m) for m in CaseSensitiveEnum])
++        s = MigrationWriter.serialize(field)[0]
++        self.assertEqual(
++            s,
++            "models.CharField(choices=["
++            "('x', migrations.test_writer_ext.CaseSensitiveEnum['low']), "
++            "('y', migrations.test_writer_ext.CaseSensitiveEnum['MixedCase'])], "
++            "default=migrations.test_writer_ext.CaseSensitiveEnum['MixedCase'])"
++        )
++    def test_serialize_combined_intflag_member(self):
++        import re
++        combo = re.S | re.M
++        s, imports = MigrationWriter.serialize(combo)
++        # Combined RegexFlag has name None; serialization should use name subscription with 'None'.
++        self.assertEqual(s, "re.RegexFlag[None]")
++        self.assertEqual(imports, {'import re'})
++
++    def test_serialize_combined_custom_intflag_member(self):
++        class LocalFlag(enum.IntFlag):
++            A = 1
++            B = 2
++        combo = LocalFlag.A | LocalFlag.B
++        s, imports = MigrationWriter.serialize(combo)
++        # Combined LocalFlag has name None; serialization should use name subscription with 'None'.
++        self.assertEqual(s, "migrations.test_writer_ext.LocalFlag[None]")
++        self.assertEqual(imports, {'import migrations.test_writer_ext'})

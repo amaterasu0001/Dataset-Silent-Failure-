@@ -1,0 +1,197 @@
+diff --git a/tests/modeladmin/tests.py b/tests/modeladmin/tests.py
+index c6b4a565c8..b4cd8fcd8c 100644
+--- a/tests/modeladmin/tests.py
++++ b/tests/modeladmin/tests.py
+@@ -154,6 +154,152 @@ class ModelAdminTests(TestCase):
+             ma.lookup_allowed("employee__department__code", "test_value"), True
+         )
+ 
++    @isolate_apps("modeladmin")
++    def test_lookup_allowed_foreign_primary_basic_and_subfield(self):
++        class Country(models.Model):
++            name = models.CharField(max_length=256)
++
++        class Place(models.Model):
++            country = models.ForeignKey(Country, models.CASCADE)
++
++        class Restaurant(models.Model):
++            # OneToOneField used as the primary key.
++            place = models.OneToOneField(Place, models.CASCADE, primary_key=True)
++
++        class Waiter(models.Model):
++            restaurant = models.ForeignKey(Restaurant, models.CASCADE)
++
++        class WaiterAdmin(ModelAdmin):
++            # Both the relation and a concrete subfield of the related model.
++            list_filter = [
++                "restaurant__place__country",
++                "restaurant__place__country__name",
++            ]
++
++        ma = WaiterAdmin(Waiter, self.site)
++        # The base relation in list_filter is allowed.
++        self.assertIs(ma.lookup_allowed("restaurant__place__country", "1"), True)
++        # A lookup on the related PK via __id__exact is allowed because the base
++        # path is in list_filter.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place__country__id__exact", "1"),
++            True,
++        )
++        # A lookup on a concrete field under the related model is allowed when
++        # that full path appears in list_filter.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place__country__name", "test_value"),
++            True,
++        )
++
++    @isolate_apps("modeladmin")
++    def test_lookup_allowed_foreign_primary_non_pk_onetoone(self):
++        """
++        A OneToOneField that is not the primary key should behave similarly and
++        not be mistaken for concrete model inheritance.
++        """
++        class Country(models.Model):
++            name = models.CharField(max_length=50)
++
++        class Place(models.Model):
++            country = models.ForeignKey(Country, models.CASCADE)
++
++        class Restaurant(models.Model):
++            # Not primary_key=True here.
++            place = models.OneToOneField(Place, models.CASCADE)
++            code = models.CharField(max_length=10, primary_key=True)
++
++        class Waiter(models.Model):
++            restaurant = models.ForeignKey(Restaurant, models.CASCADE)
++
++        class WaiterAdmin(ModelAdmin):
++            list_filter = ["restaurant__place__country__name"]
++
++        ma = WaiterAdmin(Waiter, self.site)
++        # The allowed path matches list_filter.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place__country__name__icontains", "x"),
++            True,
++        )
++        # A shorter path that is not in list_filter should be rejected.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place__country", "1"),
++            False,
++        )
++
++    @isolate_apps("modeladmin")
++    def test_lookup_allowed_foreign_primary_custom_to_field(self):
++        """
++        When the foreign key targets a non-auto primary key (to_field), the
++        lookup on that field through a OneToOne primary key chain should still
++        be allowed if the base path is in list_filter.
++        """
++        class Country(models.Model):
++            code = models.CharField(max_length=4, primary_key=True)
++            name = models.CharField(max_length=50)
++
++        class Place(models.Model):
++            # to_field points to the non-integer PK.
++            country = models.ForeignKey(Country, models.CASCADE, to_field="code")
++
++        class Restaurant(models.Model):
++            place = models.OneToOneField(Place, models.CASCADE, primary_key=True)
++
++        class Waiter(models.Model):
++            restaurant = models.ForeignKey(Restaurant, models.CASCADE)
++
++        class WaiterAdmin(ModelAdmin):
++            list_filter = [
++                "restaurant__place__country",
++                "restaurant__place__country__name",
++            ]
++
++        ma = WaiterAdmin(Waiter, self.site)
++        # Base path in list_filter is allowed.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place__country", "US"),
++            True,
++        )
++        # A lookup on another concrete field is allowed when that full path is
++        # explicitly present in list_filter.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place__country__name__icontains", "King"),
++            True,
++        )
++
++    @isolate_apps("modeladmin")
++    def test_lookup_allowed_foreign_primary_disallowed_unlisted_path(self):
++        """
++        A lookup that does not extend any list_filter entry should still be
++        rejected, even when there is a OneToOne primary key in the path.
++        """
++        class Country(models.Model):
++            name = models.CharField(max_length=50)
++
++        class Place(models.Model):
++            country = models.ForeignKey(Country, models.CASCADE)
++
++        class Restaurant(models.Model):
++            place = models.OneToOneField(Place, models.CASCADE, primary_key=True)
++
++        class Waiter(models.Model):
++            restaurant = models.ForeignKey(Restaurant, models.CASCADE)
++
++        class WaiterAdmin(ModelAdmin):
++            # Only include a subfield path, not the bare country relation.
++            list_filter = ["restaurant__place__country__name"]
++
++        ma = WaiterAdmin(Waiter, self.site)
++        # Bare relation not in list_filter => disallowed.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place__country", "1"),
++            False,
++        )
++        # A completely unrelated path is also disallowed.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place", "1"),
++            False,
++        )
+     def test_field_arguments(self):
+         # If fields is specified, fieldsets_add and fieldsets_change should
+         # just stick the fields into a formsets structure and return it.
+@@ -940,3 +1086,39 @@ class ModelAdminPermissionTests(SimpleTestCase):
+             self.assertFalse(ma.has_module_permission(request))
+         finally:
+             ma.opts.app_label = original_app_label
++class ModelAdminLookupAllowedMutationKillerTests(TestCase):
++    def setUp(self):
++        self.site = AdminSite()
++
++    @isolate_apps("modeladmin")
++    def test_disallow_id_lookup_without_base_path_on_onetoone_pk(self):
++        """
++        If list_filter does not include the base relation path, lookups that traverse
++        to a related model's auto primary key (id) through a OneToOne primary key chain
++        must be disallowed. A mutant that prematurely stops traversal at the auto_field
++        would incorrectly allow this.
++        """
++        class Country(models.Model):
++            name = models.CharField(max_length=50)
++
++        class Place(models.Model):
++            country = models.ForeignKey(Country, models.CASCADE)
++
++        class Restaurant(models.Model):
++            # OneToOneField used as the primary key.
++            place = models.OneToOneField(Place, models.CASCADE, primary_key=True)
++
++        class Waiter(models.Model):
++            restaurant = models.ForeignKey(Restaurant, models.CASCADE)
++
++        class WaiterAdmin(ModelAdmin):
++            # Only include a subfield path, not the bare country relation.
++            list_filter = ["restaurant__place__country__name"]
++
++        ma = WaiterAdmin(Waiter, self.site)
++        # Lookup to related model's auto_field (id) should be disallowed since the base
++        # relation path is not present in list_filter.
++        self.assertIs(
++            ma.lookup_allowed("restaurant__place__country__id__exact", "1"),
++            False,
++        )

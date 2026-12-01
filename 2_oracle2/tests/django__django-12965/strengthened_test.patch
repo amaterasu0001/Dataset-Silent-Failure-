@@ -1,0 +1,86 @@
+diff --git a/tests/delete/test_full_delete_sql.py b/tests/delete/test_full_delete_sql.py
+new file mode 100644
+index 0000000000..1f4ce6eef0
+--- /dev/null
++++ b/tests/delete/test_full_delete_sql.py
+@@ -0,0 +1,80 @@
++from django.test import TestCase
++
++from .models import User, Avatar
++
++
++class FullDeleteSQLTests(TestCase):
++    def test_all_delete_uses_single_table_statement(self):
++        # Create a few rows.
++        User.objects.bulk_create([User(), User(), User()])
++        with self.assertNumQueries(1) as ctx:
++            User.objects.all().delete()
++        sql = ctx.captured_queries[0]["sql"]
++        # Ensure a plain DELETE FROM without subqueries is used.
++        self.assertNotIn("SELECT", sql.upper())
++        self.assertEqual(User.objects.count(), 0)
++
++    def test_all_delete_on_empty_table_single_delete_no_select(self):
++        # Ensure empty table still uses single simple DELETE.
++        with self.assertNumQueries(1) as ctx:
++            deleted_count, _ = User.objects.all().delete()
++        sql = ctx.captured_queries[0]["sql"]
++        self.assertNotIn("SELECT", sql.upper())
++        self.assertEqual(deleted_count, 0)
++        self.assertEqual(User.objects.count(), 0)
++
++    def test_all_delete_with_ordering_ignored(self):
++        # Adding ordering should not prevent using the simple DELETE path.
++        User.objects.bulk_create([User(), User()])
++        with self.assertNumQueries(1) as ctx:
++            User.objects.order_by("id").delete()
++        sql = ctx.captured_queries[0]["sql"]
++        self.assertNotIn("SELECT", sql.upper())
++        self.assertEqual(User.objects.count(), 0)
++
++    def test_all_delete_users_unrelated_models_present(self):
++        # Presence of unrelated tables/rows shouldn't affect optimization.
++        Avatar.objects.create()
++        User.objects.bulk_create([User(), User()])
++        with self.assertNumQueries(1) as ctx:
++            User.objects.all().delete()
++        sql = ctx.captured_queries[0]["sql"]
++        self.assertNotIn("SELECT", sql.upper())
++        self.assertEqual(User.objects.count(), 0)
++
++    def test_all_delete_with_only_field_selection(self):
++        User.objects.bulk_create([User(), User()])
++        with self.assertNumQueries(1) as ctx:
++            User.objects.only("id").delete()
++        sql = ctx.captured_queries[0]["sql"]
++        self.assertNotIn("SELECT", sql.upper())
++        self.assertEqual(User.objects.count(), 0)
++
++    def test_all_delete_with_defer_field_selection(self):
++        User.objects.bulk_create([User(), User()])
++        with self.assertNumQueries(1) as ctx:
++            User.objects.defer("avatar").delete()
++        sql = ctx.captured_queries[0]["sql"]
++        self.assertNotIn("SELECT", sql.upper())
++        self.assertEqual(User.objects.count(), 0)
++
++    def test_all_delete_with_reverse_order(self):
++        User.objects.bulk_create([User(), User(), User()])
++        with self.assertNumQueries(1) as ctx:
++            User.objects.order_by("-id").reverse().delete()
++        sql = ctx.captured_queries[0]["sql"]
++        self.assertNotIn("SELECT", sql.upper())
++        self.assertEqual(User.objects.count(), 0)
++
++    def test_all_delete_with_using_default(self):
++        User.objects.bulk_create([User(), User()])
++        with self.assertNumQueries(1) as ctx:
++            User.objects.using("default").delete()
++        sql = ctx.captured_queries[0]["sql"]
++        self.assertNotIn("SELECT", sql.upper())
++        self.assertEqual(User.objects.count(), 0)
++
++    def test_all_delete_with_values_queryset_not_allowed(self):
++        User.objects.bulk_create([User(), User()])
++        with self.assertRaises(TypeError):
++            User.objects.values("id").delete()

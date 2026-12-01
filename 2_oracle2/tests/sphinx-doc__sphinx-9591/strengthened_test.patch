@@ -1,0 +1,185 @@
+diff --git a/tests/test_domain_py_property_annotations.py b/tests/test_domain_py_property_annotations.py
+new file mode 100644
+index 000000000..ee3aed94a
+--- /dev/null
++++ b/tests/test_domain_py_property_annotations.py
+@@ -0,0 +1,179 @@
++import pytest
++from sphinx import addnodes
++from sphinx.addnodes import (desc, desc_annotation, desc_content, desc_name,
++                             desc_sig_punctuation, desc_signature, pending_xref)
++from sphinx.testing import restructuredtext
++from sphinx.testing.util import assert_node
++
++def test_pyproperty_type_simple_crossref(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   .. py:property:: prop\n"
++            "      :type: str\n")
++    domain = app.env.get_domain('py')
++    doctree = restructuredtext.parse(app, text)
++    # property entry with prefix "property " and cross-referenced type
++    assert_node(doctree[1][1][1], ([desc_signature, ([desc_annotation, "property "],
++                                                     [desc_name, "prop"],
++                                                     [desc_annotation, (": ",
++                                                                        [pending_xref, "str"])])],
++                                   [desc_content, ()]))
++    # ensure pending_xref has class context
++    assert_node(doctree[1][1][1][0][2][1], pending_xref, **{"py:class": "Class"})
++    # object registration
++    assert 'Class.prop' in domain.objects
++    assert domain.objects['Class.prop'] == ('index', 'Class.prop', 'property', False)
++
++def test_pyproperty_type_optional_crossref(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   .. py:property:: opt\n"
++            "      :type: Optional[str]\n")
++    doctree = restructuredtext.parse(app, text)
++    # check Optional[str] is parsed into xrefs and punctuation, with prefix "property "
++    assert_node(doctree[1][1][1], ([desc_signature, ([desc_annotation, "property "],
++                                                     [desc_name, "opt"],
++                                                     [desc_annotation, (": ",
++                                                                        [pending_xref, "Optional"],
++                                                                        [desc_sig_punctuation, "["],
++                                                                        [pending_xref, "str"],
++                                                                        [desc_sig_punctuation, "]"])])],
++                                   [desc_content, ()]))
++    # both identifiers carry class context on pending_xref
++    ann = doctree[1][1][1][0][2]
++    assert_node(ann[1], pending_xref, **{"py:class": "Class"})
++    assert_node(ann[3], pending_xref, **{"py:class": "Class"})
++
++def test_pyproperty_type_qualified_name_crossref(app):
++    # Use a dotted qualified name to ensure dots are included and cross-referenced
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   .. py:property:: items\n"
++            "      :type: typing.List[int]\n")
++    doctree = restructuredtext.parse(app, text)
++    # The base 'typing.List' should be a single pending_xref with text 'typing.List'
++    assert_node(doctree[1][1][1], ([desc_signature, ([desc_annotation, "property "],
++                                                     [desc_name, "items"],
++                                                     [desc_annotation, (": ",
++                                                                        [pending_xref, "typing.List"],
++                                                                        [desc_sig_punctuation, "["],
++                                                                        [pending_xref, "int"],
++                                                                        [desc_sig_punctuation, "]"])])],
++                                   [desc_content, ()]))
++    ann = doctree[1][1][1][0][2]
++    assert_node(ann[1], pending_xref, **{"py:class": "Class"})
++    assert_node(ann[3], pending_xref, **{"py:class": "Class"})
++
++def test_pyproperty_type_complex_tuple_ellipsis(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   .. py:property:: coords\n"
++            "      :type: Tuple[int, ...]\n")
++    doctree = restructuredtext.parse(app, text)
++    # Ensure complex typing parses to xrefs and punctuation with prefix "property "
++    assert_node(doctree[1][1][1], ([desc_signature, ([desc_annotation, "property "],
++                                                     [desc_name, "coords"],
++                                                     [desc_annotation, (": ",
++                                                                        [pending_xref, "Tuple"],
++                                                                        [desc_sig_punctuation, "["],
++                                                                        [pending_xref, "int"],
++                                                                        [desc_sig_punctuation, ", "],
++                                                                        [desc_sig_punctuation, "..."],
++                                                                        [desc_sig_punctuation, "]"])])],
++                                   [desc_content, ()]))
++    ann = doctree[1][1][1][0][2]
++    assert_node(ann[1], pending_xref, **{"py:class": "Class"})
++    assert_node(ann[3], pending_xref, **{"py:class": "Class"})
++
++def test_pyproperty_prefix_inside_class_matching_classname(app):
++    # Inside class context; signature provides matching class prefix -> trimmed (covers 446, 448)
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   .. py:property:: Class.p1\n")
++    domain = app.env.get_domain('py')
++    doctree = restructuredtext.parse(app, text)
++    # Signature should not include desc_addname because prefix is trimmed
++    assert_node(doctree[1][1][1], ([desc_signature, ([desc_annotation, "property "],
++                                                     [desc_name, "p1"])],
++                                   [desc_content, ()]))
++    assert 'Class.p1' in domain.objects
++    assert domain.objects['Class.p1'] == ('index', 'Class.p1', 'property', False)
++
++def test_pyproperty_prefix_inside_class_different_prefix(app):
++    # Inside class context; different prefix -> retained (covers 452, 474)
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   .. py:property:: Other.p2\n")
++    domain = app.env.get_domain('py')
++    doctree = restructuredtext.parse(app, text)
++    # Signature should include desc_addname for "Other."
++    assert_node(doctree[1][1][1], ([desc_signature, ([desc_annotation, "property "],
++                                                     [addnodes.desc_addname, "Other."],
++                                                     [desc_name, "p2"])],
++                                   [desc_content, ()]))
++    # fullname should be "Class.Other.p2"
++    assert 'Class.Other.p2' in domain.objects
++    assert domain.objects['Class.Other.p2'] == ('index', 'Class.Other.p2', 'property', False)
++
++def test_pyproperty_prefix_outside_class(app):
++    # Outside class context; prefix becomes classname and fullname = prefix + name (covers 459, 460, 474)
++    text = (".. py:property:: Class.p3\n")
++    domain = app.env.get_domain('py')
++    doctree = restructuredtext.parse(app, text)
++    # Should include desc_addname for "Class."
++    assert_node(doctree[1], ([desc_signature, ([desc_annotation, "property "],
++                                              [addnodes.desc_addname, "Class."],
++                                              [desc_name, "p3"])],
++                             [desc_content, ()]))
++    assert 'Class.p3' in domain.objects
++    assert domain.objects['Class.p3'] == ('index', 'Class.p3', 'property', False)
++
++def test_pyfunction_pseudo_arglist_fallback(app):
++    # Use old optional-arglist syntax to trigger _pseudo_parse_arglist fallback (covers 486, 490)
++    text = (".. py:function:: foo(a [, b])\n")
++    doctree = restructuredtext.parse(app, text)
++    # Ensure a parameter list node is present even with legacy arglist
++    assert_node(doctree, (addnodes.index,
++                          [desc, ([desc_signature, ([desc_name, "foo"],
++                                                    addnodes.desc_parameterlist)],
++                                  [desc_content, ()])]))
++
++def test_pydecorator_function_adds_at_prefix(app):
++    # Covers PyDecoratorFunction handle_signature '@' insertion (642-644)
++    text = (".. py:decorator:: deco\n")
++    doctree = restructuredtext.parse(app, text)
++    assert_node(doctree, (addnodes.index,
++                          [desc, ([desc_signature, ([addnodes.desc_addname, "@"],
++                                                    [desc_name, "deco"])],
++                                  desc_content)]))
++
++def test_pydecorator_method_adds_at_prefix(app):
++    # Covers PyDecoratorMethod handle_signature '@' insertion (803-805)
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   .. py:decoratormethod:: deco\n")
++    doctree = restructuredtext.parse(app, text)
++    assert_node(doctree, (addnodes.index,
++                          [desc, ([desc_signature, ([desc_annotation, "class "],
++                                                    [desc_name, "Class"])],
++                                  [desc_content, (addnodes.index,
++                                                  [desc, ([desc_signature, ([addnodes.desc_addname, "@"],
++                                                                            [desc_name, "deco"])],
++                                                          desc_content)])])]))
++
++def test_pyvariable_type_and_value_annotation(app):
++    # Covers PyVariable.handle_signature type/value annotation (660, 662, 664-665, 671)
++    text = (".. py:data:: var\n"
++            "   :type: Optional[str]\n"
++            "   :value: 'x'\n")
++    doctree = restructuredtext.parse(app, text)
++    # Assert the signature node contains name, type cross-ref, and value annotation and empty content
++    assert_node(doctree, (addnodes.index,
++                          [desc, ([desc_signature, ([desc_name, "var"],
++                                                    [desc_annotation, (": ",
++                                                                       [pending_xref, "Optional"],
++                                                                       [desc_sig_punctuation, "["],
++                                                                       [pending_xref, "str"],
++                                                                       [desc_sig_punctuation, "]"])],
++                                                    [desc_annotation, " = 'x'"])],
++                                  [desc_content, ()])]))

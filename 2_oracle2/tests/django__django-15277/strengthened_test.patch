@@ -1,0 +1,141 @@
+diff --git a/tests/expressions/tests.py b/tests/expressions/tests.py
+index 13c7e2b212..5b7bcf5f73 100644
+--- a/tests/expressions/tests.py
++++ b/tests/expressions/tests.py
+@@ -2058,3 +2058,136 @@ class OrderByTests(SimpleTestCase):
+             hash(OrderBy(F('field'), nulls_last=True)),
+             hash(OrderBy(F('field'), nulls_last=False)),
+         )
++class ValueOutputFieldValidatorTests(TestCase):
++    def test_value_output_field_clean_all_supported_types(self):
++        """
++        The output field for a given Value doesn't normally get cleaned for
++        query evaluation, but its validators must be well-formed and capable
++        of cleaning the corresponding Python value without raising unexpected
++        errors (e.g. TypeError from a misconfigured MaxLengthValidator).
++        """
++        value_types = [
++            'str',
++            True,
++            42,
++            3.14,
++            datetime.date(2019, 5, 15),
++            datetime.datetime(2019, 5, 15),
++            datetime.time(3, 16),
++            datetime.timedelta(1),
++            Decimal('3.14'),
++            b'',
++            uuid.uuid4(),
++        ]
++        for value in value_types:
++            with self.subTest(type=type(value)):
++                field = Value(value)._resolve_output_field()
++                # Should not raise (TypeError, AttributeError, etc.).
++                cleaned = field.clean(value, model_instance=None)
++                # For most fields, clean() should return something equivalent
++                # to the input value (we avoid over-specifying exact types).
++                self.assertIsNotNone(cleaned)
++
++    def test_charfield_created_for_string_value_has_no_broken_max_length_validator(self):
++        """
++        Value('str') should resolve to a CharField whose validators don't
++        depend on a None max_length. In particular, cleaning should never
++        hit a MaxLengthValidator with max_value=None that would crash.
++        """
++        field = Value('test')._resolve_output_field()
++        self.assertIsInstance(field, CharField)
++        # Ensure that either no MaxLengthValidator is present or, if present,
++        # that it is configured with a non-None limit_value.
++        from django.core.validators import MaxLengthValidator
++        for validator in field.validators:
++            with self.subTest(validator=validator):
++                if isinstance(validator, MaxLengthValidator):
++                    self.assertIsNotNone(validator.limit_value)
++        # Must be able to clean arbitrary strings without TypeError.
++        for value in ['a', 'test', 'longer string']:
++            with self.subTest(value=value):
++                field.clean(value, model_instance=None)
++
++    def test_direct_charfield_without_max_length_has_no_max_length_validator(self):
++        """
++        A user-constructed CharField without max_length should not attach
++        a MaxLengthValidator that uses max_length=None internally.
++        """
++        field = CharField()
++        from django.core.validators import MaxLengthValidator
++        self.assertFalse(
++            any(isinstance(v, MaxLengthValidator) for v in field.validators),
++            "CharField without max_length must not create a MaxLengthValidator.",
++        )
++        # Cleaning should succeed and simply return the value.
++        self.assertEqual(field.clean('foo', model_instance=None), 'foo')
++
++    def test_direct_charfield_with_max_length_adds_working_validator(self):
++        """
++        A CharField with max_length should still correctly attach a
++        MaxLengthValidator that enforces the specified maximum.
++        """
++        from django.core.validators import MaxLengthValidator
++        from django.core.exceptions import ValidationError
++
++        field = CharField(max_length=4)
++        max_length_validators = [
++            v for v in field.validators if isinstance(v, MaxLengthValidator)
++        ]
++        self.assertEqual(len(max_length_validators), 1)
++        validator = max_length_validators[0]
++        self.assertEqual(validator.limit_value, 4)
++
++        # Within limit.
++        self.assertEqual(field.clean('four', model_instance=None), 'four')
++
++        # Exceeding limit should raise ValidationError, not TypeError.
++        with self.assertRaises(ValidationError):
++            field.clean('toolong', model_instance=None)
++
++    def test_value_string_output_field_does_not_enforce_max_length(self):
++        """
++        The CharField created as the output_field for Value('str') has no
++        explicit max_length, so it shouldn't enforce any maximum length
++        constraint via MaxLengthValidator.
++        """
++        from django.core.exceptions import ValidationError
++
++        field = Value('x')._resolve_output_field()
++        # This should not raise ValidationError even for very long strings.
++        long_string = 'x' * 1000
++        try:
++            cleaned = field.clean(long_string, model_instance=None)
++        except ValidationError as exc:
++            self.fail(f"Value('x') output_field unexpectedly enforced max_length: {exc}")
++        self.assertEqual(cleaned, long_string)
++
++    def test_binaryfield_without_max_length_still_behaves_as_precedent(self):
++        """
++        BinaryField.__init__ uses the same pattern as CharField, only adding a
++        MaxLengthValidator when max_length is not None. Verify that behavior
++        remains consistent to guard against regressions.
++        """
++        from django.core.validators import MaxLengthValidator
++        from django.core.exceptions import ValidationError
++
++        # No max_length: no MaxLengthValidator.
++        field_no_max = BinaryField()
++        self.assertFalse(
++            any(isinstance(v, MaxLengthValidator) for v in field_no_max.validators),
++            "BinaryField without max_length must not create a MaxLengthValidator.",
++        )
++        self.assertEqual(field_no_max.clean(b'abc', model_instance=None), b'abc')
++
++        # With max_length: MaxLengthValidator present and working.
++        field_with_max = BinaryField(max_length=3)
++        max_length_validators = [
++            v for v in field_with_max.validators if isinstance(v, MaxLengthValidator)
++        ]
++        self.assertEqual(len(max_length_validators), 1)
++        self.assertEqual(max_length_validators[0].limit_value, 3)
++        # Within limit.
++        self.assertEqual(field_with_max.clean(b'abc', model_instance=None), b'abc')
++        # Exceeding limit should raise ValidationError.
++        with self.assertRaises(ValidationError):
++            field_with_max.clean(b'abcd', model_instance=None)

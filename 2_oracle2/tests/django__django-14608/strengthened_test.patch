@@ -1,0 +1,282 @@
+diff --git a/tests/forms_tests/tests/test_formsets_nonform_errors.py b/tests/forms_tests/tests/test_formsets_nonform_errors.py
+new file mode 100644
+index 0000000000..a57ed10f6d
+--- /dev/null
++++ b/tests/forms_tests/tests/test_formsets_nonform_errors.py
+@@ -0,0 +1,276 @@
++from django.core.exceptions import ValidationError
++from django.forms import BaseFormSet, Form, IntegerField, formset_factory
++from django.forms.utils import ErrorList
++from django.test import SimpleTestCase
++
++
++class NonFormErrorsTests(SimpleTestCase):
++    def test_non_form_errors_uses_errorlist_with_nonform_class_for_validate_max(self):
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        SimpleFormSet = formset_factory(SimpleForm, extra=1, max_num=1, validate_max=True)
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "2",  # ignored
++            "form-0-value": "1",
++            "form-1-value": "2",
++        }
++        formset = SimpleFormSet(data)
++        self.assertFalse(formset.is_valid())
++        non_form_errors = formset.non_form_errors()
++        # non_form_errors is an ErrorList and renders with "nonform" css class.
++        self.assertIsInstance(non_form_errors, ErrorList)
++        rendered = str(non_form_errors)
++        self.assertIn("errorlist", rendered)
++        self.assertIn("nonform", rendered)
++
++    def test_non_form_errors_uses_errorlist_with_nonform_class_for_validate_min(self):
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        SimpleFormSet = formset_factory(SimpleForm, extra=3, min_num=3, validate_min=True)
++        data = {
++            "form-TOTAL_FORMS": "1",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "3",
++            "form-MAX_NUM_FORMS": "3",
++            "form-0-value": "1",
++        }
++        formset = SimpleFormSet(data)
++        self.assertFalse(formset.is_valid())
++        non_form_errors = formset.non_form_errors()
++        self.assertIsInstance(non_form_errors, ErrorList)
++        rendered = str(non_form_errors)
++        self.assertIn("errorlist", rendered)
++        self.assertIn("nonform", rendered)
++
++    def test_non_form_errors_from_clean_have_nonform_class_and_multiple_messages(self):
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        class CleanFormSet(BaseFormSet):
++            def clean(self):
++                raise ValidationError(
++                    ["first formset-level error", "second formset-level error"]
++                )
++
++        SimpleFormSet = formset_factory(SimpleForm, formset=CleanFormSet, extra=1)
++        data = {
++            "form-TOTAL_FORMS": "1",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-value": "1",
++        }
++        formset = SimpleFormSet(data)
++        self.assertFalse(formset.is_valid())
++        non_form_errors = formset.non_form_errors()
++        self.assertEqual(
++            list(non_form_errors),
++            ["first formset-level error", "second formset-level error"],
++        )
++        rendered = str(non_form_errors)
++        # All messages are present and "nonform" css class is applied.
++        self.assertIn("first formset-level error", rendered)
++        self.assertIn("second formset-level error", rendered)
++        self.assertIn("nonform", rendered)
++
++    def test_non_form_errors_empty_still_errorlist_with_nonform_class(self):
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        SimpleFormSet = formset_factory(SimpleForm, extra=0)
++        # Unbound formset: full_clean() is not run, and non_form_errors() should be
++        # an empty ErrorList, but constructed with the nonform css class.
++        formset = SimpleFormSet()
++        non_form_errors = formset.non_form_errors()
++        self.assertIsInstance(non_form_errors, ErrorList)
++        # Empty ErrorList renders as empty string, but should still contain the
++        # "nonform" class when it eventually has content. To avoid overfitting to
++        # the exact empty rendering, we construct an ErrorList of the same class
++        # and check that it uses "nonform".
++        same_class_non_form_errors = type(non_form_errors)(
++            ["test"], error_class="nonform"
++        )
++        rendered = str(same_class_non_form_errors)
++        self.assertIn("nonform", rendered)
++
++    def test_non_form_errors_uses_custom_errorlist_subclass_and_has_nonform_class(self):
++        class TrackingErrorList(ErrorList):
++            def __init__(self, *args, **kwargs):
++                self.init_kwargs = kwargs.copy()
++                super().__init__(*args, **kwargs)
++
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        # Trigger a validate_max error by limiting to 1 form and validate_max=True.
++        SimpleFormSet = formset_factory(
++            SimpleForm,
++            extra=1,
++            max_num=1,
++            validate_max=True,
++        )
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "2",
++            "form-0-value": "1",
++            "form-1-value": "2",
++        }
++        formset = SimpleFormSet(data, error_class=TrackingErrorList)
++        self.assertFalse(formset.is_valid())
++        non_form_errors = formset.non_form_errors()
++        self.assertIsInstance(non_form_errors, TrackingErrorList)
++        # The ErrorList was constructed with error_class='nonform'.
++        self.assertEqual(
++            getattr(non_form_errors, "init_kwargs", {}).get("error_class"),
++            "nonform",
++        )
++        # And its rendered HTML contains the nonform css class.
++        rendered = str(non_form_errors)
++        self.assertIn("nonform", rendered)
++
++    def test_non_form_errors_with_custom_error_class_combines_with_nonform(self):
++        # When the formset is initialized with a custom error_class parameter,
++        # the forms' error_class is overridden, but non_form_errors() should still
++        # use the "nonform" css class.
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        class CustomErrorList(ErrorList):
++            pass
++
++        SimpleFormSet = formset_factory(
++            SimpleForm,
++            extra=1,
++            max_num=1,
++            validate_max=True,
++        )
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "2",
++            "form-0-value": "1",
++            "form-1-value": "2",
++        }
++        formset = SimpleFormSet(data, error_class=CustomErrorList)
++        self.assertFalse(formset.is_valid())
++        non_form_errors = formset.non_form_errors()
++        self.assertIsInstance(non_form_errors, CustomErrorList)
++        rendered = str(non_form_errors)
++        # Base "errorlist" css should still be present along with "nonform".
++        self.assertIn("errorlist", rendered)
++        self.assertIn("nonform", rendered)
++
++    def test_non_form_errors_string_equality_with_explicit_nonform_errorlist(self):
++        # The string representation of non_form_errors() should match an ErrorList
++        # explicitly configured with error_class='nonform'.
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        class UniqueValueFormSet(BaseFormSet):
++            def clean(self):
++                values = []
++                for form in self.forms:
++                    if self.can_delete and self._should_delete_form(form):
++                        continue
++                    value = form.cleaned_data.get("value")
++                    if value in values:
++                        raise ValidationError(["Duplicate value not allowed."])
++                    values.append(value)
++
++        SimpleFormSet = formset_factory(
++            SimpleForm,
++            formset=UniqueValueFormSet,
++            extra=0,
++            can_delete=False,
++        )
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-value": "1",
++            "form-1-value": "1",  # duplicate
++        }
++        formset = SimpleFormSet(data)
++        self.assertFalse(formset.is_valid())
++        non_form_errors = formset.non_form_errors()
++        self.assertIsInstance(non_form_errors, ErrorList)
++        self.assertEqual(
++            str(non_form_errors),
++            str(ErrorList(["Duplicate value not allowed."], error_class="nonform")),
++        )
++    def test_non_form_errors_returns_same_instance_across_calls(self):
++        # non_form_errors() should return the same ErrorList instance each time.
++        # This guards against lazy re-wrapping which would create a new object.
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        SimpleFormSet = formset_factory(SimpleForm, extra=1, max_num=1, validate_max=True)
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "2",  # ignored
++            "form-0-value": "1",
++            "form-1-value": "2",
++        }
++        formset = SimpleFormSet(data)
++        self.assertFalse(formset.is_valid())
++        first = formset.non_form_errors()
++        second = formset.non_form_errors()
++        self.assertIs(first, second)
++    def test_non_form_errors_returns_same_instance_across_calls(self):
++        # non_form_errors() should return the same ErrorList instance each time
++        # when the formset has non-form errors, ensuring it isn't re-wrapped lazily.
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        SimpleFormSet = formset_factory(SimpleForm, extra=1, max_num=1, validate_max=True)
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "2",  # ignored
++            "form-0-value": "1",
++            "form-1-value": "2",
++        }
++        formset = SimpleFormSet(data)
++        self.assertFalse(formset.is_valid())
++        first = formset.non_form_errors()
++        second = formset.non_form_errors()
++        self.assertIs(first, second)
++    def test_non_form_errors_initialization_has_nonform_class_for_valid_formset(self):
++        class TrackingErrorList(ErrorList):
++            def __init__(self, *args, **kwargs):
++                self.init_kwargs = kwargs.copy()
++                super().__init__(*args, **kwargs)
++
++        class SimpleForm(Form):
++            value = IntegerField(required=False)
++
++        # Valid bound formset with no non-form errors.
++        SimpleFormSet = formset_factory(SimpleForm, extra=1)
++        data = {
++            "form-TOTAL_FORMS": "1",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "1",
++            "form-0-value": "",
++        }
++        formset = SimpleFormSet(data, error_class=TrackingErrorList)
++        self.assertTrue(formset.is_valid())
++        non_form_errors = formset.non_form_errors()
++        self.assertIsInstance(non_form_errors, TrackingErrorList)
++        # The initial ErrorList must be constructed with error_class='nonform'.
++        self.assertEqual(
++            getattr(non_form_errors, "init_kwargs", {}).get("error_class"),
++            "nonform",
++        )

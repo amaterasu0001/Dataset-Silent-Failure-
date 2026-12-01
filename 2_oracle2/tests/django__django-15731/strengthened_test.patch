@@ -1,0 +1,158 @@
+diff --git a/tests/custom_managers/test_manager_method_signatures.py b/tests/custom_managers/test_manager_method_signatures.py
+new file mode 100644
+index 0000000000..95a84a0843
+--- /dev/null
++++ b/tests/custom_managers/test_manager_method_signatures.py
+@@ -0,0 +1,152 @@
++import inspect
++
++from django.db import models
++from django.test import TestCase
++
++from .models import (
++    Book,
++    CustomManager,
++    CustomQuerySet,
++    Person,
++    RestrictedModel,
++)
++
++
++class ManagerMethodSignatureTests(TestCase):
++    def _assert_signatures_equal(self, func_a, func_b):
++        """Compare signatures, allowing func_b to have a leading 'self' parameter.
++
++        Manager methods are bound, so their first parameter (the manager instance)
++        is not present in inspect.signature(), while the original QuerySet methods
++        and manager methods on the class usually include an explicit ``self``.
++        This helper focuses on the user-visible parameters.
++        """
++        sig_a = inspect.signature(func_a)
++        sig_b = inspect.signature(func_b)
++
++        params_a = list(sig_a.parameters.values())
++        params_b = list(sig_b.parameters.values())
++
++        # Drop an initial 'self' on the second function, if present.
++        if params_b and params_b[0].name == "self":
++            params_b = params_b[1:]
++
++        # Compare parameter lists (names, kinds, defaults, annotations).
++        self.assertEqual([p.name for p in params_a], [p.name for p in params_b])
++        for pa, pb in zip(params_a, params_b):
++            self.assertEqual(pa.kind, pb.kind)
++            self.assertEqual(pa.default, pb.default)
++            self.assertEqual(pa.annotation, pb.annotation)
++
++        # Return annotations should match.
++        self.assertEqual(sig_a.return_annotation, sig_b.return_annotation)
++
++    def _assert_metadata_preserved(self, manager_method, queryset_method):
++        # Basic identity metadata.
++        self.assertEqual(manager_method.__name__, queryset_method.__name__)
++        self.assertEqual(manager_method.__doc__, queryset_method.__doc__)
++        self.assertEqual(manager_method.__module__, queryset_method.__module__)
++        # Qualname is usually preserved by functools.wraps for top-level functions.
++        self.assertEqual(
++            manager_method.__qualname__.split(".")[-1],
++            queryset_method.__qualname__.split(".")[-1],
++        )
++        # Function annotations are preserved.
++        self.assertEqual(
++            getattr(manager_method, "__annotations__", {}),
++            getattr(queryset_method, "__annotations__", {}),
++        )
++        # __wrapped__ should exist and refer to something that looks like the
++        # original function (same name/module), but we don't insist on object
++        # identity because manager_method may be a bound method.
++        wrapped = getattr(manager_method, "__wrapped__", None)
++        self.assertIsNotNone(wrapped)
++        self.assertEqual(wrapped.__name__, queryset_method.__name__)
++        self.assertEqual(wrapped.__module__, queryset_method.__module__)
++
++    def test_builtin_queryset_method_signature_on_custom_manager(self):
++        """
++        Built-in QuerySet methods proxied onto a custom manager keep their
++        inspect.signature and metadata.
++        """
++        manager_method = Book.published_objects.bulk_create
++        queryset_method = models.QuerySet.bulk_create
++        self._assert_signatures_equal(manager_method, queryset_method)
++        self._assert_metadata_preserved(manager_method, queryset_method)
++
++    def test_builtin_queryset_method_signature_on_default_manager(self):
++        """
++        Built-in QuerySet methods proxied onto a default manager keep their
++        inspect.signature and metadata.
++        """
++        manager_method = RestrictedModel.objects.bulk_create
++        queryset_method = models.QuerySet.bulk_create
++        self._assert_signatures_equal(manager_method, queryset_method)
++        self._assert_metadata_preserved(manager_method, queryset_method)
++
++    def test_custom_queryset_method_on_as_manager_preserves_signature(self):
++        """
++        A custom QuerySet method exposed via as_manager() preserves signature
++        and metadata on the manager.
++        """
++        queryset_method = CustomQuerySet.public_method
++        manager_method = Person.custom_queryset_default_manager.public_method
++        self._assert_signatures_equal(manager_method, queryset_method)
++        self._assert_metadata_preserved(manager_method, queryset_method)
++
++    def test_custom_queryset_method_on_from_queryset_manager_preserves_signature(self):
++        """
++        A custom QuerySet method exposed via from_queryset() preserves signature
++        and metadata on the manager.
++        """
++        queryset_method = CustomQuerySet.public_method
++        manager_method = Person.custom_queryset_custom_manager.public_method
++        self._assert_signatures_equal(manager_method, queryset_method)
++        self._assert_metadata_preserved(manager_method, queryset_method)
++
++    def test_optin_private_queryset_method_is_wrapped_on_manager(self):
++        """
++        Private custom QuerySet methods with queryset_only=False are copied to
++        the manager with matching signature and metadata.
++        """
++        queryset_method = CustomQuerySet._optin_private_method
++        manager_method = Person.custom_queryset_default_manager._optin_private_method
++        self._assert_signatures_equal(manager_method, queryset_method)
++        self._assert_metadata_preserved(manager_method, queryset_method)
++
++    def test_optout_public_queryset_method_is_not_on_manager(self):
++        """
++        Public custom QuerySet methods with queryset_only=True are not copied
++        onto the manager and thus cannot be inspected there.
++        """
++        manager = Person.custom_queryset_default_manager
++        self.assertFalse(
++            hasattr(manager, "optout_public_method"),
++            "optout_public_method should not be copied to the manager when queryset_only=True.",
++        )
++
++    def test_manager_only_method_not_wrapped(self):
++        """
++        Methods defined directly on a Manager are not created via
++        _get_queryset_methods() and therefore should not have a __wrapped__
++        attribute pointing at a QuerySet method.
++        """
++        manager_method = Person.custom_queryset_custom_manager.manager_only
++        self.assertFalse(
++            hasattr(manager_method, "__wrapped__"),
++            "Manager-only methods should not be wrapped as queryset proxies.",
++        )
++        # Signature should match the one defined on CustomManager.manager_only.
++        base_manager_method = CustomManager.manager_only
++        self._assert_signatures_equal(manager_method, base_manager_method)
++
++    def test_async_queryset_method_signature_on_manager(self):
++        """
++        Async QuerySet methods (e.g. aget) proxied onto managers keep their
++        inspect.signature information.
++        """
++        # Use a regular model's default manager for async methods.
++        manager_method = RestrictedModel.objects.aget
++        queryset_method = models.QuerySet.aget
++        self._assert_signatures_equal(manager_method, queryset_method)
++        self._assert_metadata_preserved(manager_method, queryset_method)

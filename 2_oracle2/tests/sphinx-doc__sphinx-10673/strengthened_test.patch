@@ -1,0 +1,212 @@
+diff --git a/tests/roots/test-toctree-generated/bar.rst b/tests/roots/test-toctree-generated/bar.rst
+new file mode 100644
+index 000000000..2d714b738
+--- /dev/null
++++ b/tests/roots/test-toctree-generated/bar.rst
+@@ -0,0 +1,4 @@
++Bar
++===
++
++:index:`beta`
+diff --git a/tests/roots/test-toctree-generated/conf.py b/tests/roots/test-toctree-generated/conf.py
+new file mode 100644
+index 000000000..c6f32c440
+--- /dev/null
++++ b/tests/roots/test-toctree-generated/conf.py
+@@ -0,0 +1,7 @@
++master_doc = 'index'
++project = 'test-toctree-generated'
++source_suffix = '.rst'
++
++exclude_patterns = ['excluded.rst']
++
++numfig = True
+diff --git a/tests/roots/test-toctree-generated/excluded.rst b/tests/roots/test-toctree-generated/excluded.rst
+new file mode 100644
+index 000000000..44d24074f
+--- /dev/null
++++ b/tests/roots/test-toctree-generated/excluded.rst
+@@ -0,0 +1,4 @@
++Excluded
++========
++
++This page should be excluded.
+diff --git a/tests/roots/test-toctree-generated/foo.rst b/tests/roots/test-toctree-generated/foo.rst
+new file mode 100644
+index 000000000..b70f65447
+--- /dev/null
++++ b/tests/roots/test-toctree-generated/foo.rst
+@@ -0,0 +1,8 @@
++Foo
++===
++
++:index:`alpha`
++
++.. py:module:: mymod
++
++.. py:function:: myfunc(x, y)
+diff --git a/tests/roots/test-toctree-generated/index.rst b/tests/roots/test-toctree-generated/index.rst
+new file mode 100644
+index 000000000..b18844c2d
+--- /dev/null
++++ b/tests/roots/test-toctree-generated/index.rst
+@@ -0,0 +1,49 @@
++Test Toctree Generated
++======================
++
++.. toctree::
++   :maxdepth: 1
++
++   foo
++   bar
++
++.. toctree::
++   :caption: Indices and tables
++
++   genindex
++   modindex
++   search
++
++.. toctree::
++   :caption: Custom Titles
++
++   General Index <genindex>
++   Python Module Index <modindex>
++   Site Search <search>
++
++.. toctree::
++   :glob:
++   :numbered:
++   :titlesonly:
++
++   *
++   gen*
++   mod*
++   se*
++
++
++.. toctree::
++   :caption: Suffix/Duplicates
++
++   foo.rst
++   foo
++   http://example.com
++   Custom Self <self>
++   self
++   excluded
++
++.. toctree::
++   :hidden:
++   :caption: Hidden Block
++
++   bar
+diff --git a/tests/test_toctree_generated.py b/tests/test_toctree_generated.py
+new file mode 100644
+index 000000000..f968deffe
+--- /dev/null
++++ b/tests/test_toctree_generated.py
+@@ -0,0 +1,104 @@
++
++import pytest
++from sphinx import addnodes
++from sphinx.environment.adapters.toctree import TocTree
++
++@pytest.mark.sphinx('xml', testroot='toctree-generated')
++def test_toctree_entries_include_generated_without_warning(app, status, warning):
++    app.build()
++    out = warning.getvalue()
++    # Avoid strict matching; ensure no 'nonexisting document' warning emitted by toctree
++    assert "toctree contains reference to nonexisting document" not in out
++
++    toctree = app.env.tocs['index']
++    toctrees = [n for n in toctree.traverse(addnodes.toctree)]
++    assert len(toctrees) >= 3
++
++    # Find the toctree with caption "Indices and tables"
++    plain = next((tt for tt in toctrees if tt.get('caption') == "Indices and tables"), None)
++    assert plain is not None
++
++    # Check flags, but do not enforce ordering of entries
++    assert plain.get('glob') is False
++    assert plain.get('hidden') is False
++    assert plain.get('titlesonly') is False
++    assert plain.get('maxdepth') == -1
++    assert plain.get('numbered') == 0
++    plain_targets = [e[1] for e in plain['entries']]
++    assert set(plain_targets) == {'genindex', 'modindex', 'search'}
++
++    # Find the toctree with caption "Custom Titles"
++    custom = next((tt for tt in toctrees if tt.get('caption') == "Custom Titles"), None)
++    assert custom is not None
++
++    # Build mapping docname -> title to avoid ordering dependency
++    custom_map = {doc: title for (title, doc) in custom['entries']}
++    assert custom_map.get('genindex') == "General Index"
++    assert custom_map.get('modindex') == "Python Module Index"
++    assert custom_map.get('search') == "Site Search"
++
++    # Find the toctree with caption "Suffix/Duplicates"
++    dup = next((tt for tt in toctrees if tt.get('caption') == "Suffix/Duplicates"), None)
++    assert dup is not None
++    dup_entries = dup['entries']
++    dup_targets = [e[1] for e in dup_entries]
++    # suffix trim: 'foo.rst' -> 'foo', and duplicate: 'foo' appears at least twice
++    assert dup_targets.count('foo') >= 2
++    # includes an external link and ensure excluded is not included in entries
++    assert 'http://example.com' in dup_targets
++    assert 'excluded' not in dup_targets
++
++    # warnings: avoid strict messages; ensure excluded and duplicate warnings appeared but not nonexisting
++    assert "toctree contains reference to excluded document" in out
++    assert "duplicated entry found in toctree" in out
++    assert "toctree contains reference to nonexisting document" not in out
++
++@pytest.mark.sphinx('xml', testroot='toctree-generated')
++def test_glob_does_not_include_generated_docs(app):
++    app.build()
++    env_toc = app.env.tocs['index']
++    toctrees = [n for n in env_toc.traverse(addnodes.toctree)]
++    glob_tt = next((tt for tt in toctrees if tt.get('glob')), None)
++    assert glob_tt is not None
++    entries = [e[1] for e in glob_tt['entries']]
++    assert 'genindex' not in entries
++    assert 'modindex' not in entries
++    assert 'search' not in entries
++
++@pytest.mark.sphinx('xml', testroot='toctree-generated')
++def test_resolve_external_and_custom_self(app):
++    app.build()
++    env_toc = app.env.tocs['index']
++    # find the toctree with our external link and self entries (caption "Suffix/Duplicates")
++    target = next((tt for tt in env_toc.traverse(addnodes.toctree) if tt.get('caption') == "Suffix/Duplicates"), None)
++    assert target is not None
++
++    # Resolve this toctree; ensure it yields a basic list structure (exercises resolve paths)
++    tocnode = TocTree(app.env).resolve('index', app.builder, target, includehidden=True)
++    assert tocnode is not None
++
++    from docutils.nodes import list_item
++    items = list(tocnode.traverse(list_item))
++    assert items, "Expected at least one list item in resolved toctree"
++@pytest.mark.sphinx('xml', testroot='toctree-generated')
++def test_resolved_titles_for_generated_docs(app):
++    app.build()
++    from sphinx import addnodes
++    env_toc = app.env.tocs['index']
++    toctrees = [n for n in env_toc.traverse(addnodes.toctree)]
++    # Find the toctree with caption "Indices and tables"
++    plain = next((tt for tt in toctrees if tt.get('caption') == "Indices and tables"), None)
++    assert plain is not None
++
++    # Resolve the toctree and verify titles of generated docs are human-friendly
++    from sphinx.environment.adapters.toctree import TocTree
++    tocnode = TocTree(app.env).resolve('index', app.builder, plain, includehidden=True)
++    assert tocnode is not None
++
++    from docutils import nodes as dnodes
++    refs = [n for n in tocnode.traverse(dnodes.reference)]
++    # Map refuri (docname) to displayed title text
++    titles = [r.astext() for r in refs]
++    assert 'Index' in titles
++    assert 'Module Index' in titles
++    assert any(s in titles for s in ('Search', 'Search Page'))

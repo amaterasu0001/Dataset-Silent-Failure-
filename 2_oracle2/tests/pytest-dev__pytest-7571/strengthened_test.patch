@@ -1,0 +1,151 @@
+diff --git a/testing/logging/test_caplog_handler_restoration_ext.py b/testing/logging/test_caplog_handler_restoration_ext.py
+new file mode 100644
+index 000000000..1c2e5a75c
+--- /dev/null
++++ b/testing/logging/test_caplog_handler_restoration_ext.py
+@@ -0,0 +1,145 @@
++
++import logging
++from _pytest.pytester import Testdir
++
++def test_handler_level_restored_simple(testdir: Testdir) -> None:
++    testdir.makepyfile(
++        """
++        import logging
++
++        def test_first(caplog):
++            # record and change handler level
++            before = caplog.handler.level
++            caplog.set_level(42)
++            assert caplog.handler.level == 42
++
++        def test_second(caplog):
++            # must be restored to the prior value; at least not the changed one
++            assert caplog.handler.level != 42
++        """
++    )
++    result = testdir.runpytest("-q")
++    result.assert_outcomes(passed=2)
++
++def test_handler_level_restored_after_failure(testdir: Testdir) -> None:
++    testdir.makepyfile(
++        """
++        import logging
++
++        def test_fail_changes_handler(caplog):
++            caplog.set_level(35)
++            assert caplog.handler.level == 35
++            raise RuntimeError("boom")
++
++        def test_next_starts_clean(caplog):
++            # even after a failing previous test, handler level must be restored
++            assert caplog.handler.level != 35
++        """
++    )
++    result = testdir.runpytest("-q")
++    # one failed, one passed
++    result.assert_outcomes(passed=1, failed=1)
++
++def test_multiple_set_level_and_named_logger_and_context_manager(testdir: Testdir) -> None:
++    testdir.makepyfile(
++        """
++        import logging
++
++        def test_mixed_changes(caplog):
++            root = logging.getLogger()
++            named = logging.getLogger("a.b.c")
++
++            # initial state
++            initial_handler_level = caplog.handler.level
++            root_initial = root.level
++            named_initial = named.level
++
++            # change to INFO via set_level (affects handler and root)
++            caplog.set_level(logging.INFO)
++            assert caplog.handler.level == logging.INFO
++            assert root.level == logging.INFO
++
++            # raise level for named logger via set_level
++            caplog.set_level(logging.WARNING, logger=named.name)
++            assert caplog.handler.level == logging.WARNING
++            assert named.level == logging.WARNING
++
++            # now use a context manager to temporarily lower to DEBUG on named
++            with caplog.at_level(logging.DEBUG, logger=named.name):
++                assert caplog.handler.level == logging.DEBUG
++                assert named.level == logging.DEBUG
++            # after context, handler and named should be back to previous within test
++            assert caplog.handler.level == logging.WARNING
++            assert named.level == logging.WARNING
++
++            # change again
++            caplog.set_level(25)  # custom numeric level
++            assert caplog.handler.level == 25
++
++            # ensure we didn't accidentally change unrelated logger levels
++            other = logging.getLogger("unrelated")
++            # default is 0 or inherited; ensure it wasn't set to our custom levels
++            assert other.level in (0, logging.NOTSET)
++        """
++    )
++    result = testdir.runpytest("-q")
++    result.assert_outcomes(passed=1)
++
++def test_handler_level_restored_when_only_named_logger_changed(testdir: Testdir) -> None:
++    testdir.makepyfile(
++        """
++        import logging
++
++        def test_only_named_logger(caplog):
++            caplog.set_level(logging.ERROR, logger="x.y")
++            # handler follows the most recent set_level call
++            assert caplog.handler.level == logging.ERROR
++
++        def test_handler_level_default_again(caplog):
++            # even if only a named logger was changed previously, handler must reset
++            assert caplog.handler.level != logging.ERROR
++        """
++    )
++    result = testdir.runpytest("-q")
++    result.assert_outcomes(passed=2)
++
++def test_string_levels_and_root_level_restoration(testdir: Testdir) -> None:
++    testdir.makepyfile(
++        """
++        import logging
++        root_initial = logging.getLogger().level
++
++        def test_use_string_levels(caplog):
++            caplog.set_level("INFO")
++            assert caplog.handler.level == logging.INFO
++
++        def test_restored_defaults(caplog):
++            # ensure handler level restored and root logger level preserved
++            assert caplog.handler.level != logging.INFO
++            assert logging.getLogger().level == root_initial
++        """
++    )
++    result = testdir.runpytest("-q")
++    result.assert_outcomes(passed=2)
++
++def test_handler_level_restored_to_custom_initial(testdir: Testdir) -> None:
++    testdir.makepyfile(
++        """
++        import logging
++
++        def test_customize_initial_handler_level_then_change(caplog):
++            # Set a non-zero initial handler level to detect incorrect reset-to-0 behavior
++            caplog.handler.setLevel(logging.ERROR)
++            assert caplog.handler.level == logging.ERROR
++
++            # Change level via caplog.set_level; handler follows
++            caplog.set_level(logging.INFO)
++            assert caplog.handler.level == logging.INFO
++
++        def test_handler_level_restored_to_error(caplog):
++            # After previous test, handler level must be restored to the custom initial level (ERROR)
++            assert caplog.handler.level == logging.ERROR
++        """
++    )
++    result = testdir.runpytest("-q")
++    result.assert_outcomes(passed=2)

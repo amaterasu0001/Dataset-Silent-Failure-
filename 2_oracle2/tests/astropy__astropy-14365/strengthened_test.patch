@@ -1,0 +1,105 @@
+diff --git a/astropy/io/ascii/tests/test_qdp_case_insensitive.py b/astropy/io/ascii/tests/test_qdp_case_insensitive.py
+new file mode 100644
+index 000000000..8dc462329
+--- /dev/null
++++ b/astropy/io/ascii/tests/test_qdp_case_insensitive.py
+@@ -0,0 +1,99 @@
++
++import numpy as np
++import pytest
++
++from astropy.table import Table
++from astropy.io import ascii
++from astropy.utils.exceptions import AstropyUserWarning
++
++def lowercase_non_comment(value: str) -> str:
++    lines = []
++    for line in value.splitlines():
++        if line.strip().startswith("!"):
++            lines.append(line)
++        else:
++            lines.append(line.lower())
++    return "\n".join(lines)
++
++def case_token(token: str, mode: str) -> str:
++    token = token.lower()
++    if mode == "upper":
++        return token.upper()
++    if mode == "lower":
++        return token
++    if mode == "mixed":
++        mapping = {"read": "ReAd", "serr": "SeRr", "terr": "TeRr", "no": "No"}
++        return mapping.get(token, token.title())
++    raise ValueError("unknown mode")
++
++def build_commands(cmd_case: str):
++    return f"{case_token('read', cmd_case)} {case_token('terr', cmd_case)} 1\n{case_token('read', cmd_case)} {case_token('serr', cmd_case)} 2\n"
++
++@pytest.mark.parametrize("cmd_case", ["lower", "mixed"])
++def test_lowercase_minimal_serr(cmd_case):
++    example = f"{case_token('read', cmd_case)} {case_token('serr', cmd_case)} 1 2\n1 0.5 1 0.5\n"
++    # Specify table_id to avoid warnings in tests
++    t = Table.read(example, format="ascii.qdp", table_id=0)
++    assert t.colnames == ["col1", "col1_err", "col2", "col2_err"]
++    assert len(t) == 1
++    assert np.allclose([t["col1"][0], t["col1_err"][0], t["col2"][0], t["col2_err"][0]], [1.0, 0.5, 1.0, 0.5])
++
++@pytest.mark.parametrize("cmd_case", ["lower", "mixed"])
++@pytest.mark.parametrize("no_case", ["lower", "mixed"])
++@pytest.mark.parametrize("use_comma", [False, True])
++def test_commands_and_no_case_insensitive(cmd_case, no_case, use_comma, tmp_path):
++    sep = "," if use_comma else " "
++    no_tok = case_token("no", no_case)
++    header = "! Header comment\n" + build_commands(cmd_case)
++    data1 = sep.join(["53000.0", "1e-5", "-1e-5", no_tok, "0.212439"])
++    data2 = sep.join(["55045.099887", "1.14467592592593e-05", "-1.14467592592593e-05", "0.0", "0.0"])
++    new_line = sep.join([no_tok, no_tok, no_tok, no_tok, no_tok])
++    data3 = sep.join(["54000.5", "2.25e-05", "-2.5e-05", "4", "NaN"])
++    data4 = sep.join(["55000.5", "3.25e-05", "-3.5e-05", "NO", "5.5"])
++    example = "\n".join([header, data1, data2, new_line, "! Table 1", data3, data4])
++    names = ["MJD", "Rate"]
++    read_kwargs = {"format": "ascii.qdp", "names": names, "table_id": 0}
++    if use_comma:
++        read_kwargs["sep"] = ","
++    t0 = Table.read(example, **read_kwargs)
++    assert "MJD_perr" in t0.colnames and "MJD_nerr" in t0.colnames and "Rate_err" in t0.colnames
++    assert np.ma.is_masked(t0["Rate"][0])
++    assert np.isclose(t0["MJD"][0], 53000.0)
++    assert np.isclose(t0["Rate_err"][0], 0.212439)
++    read_kwargs["table_id"] = 1
++    t1 = Table.read(example, **read_kwargs)
++    assert np.isnan(t1["Rate_err"][0])
++    assert np.ma.is_masked(t1["Rate"][1])
++
++def test_roundtrip_all_lowercase_non_comments(tmp_path):
++    example_qdp = '''
++    ! Initial comment line 1
++    ! Initial comment line 2
++    READ TERR 1
++    READ SERR 3
++    ! Table 0 comment
++    !a a(pos) a(neg) b c ce d
++    53000.5   0.25  -0.5   1  1.5  3.5 2
++    54000.5   1.25  -1.5   2  2.5  4.5 3
++    NO NO NO NO NO
++    ! Table 1 comment
++    !a a(pos) a(neg) b c ce d
++    54000.5   2.25  -2.5   NO  3.5  5.5 5
++    55000.5   3.25  -3.5   4  4.5  6.5 nan
++    '''
++    lowered = lowercase_non_comment(example_qdp)
++    t1 = Table.read(lowered, format="ascii.qdp", table_id=1, names=["a", "b", "c", "d"])
++    assert np.ma.is_masked(t1["b"][0])
++    assert np.isnan(t1["d"][1])
++    assert "a_perr" in t1.colnames and "a_nerr" in t1.colnames and "c_err" in t1.colnames
++    t_ref = Table.read(example_qdp, format="ascii.qdp", table_id=1, names=["a", "b", "c", "d"])
++    for col1, col2 in zip(t1.itercols(), t_ref.itercols()):
++        assert np.allclose(col1, col2, equal_nan=True)
++
++
++def test_uppercase_nan_not_masked():
++    # Uppercase NAN should be parsed as float NaN, not treated as a masked value
++    example = "1 NAN\n"
++    t = Table.read(example, format="ascii.qdp", table_id=0)
++    assert not np.ma.is_masked(t["col2"][0])
++    assert np.isnan(t["col2"][0])

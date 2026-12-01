@@ -1,0 +1,127 @@
+diff --git a/sympy/ntheory/tests/test_nthroot_mod_extra.py b/sympy/ntheory/tests/test_nthroot_mod_extra.py
+new file mode 100644
+index 0000000000..7c5196ad02
+--- /dev/null
++++ b/sympy/ntheory/tests/test_nthroot_mod_extra.py
+@@ -0,0 +1,93 @@
++from collections import defaultdict
++
++from sympy.ntheory import primerange, nthroot_mod
++
++
++def test_nthroot_mod_gold_composite_and_zero_cases():
++    # From original gold patch: composite moduli and zero residues
++    assert nthroot_mod(29, 31, 74) == [45]
++    assert set(nthroot_mod(16, 5, 36, True)) == {4, 22}
++    assert set(nthroot_mod(9, 16, 36, True)) == {3, 9, 15, 21, 27, 33}
++    assert not nthroot_mod(4, 3, 3249000)
++    roots = nthroot_mod(36010, 8, 87382, True)
++    assert set(roots) == {40208, 47174}
++    for r in roots:
++        assert pow(r, 8, 87382) == 36010
++
++    # Zero cases from the gold patch
++    assert nthroot_mod(0, 12, 37, True) == [0]
++    assert set(nthroot_mod(0, 7, 100, True)) == {0, 10, 20, 30, 40, 50, 60, 70, 80, 90}
++
++
++def test_nthroot_mod_zero_prime_unique_root():
++    # For prime p and n>=2: the only solution to x**n = 0 (mod p) is x = 0
++    for p in primerange(3, 50):
++        for n in range(2, 9):
++            roots = nthroot_mod(0, n, p, True)
++            assert roots == [0]
++            assert pow(roots[0], n, p) == 0
++
++
++def test_nthroot_mod_zero_prime_powers_and_composites():
++    # Explicit small prime-power zero cases
++    roots_9 = nthroot_mod(0, 2, 9, True)
++    assert set(roots_9) == {0, 3, 6}
++    for r in roots_9:
++        assert pow(r, 2, 9) == 0
++
++    roots_8 = nthroot_mod(0, 3, 8, True)
++    assert set(roots_8) == {0, 2, 4, 6}
++    for r in roots_8:
++        assert pow(r, 3, 8) == 0
++
++    # Composite modulus built from prime powers: m = 12
++    roots_12 = nthroot_mod(0, 2, 12, True)
++    assert roots_12  # at least one solution
++    for r in roots_12:
++        assert pow(r, 2, 12) == 0
++
++
++def test_nthroot_mod_no_solution_composites():
++    # Verify that when there is no solution for composite moduli, [] is returned
++    assert not nthroot_mod(5, 2, 8)
++    assert not nthroot_mod(3, 4, 16)
++
++
++def test_nthroot_mod_all_roots_property_composites_small():
++    # For several small composite moduli, check that every returned root is valid.
++    tests = [
++        (2, 2, 9),     # square roots mod 9
++        (4, 2, 12),    # square roots mod 12
++        (1, 3, 8),     # cube roots of 1 mod 8
++        (16, 2, 36),   # square roots mod 36
++        (9, 4, 81),    # fourth roots mod 81
++    ]
++    for a, n, m in tests:
++        roots = nthroot_mod(a, n, m, True)
++        # The function returns [] or a list of distinct roots
++        assert roots == [] or len(roots) == len(set(roots))
++        for r in roots:
++            assert pow(r, n, m) == a % m
++
++
++def test_nthroot_mod_zero_among_nonzero_roots_prime():
++    # Ensure 0 is included when a % p == 0 (PR description scenario).
++    p = 17
++    n = 5
++    a = 17 * 17  # 0 modulo 17
++    roots = nthroot_mod(a, n, p, True)
++    assert 0 in roots
++    for r in roots:
++        assert pow(r, n, p) == a % p
++def test_nthroot_mod_zero_prime_return_list_when_all_roots_false():
++    # For prime p, when a % p == 0, nthroot_mod should return [0] even if all_roots=False.
++    # This ensures consistent API behavior as in the gold patch.
++    for p in primerange(3, 100):
++        for n in range(3, 10):
++            res = nthroot_mod(0, n, p)
++            assert res == [0]
++            # Check that the root is correct
++            assert pow(res[0], n, p) == 0
++
++    # Specific PR scenario: a is a multiple of p but not zero as an integer; still should return [0].
++    assert nthroot_mod(17*17, 5, 17) == [0]
+diff --git a/sympy/ntheory/tests/test_residue.py b/sympy/ntheory/tests/test_residue.py
+index d4854547be..064fbc2f65 100644
+--- a/sympy/ntheory/tests/test_residue.py
++++ b/sympy/ntheory/tests/test_residue.py
+@@ -162,7 +162,7 @@ def test_residue():
+     assert is_nthpow_residue(31, 4, 41)
+     assert not is_nthpow_residue(2, 2, 5)
+     assert is_nthpow_residue(8547, 12, 10007)
+-    raises(NotImplementedError, lambda: nthroot_mod(29, 31, 74))
++    assert nthroot_mod(29, 31, 74) == [45]
+     assert nthroot_mod(1801, 11, 2663) == 44
+     for a, q, p in [(51922, 2, 203017), (43, 3, 109), (1801, 11, 2663),
+           (26118163, 1303, 33333347), (1499, 7, 2663), (595, 6, 2663),
+@@ -170,8 +170,12 @@ def test_residue():
+         r = nthroot_mod(a, q, p)
+         assert pow(r, q, p) == a
+     assert nthroot_mod(11, 3, 109) is None
+-    raises(NotImplementedError, lambda: nthroot_mod(16, 5, 36))
+-    raises(NotImplementedError, lambda: nthroot_mod(9, 16, 36))
++    assert nthroot_mod(16, 5, 36, True) == [4, 22]
++    assert nthroot_mod(9, 16, 36, True) == [3, 9, 15, 21, 27, 33]
++    assert nthroot_mod(4, 3, 3249000) == []
++    assert nthroot_mod(36010, 8, 87382, True) == [40208, 47174]
++    assert nthroot_mod(0, 12, 37, True) == [0]
++    assert nthroot_mod(0, 7, 100, True) == [0, 10, 20, 30, 40, 50, 60, 70, 80, 90]
+ 
+     for p in primerange(5, 100):
+         qv = range(3, p, 4)

@@ -1,0 +1,252 @@
+diff --git a/tests/m2m_through/test_through_fields_hashable.py b/tests/m2m_through/test_through_fields_hashable.py
+new file mode 100644
+index 0000000000..a59a6f3364
+--- /dev/null
++++ b/tests/m2m_through/test_through_fields_hashable.py
+@@ -0,0 +1,246 @@
++from django.core.checks import Error
++from django.db import models
++from django.test import SimpleTestCase
++from django.test.utils import isolate_apps
++
++
++@isolate_apps("m2m_through")
++class ThroughFieldsHashableTests(SimpleTestCase):
++    def test_proxy_model_checks_with_through_fields_list(self):
++        """
++        Reproduce a scenario similar to the original bug: a proxy parent model
++        and an explicit through model using through_fields as a list. The model
++        check framework should be able to hash reverse relations without
++        raising TypeError and still report the expected field clash.
++        """
++
++        class Parent(models.Model):
++            clash_id = models.IntegerField()
++
++        class ProxyParent(Parent):
++            class Meta:
++                proxy = True
++
++        class Child(Parent):
++            clash = models.ForeignKey("Child", models.CASCADE)
++
++        class Model(models.Model):
++            parents = models.ManyToManyField(
++                to=Parent,
++                through="Through",
++                through_fields=["parent", "model"],
++                related_name="models_with_parent",
++            )
++
++        class Through(models.Model):
++            parent = models.ForeignKey(Parent, models.CASCADE)
++            model = models.ForeignKey(Model, models.CASCADE)
++
++        # The important part is that this call does not crash due to
++        # unhashable through_fields. We also assert the concrete error to
++        # ensure the checks actually ran.
++        errors = Child.check()
++        self.assertEqual(len(errors), 1)
++        err = errors[0]
++        self.assertEqual(err.id, "models.E006")
++        self.assertIs(err.obj, Child._meta.get_field("clash"))
++        # Ensure essential semantics without relying on exact formatting.
++        self.assertIn("clash", err.msg)
++        self.assertIn("clash_id", err.msg)
++
++    def test_reverse_many_to_many_rel_hashable_with_list_through_fields(self):
++        """
++        Hash of reverse ManyToManyRel should be stable and comparable when
++        through_fields is a list, including across inherited target models
++        (proxy inheritance).
++        """
++
++        class Person(models.Model):
++            name = models.CharField(max_length=50)
++
++        class PersonProxy(Person):
++            class Meta:
++                proxy = True
++
++        class Event(models.Model):
++            title = models.CharField(max_length=50)
++            invitees = models.ManyToManyField(
++                to=Person,
++                through="Invitation",
++                through_fields=["event", "invitee"],
++                related_name="events_invited",
++            )
++
++        class Invitation(models.Model):
++            event = models.ForeignKey(Event, models.CASCADE)
++            invitee = models.ForeignKey(Person, models.CASCADE)
++
++        # Reverse relation from the concrete target.
++        reverse_m2m = Person._meta.get_field("events_invited")
++        self.assertEqual(reverse_m2m.through_fields, ["event", "invitee"])
++
++        # Reverse relation from a proxy of the target.
++        proxy_reverse_m2m = PersonProxy._meta.get_field("events_invited")
++        self.assertEqual(proxy_reverse_m2m.through_fields, ["event", "invitee"])
++
++        # Both should be hashable and comparable.
++        hash_concrete = hash(reverse_m2m)
++        hash_proxy = hash(proxy_reverse_m2m)
++        self.assertIsInstance(hash_concrete, int)
++        self.assertIsInstance(hash_proxy, int)
++        self.assertEqual(hash_concrete, hash_proxy)
++        self.assertEqual(reverse_m2m.identity, proxy_reverse_m2m.identity)
++
++    def test_through_fields_list_and_tuple_produce_same_identity(self):
++        """
++        When two ManyToManyFields are otherwise identical except that one uses
++        a list and the other a tuple for through_fields, their reverse rels
++        should have equal identities and hashes.
++        """
++
++        class Left(models.Model):
++            name = models.CharField(max_length=50)
++
++        class Right(models.Model):
++            name = models.CharField(max_length=50)
++
++        class Through(models.Model):
++            left = models.ForeignKey(Left, models.CASCADE)
++            right = models.ForeignKey(Right, models.CASCADE)
++
++        class ModelWithList(models.Model):
++            rel = models.ManyToManyField(
++                to=Right,
++                through=Through,
++                through_fields=["left", "right"],
++                related_name="list_related",
++            )
++
++        class ModelWithTuple(models.Model):
++            rel = models.ManyToManyField(
++                to=Right,
++                through=Through,
++                through_fields=("left", "right"),
++                related_name="tuple_related",
++            )
++
++        # Reverse relations on the Right side.
++        list_reverse = Right._meta.get_field("list_related")
++        tuple_reverse = Right._meta.get_field("tuple_related")
++
++        # Sanity: attribute forms preserved.
++        self.assertEqual(list_reverse.through_fields, ["left", "right"])
++        self.assertEqual(tuple_reverse.through_fields, ("left", "right"))
++
++        # Both relations must be hashable without raising and the normalized
++        # through_fields component of their identities must match even though
++        # the original declarations used different sequence types.
++        self.assertIsInstance(hash(list_reverse), int)
++        self.assertIsInstance(hash(tuple_reverse), int)
++        # Identity is a tuple built in ForeignObjectRel.identity + extras:
++        # (..., through, make_hashable(through_fields), db_constraint)
++        # Compare the tail that contains through and through_fields, ignoring
++        # differences like related_name.
++        self.assertEqual(list_reverse.identity[-3:], tuple_reverse.identity[-3:])
++
++    def test_hashable_when_through_fields_is_none(self):
++        """
++        When through_fields isn't provided, identity must still be hashable and
++        stable. Test both forward and reverse relations.
++        """
++
++        class Author(models.Model):
++            name = models.CharField(max_length=50)
++
++        class Book(models.Model):
++            title = models.CharField(max_length=50)
++            authors = models.ManyToManyField(Author, related_name="books")
++
++        forward_m2m = Book._meta.get_field("authors")
++        reverse_m2m = Author._meta.get_field("books")
++
++        self.assertIsNone(forward_m2m.remote_field.through_fields)
++        self.assertIsNone(reverse_m2m.through_fields)
++
++        # Hashing both relations must not raise and should return ints.
++        self.assertIsInstance(hash(forward_m2m.remote_field), int)
++        self.assertIsInstance(hash(reverse_m2m), int)
++
++    def test_hashable_with_empty_through_fields(self):
++        """
++        Even if through_fields is explicitly set to an empty sequence, the
++        identity must remain hashable.
++        """
++
++        class A(models.Model):
++            name = models.CharField(max_length=10)
++
++        class B(models.Model):
++            name = models.CharField(max_length=10)
++
++        class AB(models.Model):
++            a = models.ForeignKey(A, models.CASCADE)
++            b = models.ForeignKey(B, models.CASCADE)
++
++        class ModelWithEmptyList(models.Model):
++            rel = models.ManyToManyField(
++                to=B,
++                through=AB,
++                through_fields=[],
++                related_name="empty_list_rel",
++            )
++
++        class ModelWithEmptyTuple(models.Model):
++            rel = models.ManyToManyField(
++                to=B,
++                through=AB,
++                through_fields=(),
++                related_name="empty_tuple_rel",
++            )
++
++        reverse_empty_list = B._meta.get_field("empty_list_rel")
++        reverse_empty_tuple = B._meta.get_field("empty_tuple_rel")
++
++        # Attribute form preserved.
++        self.assertEqual(reverse_empty_list.through_fields, [])
++        self.assertEqual(reverse_empty_tuple.through_fields, ())
++
++        # But both must be hashable and produce non-trivial identities.
++        self.assertIsInstance(hash(reverse_empty_list), int)
++        self.assertIsInstance(hash(reverse_empty_tuple), int)
++        self.assertIsNotNone(reverse_empty_list.identity)
++        self.assertIsNotNone(reverse_empty_tuple.identity)
++
++    def test_self_referential_through_with_list_through_fields(self):
++        """
++        Self-referential M2M using an explicit through model and list
++        through_fields should expose a hashable reverse relation.
++        """
++
++        class Node(models.Model):
++            name = models.CharField(max_length=10)
++
++        class NodeRelation(models.Model):
++            parent = models.ForeignKey(
++                Node, models.CASCADE, related_name="parent_relations"
++            )
++            child = models.ForeignKey(
++                Node, models.CASCADE, related_name="child_relations"
++            )
++
++        class Graph(models.Model):
++            nodes = models.ManyToManyField(
++                Node,
++                through=NodeRelation,
++                through_fields=["parent", "child"],
++                related_name="graphs",
++            )
++
++        reverse_m2m = Node._meta.get_field("graphs")
++        self.assertEqual(reverse_m2m.through_fields, ["parent", "child"])
++
++        # Ensure hashing works and identity is stable across calls.
++        h1 = hash(reverse_m2m)
++        h2 = hash(reverse_m2m)
++        self.assertIsInstance(h1, int)
++        self.assertEqual(h1, h2)

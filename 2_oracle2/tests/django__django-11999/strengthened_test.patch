@@ -1,0 +1,98 @@
+diff --git a/tests/model_fields/test_overriding_get_field_display.py b/tests/model_fields/test_overriding_get_field_display.py
+new file mode 100644
+index 0000000000..71e15fe2b8
+--- /dev/null
++++ b/tests/model_fields/test_overriding_get_field_display.py
+@@ -0,0 +1,92 @@
++from django.db import models
++from django.test import SimpleTestCase
++
++
++class OverridingGetFieldDisplayTests(SimpleTestCase):
++    def test_overriding_FIELD_display_integer(self):
++        # Original scenario from the PR: overriding should be respected.
++        class FooBarInt(models.Model):
++            foo_bar = models.IntegerField(choices=[(1, 'foo'), (2, 'bar')])
++
++            def get_foo_bar_display(self):
++                return 'something'
++
++        f = FooBarInt(foo_bar=1)
++        self.assertEqual(f.get_foo_bar_display(), 'something')
++
++    def test_overriding_FIELD_display_char(self):
++        class FooBarChar(models.Model):
++            code = models.CharField(max_length=10, choices=[('a', 'alpha'), ('b', 'beta')])
++
++            def get_code_display(self):
++                return 'CUSTOM'
++
++        self.assertEqual(FooBarChar(code='a').get_code_display(), 'CUSTOM')
++
++    def test_overriding_FIELD_display_on_concrete_subclass(self):
++        # Base model defines the field with choices; child overrides get_FIELD_display.
++        class Base(models.Model):
++            state = models.IntegerField(choices=[(0, 'OFF'), (1, 'ON')])
++
++        class Child(Base):
++            def get_state_display(self):
++                return 'child-override'
++
++        self.assertEqual(Child(state=1).get_state_display(), 'child-override')
++        # Base should still use the default mapping.
++        self.assertEqual(Base(state=1).get_state_display(), 'ON')
++
++    def test_overriding_FIELD_display_on_abstract_base(self):
++        class AbstractBase(models.Model):
++            kind = models.CharField(max_length=3, choices=[('A', 'Alpha'), ('B', 'Beta')])
++
++            class Meta:
++                abstract = True
++
++        class Concrete(AbstractBase):
++            def get_kind_display(self):
++                return 'override-abstract'
++
++        self.assertEqual(Concrete(kind='A').get_kind_display(), 'override-abstract')
++
++    def test_overriding_FIELD_display_on_proxy(self):
++        class Real(models.Model):
++            flag = models.IntegerField(choices=[(0, 'No'), (1, 'Yes')])
++
++        class RealProxy(Real):
++            class Meta:
++                proxy = True
++
++            def get_flag_display(self):
++                return 'proxy-override'
++
++        self.assertEqual(RealProxy(flag=1).get_flag_display(), 'proxy-override')
++        # Original still uses default mapping.
++        self.assertEqual(Real(flag=1).get_flag_display(), 'Yes')
++
++    def test_multiple_fields_override_only_one(self):
++        class Multi(models.Model):
++            a = models.IntegerField(choices=[(1, 'one'), (2, 'two')])
++            b = models.CharField(max_length=1, choices=[('x', 'ex'), ('y', 'why')])
++
++            def get_a_display(self):
++                return 'A-override'
++
++        inst = Multi(a=1, b='y')
++        self.assertEqual(inst.get_a_display(), 'A-override')
++        self.assertEqual(inst.get_b_display(), 'why')
++
++    def test_dynamic_method_exists_when_no_override(self):
++        class Simple(models.Model):
++            c = models.CharField(max_length=1, choices=[('x', 'ex')])
++
++        self.assertEqual(Simple(c='x').get_c_display(), 'ex')
++    def test_inherited_override_from_mixin_is_respected(self):
++        class DisplayMixin:
++            def get_phase_display(self):
++                return 'mixin-override'
++
++        class MixinModel(DisplayMixin, models.Model):
++            phase = models.IntegerField(choices=[(0, 'Zero'), (1, 'One')])
++
++        self.assertEqual(MixinModel(phase=1).get_phase_display(), 'mixin-override')

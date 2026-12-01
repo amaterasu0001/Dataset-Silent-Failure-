@@ -1,0 +1,167 @@
+diff --git a/sympy/core/tests/test_printable_slots.py b/sympy/core/tests/test_printable_slots.py
+new file mode 100644
+index 0000000000..4f6c7a5270
+--- /dev/null
++++ b/sympy/core/tests/test_printable_slots.py
+@@ -0,0 +1,161 @@
++from sympy.core.basic import Basic, Atom
++from sympy.core.symbol import Symbol, Dummy, symbols
++from sympy.core.function import Function
++from sympy.core.numbers import Integer, Rational
++from sympy.logic.boolalg import BooleanTrue, BooleanFalse
++from sympy import sin, cos, Matrix
++from sympy.core._print_helpers import Printable
++from sympy.testing.pytest import raises
++
++
++def _assert_no_dict_and_no_new_attrs(obj):
++    """Object is expected to be slot-based and have no __dict__.
++
++    This is the key invariant affected by Printable.__slots__ for classes
++    that themselves declare __slots__ (e.g., Basic, Symbol, Dummy, Atom).
++    """
++    assert not hasattr(obj, "__dict__")
++    with raises(AttributeError):
++        obj.x = 1
++    with raises(AttributeError):
++        setattr(obj, "y", 2)
++
++
++def test_basic_instance_has_no_dict_and_is_immutable():
++    # Mirrors the original regression test ensuring Basic instances remain
++    # slot-based and do not gain a __dict__.
++    b = Basic()
++    _assert_no_dict_and_no_new_attrs(b)
++    # Atom instances should behave similarly.
++    a = Atom(b)
++    _assert_no_dict_and_no_new_attrs(a)
++
++
++def test_symbol_and_dummy_have_no_dict_and_are_immutable():
++    # Symbol historically had __slots__ = ('name',) and no __dict__.
++    x = Symbol("x")
++    y = Dummy("y")
++    _assert_no_dict_and_no_new_attrs(x)
++    _assert_no_dict_and_no_new_attrs(y)
++
++    # Assigning any new attribute should still fail.
++    with raises(AttributeError):
++        x.name2 = "foo"
++
++
++def test_expression_atoms_remain_slot_based():
++    # Composite expressions are not guaranteed to be slot-based, but their
++    # atomic components (Symbols, etc.) should still be.
++    x, y = symbols("x y")
++    expr = x**2 + 3*y + sin(x) + cos(y)
++
++    # Ensure the top-level expression prints correctly via Printable hooks.
++    s = str(expr)
++    assert "x" in s and "y" in s
++
++    # Atoms appearing inside the expression should remain slot-based.
++    for atom in expr.atoms(Symbol, Dummy):
++        _assert_no_dict_and_no_new_attrs(atom)
++
++
++def test_functions_and_undefined_functions_use_printable_mixin():
++    x = Symbol("x")
++    f = Function("f")
++    fx = f(x)
++
++    # We do not constrain whether they have a __dict__, but verify that the
++    # Printable machinery is active via str and LaTeX hooks.
++    s_f = str(fx)
++    assert "f" in s_f or "f(" in s_f
++
++    # Check that _repr_latex_ returns a LaTeX string without raising.
++    latex_repr = fx._repr_latex_()
++    assert isinstance(latex_repr, str)
++    assert "\\displaystyle" in latex_repr
++
++
++def test_numbers_and_booleans_use_printable_mixin():
++    # For numeric objects the bug is not about __dict__, but about ensuring
++    # Printable works correctly and does not interfere with their usage.
++    objs = [
++        Integer(1),
++        Rational(1, 2),
++        BooleanTrue(),
++        BooleanFalse(),
++    ]
++    for o in objs:
++        s = str(o)
++        assert s  # non-empty string
++        # LaTeX representation should also be obtainable.
++        latex_repr = o._repr_latex_()
++        assert isinstance(latex_repr, str)
++        assert "\\displaystyle" in latex_repr
++
++
++def test_matrix_elements_atoms_have_no_dict():
++    x, y = symbols("x y")
++    M = Matrix([[x, y], [x + y, x*y]])
++    # Matrix itself is mutable and not a Basic subclass, so do not check it.
++    for entry in M:
++        # Entries are expressions built from Symbols; ensure those symbols are
++        # still slot-based without __dict__.
++        for atom in entry.atoms(Symbol, Dummy):
++            _assert_no_dict_and_no_new_attrs(atom)
++
++
++def test_printable_mixin_with_slots_does_not_create_dict():
++    class MyPrintableWithSlots(Printable):
++        __slots__ = ("value",)
++
++        def __init__(self, value):
++            self.value = value
++
++    obj = MyPrintableWithSlots(10)
++    # Instance should not have __dict__ because Printable defines empty slots
++    # and this subclass uses __slots__ as well.
++    assert not hasattr(obj, "__dict__")
++    # Slots still work.
++    assert obj.value == 10
++    with raises(AttributeError):
++        obj.new_attr = 1
++
++
++def test_printable_mixin_without_slots_does_create_dict():
++    class MyPrintableNoSlots(Printable):
++        # No __slots__ declared: behaves like a normal class with __dict__.
++        def __init__(self, value):
++            self.value = value
++
++    obj = MyPrintableNoSlots(20)
++    # This class does not declare __slots__, so instances should have __dict__.
++    assert hasattr(obj, "__dict__")
++    # And attribute assignment should work normally.
++    obj.extra = 42
++    assert obj.extra == 42
++
++
++def test_subclass_of_basic_still_uses_printable_hooks():
++    class MyBasic(Basic):
++        # No additional __slots__ here: we only verify that Printable's
++        # presence as a mixin does not break subclassing or printing.
++        pass
++
++    b = MyBasic()
++    # Ensure that printing via Printable works and does not raise.
++    s = str(b)
++    assert isinstance(s, str)
++
++
++def test_nested_structures_preserve_no_dict_for_symbols():
++    x, y = symbols("x y")
++    expr = (x + y) + (x*y) + sin(x + y)
++
++    # Symbols themselves should be slot-based without __dict__.
++    _assert_no_dict_and_no_new_attrs(x)
++    _assert_no_dict_and_no_new_attrs(y)
++
++    # Composite subexpressions must not cause underlying symbols to gain
++    # a __dict__ via inheritance of Printable.
++    for sub in [expr, expr.args[0], expr.args[1], expr.args[2]]:
++        for atom in sub.atoms(Symbol, Dummy):
++            _assert_no_dict_and_no_new_attrs(atom)

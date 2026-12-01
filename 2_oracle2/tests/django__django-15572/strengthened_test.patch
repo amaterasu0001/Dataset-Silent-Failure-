@@ -1,0 +1,138 @@
+diff --git a/tests/template_tests/test_autoreloader.py b/tests/template_tests/test_autoreloader.py
+index cc2c3f58a5..ed774a2724 100644
+--- a/tests/template_tests/test_autoreloader.py
++++ b/tests/template_tests/test_autoreloader.py
+@@ -103,6 +103,95 @@ class TemplateReloadTests(SimpleTestCase):
+             },
+         )
+ 
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": [""],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++    def test_template_dirs_ignore_empty_path(self):
++        """
++        An explicit empty string in DIRS should be ignored and must not be
++        treated as the project root, otherwise every file change would be
++        considered a template change.
++        """
++        self.assertEqual(autoreload.get_template_directories(), set())
++
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": ["", None, "  ", str(ROOT / "valid1"), "valid2"],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++    def test_template_dirs_mixed_empty_and_valid(self):
++        """
++        Mixed invalid/empty entries and valid directories should result in only
++        the valid directories being watched.
++        """
++        dirs = autoreload.get_template_directories()
++        self.assertIn(ROOT / "valid1", dirs)
++        self.assertIn(Path.cwd() / "valid2", dirs)
++        # No directory should resolve to the current working directory root
++        # purely because of an empty/falsey DIRS entry.
++        self.assertNotIn(Path.cwd(), dirs)
++
++    @override_settings(
++        TEMPLATES=[
++            {
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++                "DIRS": [],
++                "OPTIONS": {
++                    "loaders": [
++                        (
++                            "django.template.loaders.filesystem.Loader",
++                            ["", str(ROOT / "loader_dir")],
++                        ),
++                    ]
++                },
++            }
++        ]
++    )
++    def test_filesystem_loader_ignores_empty_directory(self):
++        """
++        Filesystem loader returning an empty directory entry should have that
++        entry ignored when computing template directories.
++        """
++        dirs = autoreload.get_template_directories()
++        self.assertIn(ROOT / "loader_dir", dirs)
++        # Again, ensure that a blank directory from the loader is not turned
++        # into the project root by normalization.
++        self.assertNotIn(Path.cwd(), dirs)
++
++    @override_settings(
++        TEMPLATES=[
++            {
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++                "DIRS": ["", str(ROOT / "dir_from_dirs")],
++                "OPTIONS": {
++                    "loaders": [
++                        "django.template.loaders.app_directories.Loader",
++                    ],
++                },
++            }
++        ],
++        INSTALLED_APPS=["template_tests"],
++    )
++    def test_app_directories_loader_with_empty_dirs_entry(self):
++        """
++        When using APP_DIR loader, an empty DIRS entry should still be ignored
++        and not result in watching the project root.
++        """
++        dirs = autoreload.get_template_directories()
++        # app_directories loader should contribute the app's templates dir
++        self.assertIn(ROOT / "templates", dirs)
++        # valid DIRS entry should also be included
++        self.assertIn(ROOT / "dir_from_dirs", dirs)
++        self.assertNotIn(Path.cwd(), dirs)
++
+ 
+ @require_jinja2
+ @override_settings(INSTALLED_APPS=["template_tests"])
+@@ -129,3 +218,37 @@ class Jinja2TemplateReloadTests(SimpleTestCase):
+     def test_reset_all_loaders(self, mock_reset):
+         autoreload.reset_loaders()
+         self.assertEqual(mock_reset.call_count, 0)
++
++
++class TemplateDotDirectoryTests(SimpleTestCase):
++    @override_settings(
++        TEMPLATES=[
++            {
++                "DIRS": ["."],
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++            }
++        ]
++    )
++    def test_dirs_with_single_dot_includes_cwd(self):
++        dirs = autoreload.get_template_directories()
++        self.assertIn(Path.cwd(), dirs)
++
++    @override_settings(
++        TEMPLATES=[
++            {
++                "BACKEND": "django.template.backends.django.DjangoTemplates",
++                "DIRS": [],
++                "OPTIONS": {
++                    "loaders": [
++                        (
++                            "django.template.loaders.filesystem.Loader",
++                            ["."],
++                        ),
++                    ]
++                },
++            }
++        ]
++    )
++    def test_filesystem_loader_with_single_dot_includes_cwd(self):
++        dirs = autoreload.get_template_directories()
++        self.assertIn(Path.cwd(), dirs)

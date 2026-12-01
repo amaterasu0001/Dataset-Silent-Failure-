@@ -1,0 +1,515 @@
+diff --git a/tests/dbshell/test_mysql.py b/tests/dbshell/test_mysql.py
+index c3ecc6503b..bcaf88511b 100644
+--- a/tests/dbshell/test_mysql.py
++++ b/tests/dbshell/test_mysql.py
+@@ -27,18 +27,25 @@ class MySqlDbshellCommandTestCase(SimpleTestCase):
+         ]
+         expected_env = {'MYSQL_PWD': 'somepassword'}
+         self.assertEqual(
+-            self.settings_to_cmd_args_env({
+-                'NAME': 'somedbname',
+-                'USER': 'someuser',
+-                'PASSWORD': 'somepassword',
+-                'HOST': 'somehost',
+-                'PORT': 444,
+-                'OPTIONS': {},
+-            }),
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': 'somedbname',
++                    'USER': 'someuser',
++                    'PASSWORD': 'somepassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {},
++                }
++            ),
+             (expected_args, expected_env),
+         )
+ 
+     def test_options_override_settings_proper_values(self):
++        """
++        OPTIONS should override settings for db/database, user, passwd/password,
++        host, and port. Both the new ("database", "password") and deprecated
++        ("db", "passwd") keys are supported.
++        """
+         settings_port = 444
+         options_port = 555
+         self.assertNotEqual(settings_port, options_port, 'test pre-req')
+@@ -50,25 +57,67 @@ class MySqlDbshellCommandTestCase(SimpleTestCase):
+             'optiondbname',
+         ]
+         expected_env = {'MYSQL_PWD': 'optionpassword'}
++
++        for keys in [('database', 'password'), ('db', 'passwd')]:
++            with self.subTest(keys=keys):
++                database_key, password_key = keys
++                self.assertEqual(
++                    self.settings_to_cmd_args_env(
++                        {
++                            'NAME': 'settingdbname',
++                            'USER': 'settinguser',
++                            'PASSWORD': 'settingpassword',
++                            'HOST': 'settinghost',
++                            'PORT': settings_port,
++                            'OPTIONS': {
++                                database_key: 'optiondbname',
++                                'user': 'optionuser',
++                                password_key: 'optionpassword',
++                                'host': 'optionhost',
++                                'port': options_port,
++                            },
++                        }
++                    ),
++                    (expected_args, expected_env),
++                )
++
++    def test_options_non_deprecated_keys_preferred(self):
++        """
++        When both new and deprecated option keys are provided, the new ones
++        must be preferred (database/password over db/passwd).
++        """
++        expected_args = [
++            'mysql',
++            '--user=someuser',
++            '--host=somehost',
++            '--port=444',
++            'optiondbname',
++        ]
++        expected_env = {'MYSQL_PWD': 'optionpassword'}
+         self.assertEqual(
+-            self.settings_to_cmd_args_env({
+-                'NAME': 'settingdbname',
+-                'USER': 'settinguser',
+-                'PASSWORD': 'settingpassword',
+-                'HOST': 'settinghost',
+-                'PORT': settings_port,
+-                'OPTIONS': {
+-                    'db': 'optiondbname',
+-                    'user': 'optionuser',
+-                    'passwd': 'optionpassword',
+-                    'host': 'optionhost',
+-                    'port': options_port,
+-                },
+-            }),
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': 'settingdbname',
++                    'USER': 'someuser',
++                    'PASSWORD': 'settingpassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {
++                        'database': 'optiondbname',
++                        'db': 'deprecatedoptiondbname',
++                        'password': 'optionpassword',
++                        'passwd': 'deprecatedoptionpassword',
++                    },
++                }
++            ),
+             (expected_args, expected_env),
+         )
+ 
+-    def test_options_password(self):
++    def test_options_password_only_overrides_env(self):
++        """
++        Providing OPTIONS['password'] should override settings.PASSWORD for the
++        environment variable while keeping other values from settings.
++        """
+         expected_args = [
+             'mysql',
+             '--user=someuser',
+@@ -78,14 +127,43 @@ class MySqlDbshellCommandTestCase(SimpleTestCase):
+         ]
+         expected_env = {'MYSQL_PWD': 'optionpassword'}
+         self.assertEqual(
+-            self.settings_to_cmd_args_env({
+-                'NAME': 'somedbname',
+-                'USER': 'someuser',
+-                'PASSWORD': 'settingpassword',
+-                'HOST': 'somehost',
+-                'PORT': 444,
+-                'OPTIONS': {'password': 'optionpassword'},
+-            }),
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': 'somedbname',
++                    'USER': 'someuser',
++                    'PASSWORD': 'settingpassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {'password': 'optionpassword'},
++                }
++            ),
++            (expected_args, expected_env),
++        )
++
++    def test_options_passwd_only_overrides_env(self):
++        """
++        Backwards compatibility: OPTIONS['passwd'] should still override
++        settings.PASSWORD when the new 'password' key isn't provided.
++        """
++        expected_args = [
++            'mysql',
++            '--user=someuser',
++            '--host=somehost',
++            '--port=444',
++            'somedbname',
++        ]
++        expected_env = {'MYSQL_PWD': 'optionpassword'}
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': 'somedbname',
++                    'USER': 'someuser',
++                    'PASSWORD': 'settingpassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {'passwd': 'optionpassword'},
++                }
++            ),
+             (expected_args, expected_env),
+         )
+ 
+@@ -100,14 +178,16 @@ class MySqlDbshellCommandTestCase(SimpleTestCase):
+         ]
+         expected_env = {'MYSQL_PWD': 'somepassword'}
+         self.assertEqual(
+-            self.settings_to_cmd_args_env({
+-                'NAME': 'somedbname',
+-                'USER': 'someuser',
+-                'PASSWORD': 'somepassword',
+-                'HOST': 'somehost',
+-                'PORT': 444,
+-                'OPTIONS': {'charset': 'utf8'},
+-            }),
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': 'somedbname',
++                    'USER': 'someuser',
++                    'PASSWORD': 'somepassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {'charset': 'utf8'},
++                }
++            ),
+             (expected_args, expected_env),
+         )
+ 
+@@ -120,14 +200,16 @@ class MySqlDbshellCommandTestCase(SimpleTestCase):
+         ]
+         expected_env = {'MYSQL_PWD': 'somepassword'}
+         self.assertEqual(
+-            self.settings_to_cmd_args_env({
+-                'NAME': 'somedbname',
+-                'USER': 'someuser',
+-                'PASSWORD': 'somepassword',
+-                'HOST': '/path/to/mysql.socket.file',
+-                'PORT': None,
+-                'OPTIONS': {},
+-            }),
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': 'somedbname',
++                    'USER': 'someuser',
++                    'PASSWORD': 'somepassword',
++                    'HOST': '/path/to/mysql.socket.file',
++                    'PORT': None,
++                    'OPTIONS': {},
++                }
++            ),
+             (expected_args, expected_env),
+         )
+ 
+@@ -144,20 +226,22 @@ class MySqlDbshellCommandTestCase(SimpleTestCase):
+         ]
+         expected_env = {'MYSQL_PWD': 'somepassword'}
+         self.assertEqual(
+-            self.settings_to_cmd_args_env({
+-                'NAME': 'somedbname',
+-                'USER': 'someuser',
+-                'PASSWORD': 'somepassword',
+-                'HOST': 'somehost',
+-                'PORT': 444,
+-                'OPTIONS': {
+-                    'ssl': {
+-                        'ca': 'sslca',
+-                        'cert': 'sslcert',
+-                        'key': 'sslkey',
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': 'somedbname',
++                    'USER': 'someuser',
++                    'PASSWORD': 'somepassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {
++                        'ssl': {
++                            'ca': 'sslca',
++                            'cert': 'sslcert',
++                            'key': 'sslkey',
++                        },
+                     },
+-                },
+-            }),
++                }
++            ),
+             (expected_args, expected_env),
+         )
+ 
+@@ -177,9 +261,148 @@ class MySqlDbshellCommandTestCase(SimpleTestCase):
+             (['mysql', 'somedbname', '--help'], None),
+         )
+ 
+-    def test_crash_password_does_not_leak(self):
+-        # The password doesn't leak in an exception that results from a client
+-        # crash.
++    def test_database_option_used_when_name_empty(self):
++        """
++        If NAME is empty, database option should still be used as the database
++        name.
++        """
++        expected_args = [
++            'mysql',
++            '--user=someuser',
++            '--host=somehost',
++            '--port=444',
++            'optiondbname',
++        ]
++        expected_env = {'MYSQL_PWD': 'somepassword'}
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': '',
++                    'USER': 'someuser',
++                    'PASSWORD': 'somepassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {'database': 'optiondbname'},
++                }
++            ),
++            (expected_args, expected_env),
++        )
++
++    def test_db_option_used_when_database_missing(self):
++        """
++        Backwards compatibility: 'db' option still used when 'database' isn't
++        supplied.
++        """
++        expected_args = [
++            'mysql',
++            '--user=someuser',
++            '--host=somehost',
++            '--port=444',
++            'optiondbname',
++        ]
++        expected_env = {'MYSQL_PWD': 'somepassword'}
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': '',
++                    'USER': 'someuser',
++                    'PASSWORD': 'somepassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {'db': 'optiondbname'},
++                }
++            ),
++            (expected_args, expected_env),
++        )
++
++    def test_missing_database_uses_name(self):
++        """
++        If neither 'database' nor 'db' is provided in OPTIONS, the NAME setting
++        must be used as the database name.
++        """
++        expected_args = [
++            'mysql',
++            '--user=someuser',
++            '--host=somehost',
++            '--port=444',
++            'somedbname',
++        ]
++        expected_env = {'MYSQL_PWD': 'somepassword'}
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    'NAME': 'somedbname',
++                    'USER': 'someuser',
++                    'PASSWORD': 'somepassword',
++                    'HOST': 'somehost',
++                    'PORT': 444,
++                    'OPTIONS': {},
++                }
++            ),
++            (expected_args, expected_env),
++        )
++
++    
++def test_base_get_connection_params_database_and_password(self):
++    from django.db.backends.mysql.base import DatabaseWrapper
++    # Basic mapping of settings to connection params: NAME->database, PASSWORD->password.
++    settings_dict = {
++        'ENGINE': 'django.db.backends.mysql',
++        'NAME': 'somedbname',
++        'USER': 'someuser',
++        'PASSWORD': 'somepassword',
++        'HOST': 'somehost',
++        'PORT': 444,
++        'OPTIONS': {},
++        'CONN_HEALTH_CHECKS': False,
++        'TIME_ZONE': None,
++        'AUTOCOMMIT': True,
++        'CONN_MAX_AGE': 0,
++        'DISABLE_SERVER_SIDE_CURSORS': False,
++        'TEST': {'CHARSET': None, 'COLLATION': None, 'MIGRATE': True, 'NAME': None, 'DEPENDENCIES': []},
++    }
++    wrapper = DatabaseWrapper(settings_dict)
++    params = wrapper.get_connection_params()
++    # The critical mappings introduced by the patch:
++    self.assertEqual(params.get('database'), 'somedbname')
++    self.assertEqual(params.get('password'), 'somepassword')
++    # Other keys remain mapped as before.
++    self.assertEqual(params.get('user'), 'someuser')
++    self.assertEqual(params.get('host'), 'somehost')
++    self.assertEqual(params.get('port'), 444)
++
++def test_base_get_connection_params_unix_socket_and_missing_password(self):
++    from django.db.backends.mysql.base import DatabaseWrapper
++    # When HOST starts with '/', it should be treated as unix_socket, and
++    # when PASSWORD is empty, 'password' should not be present.
++    settings_dict = {
++        'ENGINE': 'django.db.backends.mysql',
++        'NAME': 'somedbname',
++        'USER': 'someuser',
++        'PASSWORD': '',
++        'HOST': '/path/to/mysql.socket.file',
++        'PORT': None,
++        'OPTIONS': {},
++        'CONN_HEALTH_CHECKS': False,
++        'TIME_ZONE': None,
++        'AUTOCOMMIT': True,
++        'CONN_MAX_AGE': 0,
++        'DISABLE_SERVER_SIDE_CURSORS': False,
++        'TEST': {'CHARSET': None, 'COLLATION': None, 'MIGRATE': True, 'NAME': None, 'DEPENDENCIES': []},
++    }
++    wrapper = DatabaseWrapper(settings_dict)
++    params = wrapper.get_connection_params()
++    self.assertEqual(params.get('database'), 'somedbname')
++    self.assertEqual(params.get('user'), 'someuser')
++    self.assertNotIn('password', params)
++    self.assertEqual(params.get('unix_socket'), '/path/to/mysql.socket.file')
++    self.assertNotIn('host', params)
++    self.assertNotIn('port', params)
++def test_crash_password_does_not_leak(self):
++        """
++        The password doesn't leak in an exception that results from a client
++        crash, even when using the environment variable.
++        """
+         args, env = DatabaseClient.settings_to_cmd_args_env(
+             {
+                 'NAME': 'somedbname',
+@@ -198,3 +421,103 @@ class MySqlDbshellCommandTestCase(SimpleTestCase):
+         with self.assertRaises(subprocess.CalledProcessError) as ctx:
+             subprocess.run(args, check=True, env=env)
+         self.assertNotIn('somepassword', str(ctx.exception))
++class MySqlBackendConnectionParamsTestCase(SimpleTestCase):
++    @classmethod
++    def setUpClass(cls):
++        super().setUpClass()
++        import sys, types
++        MySQLdb = types.ModuleType('MySQLdb')
++        MySQLdb.version_info = (2, 1, 0)
++        MySQLdb.__version__ = '2.1.0'
++        class OperationalError(Exception):
++            pass
++        MySQLdb.OperationalError = OperationalError
++        constants = types.ModuleType('MySQLdb.constants')
++        class _CLIENT:
++            FOUND_ROWS = 2
++        class _FIELD_TYPE:
++            TIME = 'TIME'
++        constants.CLIENT = _CLIENT
++        constants.FIELD_TYPE = _FIELD_TYPE
++        converters = types.ModuleType('MySQLdb.converters')
++        converters.conversions = {}
++        _FIELD_TYPE.BLOB = 'BLOB'
++        _FIELD_TYPE.CHAR = 'CHAR'
++        _FIELD_TYPE.DECIMAL = 'DECIMAL'
++        _FIELD_TYPE.NEWDECIMAL = 'NEWDECIMAL'
++        _FIELD_TYPE.DATE = 'DATE'
++        _FIELD_TYPE.DATETIME = 'DATETIME'
++        _FIELD_TYPE.DOUBLE = 'DOUBLE'
++        _FIELD_TYPE.FLOAT = 'FLOAT'
++        _FIELD_TYPE.INT24 = 'INT24'
++        _FIELD_TYPE.JSON = 'JSON'
++        _FIELD_TYPE.LONG = 'LONG'
++        _FIELD_TYPE.LONGLONG = 'LONGLONG'
++        _FIELD_TYPE.SHORT = 'SHORT'
++        _FIELD_TYPE.STRING = 'STRING'
++        _FIELD_TYPE.TIME = 'TIME'
++        _FIELD_TYPE.TIMESTAMP = 'TIMESTAMP'
++        _FIELD_TYPE.TINY = 'TINY'
++        _FIELD_TYPE.TINY_BLOB = 'TINY_BLOB'
++        _FIELD_TYPE.MEDIUM_BLOB = 'MEDIUM_BLOB'
++        _FIELD_TYPE.LONG_BLOB = 'LONG_BLOB'
++        _FIELD_TYPE.VAR_STRING = 'VAR_STRING'
++        class _DummyConnection:
++            def __init__(self):
++                self.encoders = {bytes: bytes}
++        def connect(**kwargs):
++            return _DummyConnection()
++        MySQLdb.connect = connect
++        sys.modules['MySQLdb'] = MySQLdb
++        sys.modules['MySQLdb.constants'] = constants
++        sys.modules['MySQLdb.converters'] = converters
++    def test_get_connection_params_database_and_password(self):
++        from django.db.backends.mysql.base import DatabaseWrapper
++        settings_dict = {
++            'ENGINE': 'django.db.backends.mysql',
++            'NAME': 'somedbname',
++            'USER': 'someuser',
++            'PASSWORD': 'somepassword',
++            'HOST': 'somehost',
++            'PORT': 444,
++            'OPTIONS': {},
++            'CONN_HEALTH_CHECKS': False,
++            'TIME_ZONE': None,
++            'AUTOCOMMIT': True,
++            'CONN_MAX_AGE': 0,
++            'DISABLE_SERVER_SIDE_CURSORS': False,
++            'TEST': {'CHARSET': None, 'COLLATION': None, 'MIGRATE': True, 'NAME': None, 'DEPENDENCIES': []},
++        }
++        wrapper = DatabaseWrapper(settings_dict)
++        params = wrapper.get_connection_params()
++        self.assertEqual(params.get('database'), 'somedbname')
++        self.assertEqual(params.get('password'), 'somepassword')
++        self.assertEqual(params.get('user'), 'someuser')
++        self.assertEqual(params.get('host'), 'somehost')
++        self.assertEqual(params.get('port'), 444)
++
++    def test_get_connection_params_unix_socket_and_missing_password(self):
++        from django.db.backends.mysql.base import DatabaseWrapper
++        settings_dict = {
++            'ENGINE': 'django.db.backends.mysql',
++            'NAME': 'somedbname',
++            'USER': 'someuser',
++            'PASSWORD': '',
++            'HOST': '/path/to/mysql.socket.file',
++            'PORT': None,
++            'OPTIONS': {},
++            'CONN_HEALTH_CHECKS': False,
++            'TIME_ZONE': None,
++            'AUTOCOMMIT': True,
++            'CONN_MAX_AGE': 0,
++            'DISABLE_SERVER_SIDE_CURSORS': False,
++            'TEST': {'CHARSET': None, 'COLLATION': None, 'MIGRATE': True, 'NAME': None, 'DEPENDENCIES': []},
++        }
++        wrapper = DatabaseWrapper(settings_dict)
++        params = wrapper.get_connection_params()
++        self.assertEqual(params.get('database'), 'somedbname')
++        self.assertEqual(params.get('user'), 'someuser')
++        self.assertNotIn('password', params)
++        self.assertEqual(params.get('unix_socket'), '/path/to/mysql.socket.file')
++        self.assertNotIn('host', params)
++        self.assertNotIn('port', params)

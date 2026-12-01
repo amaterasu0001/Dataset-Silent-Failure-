@@ -1,0 +1,146 @@
+diff --git a/tests/roots/test-ext-autodoc/target/private_vars.py b/tests/roots/test-ext-autodoc/target/private_vars.py
+new file mode 100644
+index 000000000..b6970fed9
+--- /dev/null
++++ b/tests/roots/test-ext-autodoc/target/private_vars.py
+@@ -0,0 +1,17 @@
++# Module to test :meta public: and :meta private: on variables for autodoc
++
++# An underscored variable that should be included due to :meta public:
++_hidden_public = None  #: :meta public:
++
++# A non-underscored variable that should be excluded unless private-members
++# or explicit member list includes it due to :meta private:
++EXPOSED_PRIVATE = 1  #: :meta private:
++
++# A normal public variable without meta; should be included normally (has inline doc)
++normal_public = 2  #: documented normal public variable
++
++# An underscored variable without meta; should not be included unless private-members enabled
++_plain_hidden = 3
++
++# Annotation-only variable; should be discovered via analyzer and include type
++anno_only: int  #: :meta public:
+diff --git a/tests/test_ext_autodoc_private_vars.py b/tests/test_ext_autodoc_private_vars.py
+new file mode 100644
+index 000000000..ece4fe54a
+--- /dev/null
++++ b/tests/test_ext_autodoc_private_vars.py
+@@ -0,0 +1,117 @@
++"""
++    Tests for autodoc handling of :meta public: and :meta private: on module variables,
++    including annotation-only members, __all__ handling, importer deprecation, and class members.
++"""
++
++import importlib
++import warnings
++
++import pytest
++from .test_ext_autodoc import do_autodoc
++
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_module_members_respect_meta_public_for_variables(app):
++    # With members enabled, underscored variable with :meta public: should appear.
++    options = {"members": None}
++    actual = do_autodoc(app, 'module', 'target.private_vars', options)
++    lines = list(actual)
++    # Basic module header present
++    assert '.. py:module:: target.private_vars' in lines
++    # normal_public should be included
++    assert '.. py:data:: normal_public' in lines
++    # _hidden_public should be included due to :meta public:
++    assert '.. py:data:: _hidden_public' in lines
++    # Annotation-only variable should be documented with its type
++    assert '.. py:data:: anno_only' in lines
++    jdx = lines.index('.. py:data:: anno_only')
++    window = lines[jdx:jdx+20]
++    assert any(':type: int' in l for l in window)
++    # EXPOSED_PRIVATE is marked :meta private: and thus should not appear by default members
++    assert '.. py:data:: EXPOSED_PRIVATE' not in lines
++    # Plain hidden without meta should not appear
++    assert '.. py:data:: _plain_hidden' not in lines
++
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_module_members_with_private_members_shows_both_with_meta_lines(app):
++    options = {"members": None, "private-members": None}
++    actual = do_autodoc(app, 'module', 'target.private_vars', options)
++    lines = list(actual)
++    # Both explicitly documented variables should be present
++    assert '.. py:data:: _hidden_public' in lines
++    assert '.. py:data:: EXPOSED_PRIVATE' in lines
++
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_explicit_member_list_includes_hidden_public_with_meta(app):
++    # Explicit members list should include the object
++    options = {"members": "_hidden_public,normal_public"}
++    actual = do_autodoc(app, 'module', 'target.private_vars', options)
++    lines = list(actual)
++    assert '.. py:data:: normal_public' in lines
++    assert '.. py:data:: _hidden_public' in lines
++
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_module_members_respect___all___skips_others(app):
++    # Temporarily restrict __all__ to only one member and ensure others are skipped
++    import target.private_vars as m
++    importlib.reload(m)
++    old_all = getattr(m, '__all__', None)
++    try:
++        m.__all__ = ['_hidden_public']
++        options = {"members": None}
++        actual = do_autodoc(app, 'module', 'target.private_vars', options)
++        lines = list(actual)
++        # Only the member in __all__ should be present among our variables
++        assert '.. py:data:: _hidden_public' in lines
++        assert '.. py:data:: normal_public' not in lines
++        assert '.. py:data:: anno_only' not in lines
++        assert '.. py:data:: EXPOSED_PRIVATE' not in lines
++    finally:
++        if old_all is None and hasattr(m, '__all__'):
++            delattr(m, '__all__')
++        else:
++            m.__all__ = old_all
++        importlib.reload(m)
++
++
++def test_importer_get_module_members_emits_deprecation_warning():
++    # Directly call deprecated function to ensure deprecation warning is emitted
++    from sphinx.ext.autodoc.importer import get_module_members
++    import target.private_vars as m
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter('always')
++        get_module_members(m)
++        assert any('deprecated' in str(rec.message).lower() for rec in w), \
++            "Expected deprecation warning for get_module_members()"
++
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_module_members_builtin_module_uses_empty_attr_docs(app):
++    # Use a built-in module (no analyzer) to exercise attr_docs = {} branch
++    options = {"members": "pi", "undoc-members": None}
++    actual = do_autodoc(app, 'module', 'math', options)
++    lines = list(actual)
++    assert '.. py:module:: math' in lines
++
++
++@pytest.mark.sphinx('html', testroot='ext-autodoc')
++def test_class_members_want_all_and_explicit_member_list(app):
++    # want_all=True path for class members
++    options_all = {"members": None}
++    actual_all = do_autodoc(app, 'class', 'target.Class', options_all)
++    lines_all = list(actual_all)
++    assert any(l.startswith('.. py:class:: Class') for l in lines_all)
++    # At least one method or attribute should be present indicating members listed
++    assert any('.. py:method:: Class.meth' in l or '.. py:attribute:: Class.attr' in l for l in lines_all)
++
++    # explicit members path for class
++    options_sel = {"members": "meth,attr"}
++    actual_sel = do_autodoc(app, 'class', 'target.Class', options_sel)
++    lines_sel = list(actual_sel)
++    assert any(l.startswith('.. py:class:: Class') for l in lines_sel)
++    # Ensure selected members are present
++    assert any('.. py:method:: Class.meth' in l for l in lines_sel)
++    assert any('.. py:attribute:: Class.attr' in l for l in lines_sel)

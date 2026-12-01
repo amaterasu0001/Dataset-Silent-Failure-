@@ -1,0 +1,67 @@
+diff --git a/tests/test_domain_py.py b/tests/test_domain_py.py
+index 682ea76e1..5ba63d0e3 100644
+--- a/tests/test_domain_py.py
++++ b/tests/test_domain_py.py
+@@ -756,7 +756,7 @@ def test_pymethod_options(app):
+ 
+     # :property:
+     assert_node(doctree[1][1][8], addnodes.index,
+-                entries=[('single', 'meth5() (Class property)', 'Class.meth5', '', None)])
++                entries=[('single', 'meth5 (Class property)', 'Class.meth5', '', None)])
+     assert_node(doctree[1][1][9], ([desc_signature, ([desc_annotation, ("property", desc_sig_space)],
+                                                      [desc_name, "meth5"])],
+                                    [desc_content, ()]))
+diff --git a/tests/test_domain_py_extended_properties.py b/tests/test_domain_py_extended_properties.py
+new file mode 100644
+index 000000000..d310e4206
+--- /dev/null
++++ b/tests/test_domain_py_extended_properties.py
+@@ -0,0 +1,48 @@
++from sphinx import addnodes
++from sphinx.testing import restructuredtext
++
++def test_pymethod_property_index_variants(app):
++    # Include module context to exercise module-qualified class names in index text
++    text = (
++        ".. py:module:: mod_a.submodule\n"
++        "\n"
++        ".. py:class:: Class\n"
++        "\n"
++        "   .. py:method:: meth1(a)\n"
++        "\n"
++        "   .. py:method:: prop2\n"
++        "      :property:\n"
++    )
++    doctree = restructuredtext.parse(app, text)
++
++    # Collect all index entries across doctree (avoid ordering/structure dependence)
++    all_entries = []
++    def collect(node):
++        if isinstance(node, addnodes.index):
++            all_entries.extend(node['entries'])
++        for ch in getattr(node, 'children', []):
++            collect(ch)
++    collect(doctree)
++
++    # Identify entries by their index text
++    meth1_entry = None
++    prop2_entry = None
++    for kind, text_entry, target, *_ in all_entries:
++        if text_entry.startswith("meth1("):
++            meth1_entry = (kind, text_entry, target)
++        if text_entry.startswith("prop2 ") and " property)" in text_entry:
++            prop2_entry = (kind, text_entry, target)
++
++    # method: has parens in index text
++    assert meth1_entry is not None, "meth1 index entry not found"
++    kind, text_meth1, _ = meth1_entry
++    assert kind == "single"
++    assert text_meth1.startswith("meth1(") and text_meth1.endswith(")")
++
++    # property: no parens and includes module-qualified class name
++    assert prop2_entry is not None, "prop2 property index entry not found"
++    kind, text_prop2, _ = prop2_entry
++    assert kind == "single"
++    assert "()" not in text_prop2
++    assert " property)" in text_prop2
++    assert "mod_a.submodule.Class" in text_prop2

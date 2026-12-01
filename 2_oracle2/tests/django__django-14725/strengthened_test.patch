@@ -1,0 +1,352 @@
+diff --git a/tests/model_formsets/test_edit_only.py b/tests/model_formsets/test_edit_only.py
+new file mode 100644
+index 0000000000..e8af978630
+--- /dev/null
++++ b/tests/model_formsets/test_edit_only.py
+@@ -0,0 +1,346 @@
++from django.forms.models import (
++    inlineformset_factory,
++    modelformset_factory,
++)
++from django.test import TestCase
++
++from .models import Author, Book
++
++
++class EditOnlyModelFormsetTests(TestCase):
++    def test_edit_only_does_not_create_with_only_extra_forms(self):
++        """
++        When edit_only=True, extra submitted forms should not create new objects,
++        even if they contain valid data.
++        """
++        existing = Author.objects.create(name="Existing")
++        AuthorFormSet = modelformset_factory(Author, fields="__all__", edit_only=True)
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "0",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-name": "New 1",
++            "form-1-name": "New 2",
++        }
++        formset = AuthorFormSet(data)
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++        # No new authors created.
++        self.assertCountEqual(Author.objects.all(), [existing])
++
++    def test_edit_only_updates_existing_but_ignores_extra(self):
++        """
++        In edit_only mode, existing instances are updated but extra forms are ignored.
++        """
++        a = Author.objects.create(name="Before")
++        AuthorFormSet = modelformset_factory(Author, fields="__all__", edit_only=True)
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "1",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-id": str(a.pk),
++            "form-0-name": "After",
++            "form-1-name": "Should Not Be Created",
++        }
++        formset = AuthorFormSet(data)
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++        a.refresh_from_db()
++        self.assertEqual(a.name, "After")
++        self.assertEqual(Author.objects.count(), 1)
++
++    def test_edit_only_object_outside_of_queryset(self):
++        """
++        Objects not in the queryset but with valid primary keys can still be edited
++        in edit_only mode, and no extra objects are created.
++        """
++        charles = Author.objects.create(name="Charles Baudelaire")
++        walt = Author.objects.create(name="Walt Whitman")
++        AuthorFormSet = modelformset_factory(Author, fields="__all__", edit_only=True)
++        data = {
++            "form-TOTAL_FORMS": "1",
++            "form-INITIAL_FORMS": "1",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-id": str(walt.pk),
++            "form-0-name": "Updated Walt",
++        }
++        # Limit queryset to charles only.
++        formset = AuthorFormSet(data, queryset=Author.objects.filter(pk=charles.pk))
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++
++    def test_edit_only_with_can_delete_allows_deletion_but_not_creation(self):
++        """
++        edit_only=True should still allow deletion of existing rows via can_delete,
++        while still preventing creation of new rows from extra forms.
++        """
++        a1 = Author.objects.create(name="Author 1")
++        a2 = Author.objects.create(name="Author 2")
++        AuthorFormSet = modelformset_factory(
++            Author,
++            fields="__all__",
++            can_delete=True,
++            extra=1,
++            edit_only=True,
++        )
++        data = {
++            "form-TOTAL_FORMS": "3",
++            "form-INITIAL_FORMS": "2",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-id": str(a1.pk),
++            "form-0-name": "Author 1",
++            "form-0-DELETE": "on",  # delete a1
++            "form-1-id": str(a2.pk),
++            "form-1-name": "Updated Author 2",
++            "form-2-name": "Should Not Be Created",
++        }
++        formset = AuthorFormSet(data)
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++        self.assertEqual(Author.objects.count(), 1)
++        remaining = Author.objects.get()
++        self.assertEqual(remaining.pk, a2.pk)
++        self.assertEqual(remaining.name, "Updated Author 2")
++
++    def test_edit_only_ignores_invalid_extra_forms(self):
++        """
++        Extra forms with missing required data should not block saving existing
++        objects when edit_only=True, since no new objects are ever created.
++        """
++        a = Author.objects.create(name="Author")
++        AuthorFormSet = modelformset_factory(
++            Author,
++            fields="__all__",
++            extra=2,
++            edit_only=True,
++        )
++        data = {
++            "form-TOTAL_FORMS": "3",
++            "form-INITIAL_FORMS": "1",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-id": str(a.pk),
++            "form-0-name": "Updated",
++            # Extra forms left blank; they would be invalid for creation, but
++            # must not cause any errors in edit_only mode.
++            "form-1-name": "",
++            "form-2-name": "",
++        }
++        formset = AuthorFormSet(data)
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++        a.refresh_from_db()
++        self.assertEqual(a.name, "Updated")
++        self.assertEqual(Author.objects.count(), 1)
++
++    def test_default_edit_only_is_false(self):
++        """
++        If edit_only is not supplied, new objects can be created as usual.
++        """
++        AuthorFormSet = modelformset_factory(Author, fields="__all__")
++        data = {
++            "form-TOTAL_FORMS": "1",
++            "form-INITIAL_FORMS": "0",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-name": "New Author",
++        }
++        formset = AuthorFormSet(data)
++        self.assertIs(formset.is_valid(), True)
++        self.assertEqual(Author.objects.count(), 0)
++        formset.save()
++        self.assertEqual(Author.objects.count(), 1)
++        self.assertEqual(Author.objects.get().name, "New Author")
++
++
++class EditOnlyInlineFormsetTests(TestCase):
++    def test_edit_only_inline_updates_existing_but_ignores_extra(self):
++        author = Author.objects.create(name="Author")
++        book = Book.objects.create(author=author, title="Original")
++        BookFormSet = inlineformset_factory(
++            Author,
++            Book,
++            fields="__all__",
++            can_delete=False,
++            extra=1,
++            edit_only=True,
++        )
++        data = {
++            "book_set-TOTAL_FORMS": "2",
++            "book_set-INITIAL_FORMS": "1",
++            "book_set-MAX_NUM_FORMS": "0",
++            "book_set-0-id": str(book.pk),
++            "book_set-0-title": "Updated",
++            "book_set-0-author": str(author.pk),
++            "book_set-1-title": "Should Not Be Created",
++            "book_set-1-author": str(author.pk),
++        }
++        formset = BookFormSet(data, instance=author)
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++        book.refresh_from_db()
++        self.assertEqual(book.title, "Updated")
++        # No new book created.
++        self.assertEqual(Book.objects.filter(author=author).count(), 1)
++
++    def test_edit_only_inline_does_not_create_with_only_extra_forms(self):
++        """
++        With edit_only=True, related objects are not created from extra inline forms.
++        """
++        author = Author.objects.create(name="Author")
++        BookFormSet = inlineformset_factory(
++            Author,
++            Book,
++            fields="__all__",
++            extra=2,
++            can_delete=False,
++            edit_only=True,
++        )
++        data = {
++            "book_set-TOTAL_FORMS": "2",
++            "book_set-INITIAL_FORMS": "0",
++            "book_set-MAX_NUM_FORMS": "0",
++            "book_set-0-title": "New Book 1",
++            "book_set-0-author": str(author.pk),
++            "book_set-1-title": "New Book 2",
++            "book_set-1-author": str(author.pk),
++        }
++        formset = BookFormSet(data, instance=author)
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++        self.assertEqual(Book.objects.filter(author=author).count(), 0)
++
++    def test_edit_only_inline_with_can_delete(self):
++        """
++        edit_only inline formsets should allow deleting existing related objects but
++        not creating new ones.
++        """
++        author = Author.objects.create(name="Author")
++        b1 = Book.objects.create(author=author, title="Book 1")
++        b2 = Book.objects.create(author=author, title="Book 2")
++        BookFormSet = inlineformset_factory(
++            Author,
++            Book,
++            fields="__all__",
++            can_delete=True,
++            extra=1,
++            edit_only=True,
++        )
++        data = {
++            "book_set-TOTAL_FORMS": "3",
++            "book_set-INITIAL_FORMS": "2",
++            "book_set-MAX_NUM_FORMS": "0",
++            "book_set-0-id": str(b1.pk),
++            "book_set-0-title": "Book 1",
++            "book_set-0-author": str(author.pk),
++            "book_set-0-DELETE": "on",
++            "book_set-1-id": str(b2.pk),
++            "book_set-1-title": "Updated Book 2",
++            "book_set-1-author": str(author.pk),
++            "book_set-2-title": "Should Not Be Created",
++            "book_set-2-author": str(author.pk),
++        }
++        formset = BookFormSet(data, instance=author)
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++        books = list(Book.objects.filter(author=author))
++        self.assertEqual(len(books), 1)
++        self.assertEqual(books[0].pk, b2.pk)
++        self.assertEqual(books[0].title, "Updated Book 2")
++
++    def test_edit_only_inline_ignores_invalid_extra_forms(self):
++        """
++        Invalid extra inline forms (missing required fields) should not prevent
++        updating existing objects when edit_only=True.
++        """
++        author = Author.objects.create(name="Author")
++        book = Book.objects.create(author=author, title="Original")
++        BookFormSet = inlineformset_factory(
++            Author,
++            Book,
++            fields="__all__",
++            extra=2,
++            can_delete=False,
++            edit_only=True,
++        )
++        data = {
++            "book_set-TOTAL_FORMS": "3",
++            "book_set-INITIAL_FORMS": "1",
++            "book_set-MAX_NUM_FORMS": "0",
++            "book_set-0-id": str(book.pk),
++            "book_set-0-title": "Updated",
++            "book_set-0-author": str(author.pk),
++            # Extra forms missing required title.
++            "book_set-1-title": "",
++            "book_set-1-author": str(author.pk),
++            "book_set-2-title": "",
++            "book_set-2-author": str(author.pk),
++        }
++        formset = BookFormSet(data, instance=author)
++        self.assertIs(formset.is_valid(), True)
++        formset.save()
++        book.refresh_from_db()
++        self.assertEqual(book.title, "Updated")
++        self.assertEqual(Book.objects.filter(author=author).count(), 1)
++
++
++class InlineUniqueFKMaxNumTests(TestCase):
++    def test_unique_fk_sets_max_num_one(self):
++        from .models import Owner, OwnerProfile
++        FormSet = inlineformset_factory(Owner, OwnerProfile, fields="__all__", edit_only=True)
++        # Unique FK should enforce max_num=1.
++        self.assertEqual(FormSet.max_num, 1)
++
++
++class EditOnlyCommitFalseModelFormsetTests(TestCase):
++    def test_edit_only_save_commit_false_returns_no_new_objects(self):
++        """
++        When edit_only=True, save(commit=False) should not construct or return
++        new objects from extra forms.
++        """
++        AuthorFormSet = modelformset_factory(Author, fields="__all__", edit_only=True, extra=2)
++        data = {
++            "form-TOTAL_FORMS": "2",
++            "form-INITIAL_FORMS": "0",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0-name": "New 1",
++            "form-1-name": "New 2",
++        }
++        formset = AuthorFormSet(data)
++        self.assertIs(formset.is_valid(), True)
++        result = formset.save(commit=False)
++        # No instances should be constructed/returned.
++        self.assertEqual(result, [])
++        # And nothing should be persisted.
++        self.assertEqual(Author.objects.count(), 0)
++
++
++class EditOnlyCommitFalseInlineFormsetTests(TestCase):
++    def test_edit_only_inline_save_commit_false_returns_no_new_objects(self):
++        """
++        With edit_only=True, inline formsets should not construct or return new
++        related objects when save(commit=False) is used.
++        """
++        author = Author.objects.create(name="Author")
++        BookFormSet = inlineformset_factory(
++            Author,
++            Book,
++            fields="__all__",
++            extra=2,
++            can_delete=False,
++            edit_only=True,
++        )
++        data = {
++            "book_set-TOTAL_FORMS": "2",
++            "book_set-INITIAL_FORMS": "0",
++            "book_set-MAX_NUM_FORMS": "0",
++            "book_set-0-title": "New Book 1",
++            "book_set-0-author": str(author.pk),
++            "book_set-1-title": "New Book 2",
++            "book_set-1-author": str(author.pk),
++        }
++        formset = BookFormSet(data, instance=author)
++        self.assertIs(formset.is_valid(), True)
++        result = formset.save(commit=False)
++        # No instances should be constructed/returned.
++        self.assertEqual(result, [])
++        # And nothing should be persisted.
++        self.assertEqual(Book.objects.filter(author=author).count(), 0)

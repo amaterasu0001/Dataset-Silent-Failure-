@@ -1,0 +1,132 @@
+diff --git a/astropy/io/fits/tests/test_diff_vla.py b/astropy/io/fits/tests/test_diff_vla.py
+new file mode 100644
+index 000000000..47053aefb
+--- /dev/null
++++ b/astropy/io/fits/tests/test_diff_vla.py
+@@ -0,0 +1,126 @@
++import numpy as np
++import pytest
++
++from astropy.io import fits
++from astropy.io.fits.diff import FITSDiff, TableDataDiff
++from astropy.io.fits import Column, BinTableHDU
++
++
++def test_fitsdiff_identical_qd_self(tmp_path):
++    # Reproduce the issue described: comparing a file with a QD VLA column to itself
++    # should be identical (no false differences).
++    col = Column("a", format="QD", array=[[0.0], [0.0, 0.0], [], [1.0, 2.0]])
++    hdu = BinTableHDU.from_columns([col])
++    fn = tmp_path / "qd_self.fits"
++    hdu.writeto(fn, overwrite=True)
++
++    # Compare filenames
++    diff1 = FITSDiff(str(fn), str(fn))
++    assert diff1.identical
++    # Compare opened HDUs as well
++    with fits.open(fn) as hdula, fits.open(fn) as hdulb:
++        diff2 = FITSDiff(hdula, hdulb)
++        assert diff2.identical
++
++
++def test_tabledatadiff_qj_identical_and_diff():
++    # QJ variable-length integer arrays: identical then introduce a difference
++    ca = Column("K", format="QJ", array=[[0, 1], [2, 4], []])
++    ta = BinTableHDU.from_columns([ca])
++
++    cb_ident = Column("K", format="QJ", array=[[0, 1], [2, 4], []])
++    tb_ident = BinTableHDU.from_columns([cb_ident])
++
++    diff_ident = TableDataDiff(ta.data, tb_ident.data)
++    assert diff_ident.identical
++    assert diff_ident.diff_total == 0
++
++    cb_diff = Column("K", format="QJ", array=[[0, 1], [2, 5], []])
++    tb_diff = BinTableHDU.from_columns([cb_diff])
++
++    diff = TableDataDiff(ta.data, tb_diff.data, numdiffs=10)
++    assert not diff.identical
++    # For VLA P/Q handling, differences are counted per row for that column
++    assert diff.diff_total == 1
++    # Ensure we captured that row 1 differs and values match
++    assert diff.diff_values[0][0] == ("K", 1)
++    assert np.array_equal(diff.diff_values[0][1][0], np.array([2, 4]))
++    assert np.array_equal(diff.diff_values[0][1][1], np.array([2, 5]))
++
++
++def test_tabledatadiff_qd_tolerance():
++    # QD variable-length float arrays: verify tolerance handling (rtol/atol)
++    ca = Column("F", format="QD", array=[[1.0], [1.0, 2.0]])
++    ta = BinTableHDU.from_columns([ca])
++
++    eps = 1e-8
++    cb_close = Column("F", format="QD", array=[[1.0 + eps], [1.0, 2.0 + eps]])
++    tb_close = BinTableHDU.from_columns([cb_close])
++
++    # With zero tolerances, should detect differences
++    diff_strict = TableDataDiff(ta.data, tb_close.data, rtol=0.0, atol=0.0)
++    assert not diff_strict.identical
++    # With reasonable tolerance, should be identical
++    diff_tol = TableDataDiff(ta.data, tb_close.data, rtol=1e-6, atol=0.0)
++    assert diff_tol.identical
++
++
++def test_fitsdiff_identical_qj_self_with_ragged_rows(tmp_path):
++    # QJ ragged rows including empty arrays should compare identical to itself
++    col = Column("arr", format="QJ", array=[[0, 1, 2], [], [3], [4, 5]])
++    hdu = BinTableHDU.from_columns([col])
++    fn = tmp_path / "qj_self.fits"
++    hdu.writeto(fn, overwrite=True)
++
++    diff = FITSDiff(str(fn), str(fn))
++    assert diff.identical
++    rep = diff.report()
++    assert "Data contains differences" not in rep
++
++
++def test_mixed_p_and_q_fixed_length_identical_and_diff():
++    # Mix of P and Q with fixed-size element shape (e.g., (2))
++    cP_a = Column("Pcol", format="PI(2)", array=[[0, 1], [2, 3]])
++    cQ_a = Column("Qcol", format="QJ(2)", array=[[10, 11], [12, 13]])
++    ta = BinTableHDU.from_columns([cP_a, cQ_a])
++
++    cP_b_ident = Column("Pcol", format="PI(2)", array=[[0, 1], [2, 3]])
++    cQ_b_ident = Column("Qcol", format="QJ(2)", array=[[10, 11], [12, 13]])
++    tb_ident = BinTableHDU.from_columns([cP_b_ident, cQ_b_ident])
++
++    diff_ident = TableDataDiff(ta.data, tb_ident.data)
++    assert diff_ident.identical
++
++    # Introduce differences in both columns; each column differs at both rows,
++    # so the total row-differences should sum to 4 (2 rows x 2 columns).
++    cP_b_diff = Column("Pcol", format="PI(2)", array=[[0, 2], [3, 4]])
++    cQ_b_diff = Column("Qcol", format="QJ(2)", array=[[10, 12], [12, 14]])
++    tb_diff = BinTableHDU.from_columns([cP_b_diff, cQ_b_diff])
++
++    diff = TableDataDiff(ta.data, tb_diff.data, numdiffs=10)
++    assert not diff.identical
++    assert diff.diff_total == 4
++def test_tabledatadiff_left_right_only_columns_order_and_names():
++    # Create tables with columns unique to each side to exercise left/right-only loops.
++    # Include a common column with case variations to ensure case-insensitive matching.
++    c_common_a = Column("Foo", format="QJ", array=[[1, 2], [3]])
++    c_left1 = Column("Left1", format="QD", array=[[0.0], [1.0, 2.0]])
++    c_left2 = Column("left2", format="PI(2)", array=[[0, 1], [2, 3]])
++    ta = BinTableHDU.from_columns([c_common_a, c_left1, c_left2])
++
++    c_common_b = Column("foo", format="QJ", array=[[1, 2], [3]])  # same data, different case
++    c_right1 = Column("Right1", format="QD", array=[[0.0], [1.0, 2.0]])
++    c_right2 = Column("RIGHT2", format="PI(2)", array=[[0, 1], [2, 3]])
++    tb = BinTableHDU.from_columns([c_common_b, c_right1, c_right2])
++
++    diff = TableDataDiff(ta.data, tb.data)
++
++    # Should not be identical because of differing column sets
++    assert not diff.identical
++
++    # Verify left-only and right-only column names are captured (case preserved), without enforcing order
++    assert set(diff.diff_column_names[0]) == {"Left1", "left2"}
++    assert set(diff.diff_column_names[1]) == {"Right1", "RIGHT2"}
++
++    # Ensure there is exactly one common column
++    assert len(diff.common_columns) == 1

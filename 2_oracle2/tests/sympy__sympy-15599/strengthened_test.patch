@@ -1,0 +1,213 @@
+diff --git a/sympy/core/tests/test_mod_issue15493_extended.py b/sympy/core/tests/test_mod_issue15493_extended.py
+new file mode 100644
+index 000000000..3890a0b51
+--- /dev/null
++++ b/sympy/core/tests/test_mod_issue15493_extended.py
+@@ -0,0 +1,207 @@
++from sympy import symbols, Symbol, Mod, S, Integer, sympify
++
++def test_mod_linear_integer_factor_reduction_basic():
++    i = Symbol('i', integer=True)
++    # Core issue: Mod(3*i, 2) == Mod(i, 2)
++    assert Mod(3*i, 2) == Mod(i, 2)
++    # More odd multipliers with modulus 2
++    assert Mod(5*i, 2) == Mod(i, 2)
++    assert Mod(7*i, 2) == Mod(i, 2)
++    # Even multiplier with modulus 2 goes to 0
++    assert Mod(2*i, 2) == 0
++    assert Mod(8*i, 2) == 0
++
++def test_mod_integer_constant_factors_mod4():
++    i = Symbol('i', integer=True)
++    # Even modulus, strip even factors from coefficient modulo 4
++    assert Mod(8*i, 4) == 0
++    assert Mod(4*i, 4) == 0
++    # Mixed coefficient reduces mod 4
++    assert Mod(6*i, 4) == Mod(2*i, 4)
++    assert Mod(14*i, 4) == Mod(2*i, 4)
++    # When coefficient is divisible by modulus the Mod is 0
++    for k in [4, 8, 12, 20]:
++        assert Mod(k*i, 4) == 0
++
++def test_mod_negative_coefficients_positive_modulus_two():
++    i = Symbol('i', integer=True)
++    # Negative coefficient with modulus 2: -1 == 1 mod 2
++    assert Mod(-3*i, 2) == Mod(i, 2)
++    assert Mod(-5*i, 2) == Mod(i, 2)
++
++def test_mod_mixed_products_with_symbols():
++    i, x = symbols('i x', integer=True)
++    # Only integer factors should be reduced modulo q when q is integer
++    # Example: 6*i*x mod 4 → (6 mod 4)*i*x = 2*i*x under the product before final Mod grouping
++    # Final expected: Mod(6*i*x, 4) equals Mod(2*i*x, 4)
++    assert Mod(6*i*x, 4) == Mod(2*i*x, 4)
++    # If integer factor reduces to 0, overall becomes 0
++    assert Mod(4*i*x, 4) == 0
++
++def test_mod_with_rational_like_expressions():
++    i, j = symbols('i j', integer=True, positive=True)
++    # From original patch example
++    assert Mod(8*i/j, 4) == 4*Mod(2*i/j, 1)
++
++def test_mod_number_number_path_and_integer_types():
++    # p and q both numbers
++    assert Mod(7, 3) == 1
++    assert Mod(Integer(7), Integer(3)) == 1
++    # Very large integers should be handled (exercise integer_types path and % operation)
++    big = Integer(10)**50 + 123456789
++    assert Mod(big, 97) == big % 97
++
++def test_mod_simple_combinations():
++    i = Symbol('i', integer=True)
++    # Evaluate something simpler to ensure correctness is maintained
++    assert Mod(2*(3*i), 2) == 0
++    # Sum of multiples: 2*i + 6*i = 8*i, mod 4 -> 0
++    assert Mod(2*i + 6*i, 4) == 0
++
++def test_mod_nested_and_rewriting_sanity():
++    i = Symbol('i', integer=True)
++    # Nested Mod inside product with integer modulus
++    assert Mod(Mod(3*i, 2)*4, 2) == 0
++    # Combining non-mod and mod factors: ensure it reduces properly
++    assert Mod((3*i)*(5), 2) == Mod(i, 2)
++
++def test_sympify_examples_from_issue():
++    expr = sympify("3*k%2")
++    assert expr.func.__name__ == "Mod"
++    assert expr.args[1] == 2
++    # The expression should simplify to Mod(k, 2) semantically (no residual factor 3)
++    k = next(iter(expr.free_symbols))
++    assert expr == Mod(k, 2)
++
++
++def test_zero_multiplier():
++    i = Symbol('i', integer=True)
++    assert Mod(0*i, 2) == 0
++
++def test_eval_mod_dispatch_and_integer_types_and_sign_corrections():
++    # _eval_Mod should be used for Integers and Rationals via p._eval_Mod(q)
++    from sympy import Integer, Rational, Mod
++    # Integer % integer -> direct number path, but also exercises _eval_Mod
++    assert Mod(Integer(10), 3) == 1
++    # Rational with integer modulus triggers _eval_Mod on Rational
++    assert Mod(Rational(7, 3), 2) == Rational(1, 3)
++
++    # Exercise integer_types floor div path and sign correction:
++    # Here p=7, q=3 -> d = floor(7/3)=2, rv=7-2*3=1, (rv*q)=3 > 0 so no adjust
++    assert Mod(7, 3) == 1
++    # p=-7, q=3 -> d=floor(-7/3)=-3, rv=-7 - (-3)*3 = 2, rv*q=6>0 no adjust -> 2
++    assert Mod(-7, 3) == 2
++    # p=7, q=-3 -> floor(7/(-3)) = -3, rv = 7 - (-3)*(-3) = 7 - 9 = -2, rv*q = 6>0 -> -2
++    # But SymPy canonicalizes modulus to positive where appropriate; compare to expected numeric % in Python
++    assert Mod(7, -3) == 7 % -3
++    # p=-7, q=-3 -> floor(-7/-3)=2, rv = -7 - 2*(-3) = -1, rv*q = 3 > 0 -> -1
++    assert Mod(-7, -3) == -7 % -3
++
++def test_add_with_mixed_mod_terms_distribution_and_merging():
++    from sympy import symbols, Mod
++    x, y = symbols('x y', integer=True)
++    # Merge Mod terms with same modulus within Add: Mod(x, 5) + Mod(y, 5) -> Mod(x+y, 5)
++    expr = Mod(x, 5) + Mod(y, 5)
++    m = Mod(expr, 5)
++    # Should distribute and merge to a single Mod on x+y
++    assert m == Mod(x + y, 5)
++    # If there are non-Mod terms plus Mod terms of same modulus, they should combine inside Mod
++    expr2 = x + Mod(y, 5)
++    assert Mod(expr2, 5) == Mod(x + y, 5)
++
++def test_mul_with_mixed_mod_terms_distribution_and_merging():
++    from sympy import symbols, Mod
++    a, b = symbols('a b', integer=True)
++    # Product with existing Mod terms of same modulus should combine multiplicatively
++    expr = Mod(a, 7) * Mod(b, 7)
++    # Mod(expr, 7) should reduce to Mod(a*b, 7)
++    assert Mod(expr, 7) == Mod(a*b, 7)
++    # Non-Mod factor times Mod of same modulus: factorizes out
++    assert Mod(3*Mod(a, 7), 7) == 3*Mod(a, 7)
++
++def test_add_recursive_application_prevents_growth():
++    from sympy import symbols, Mod
++    x, y = symbols('x y', integer=True)
++    # Ensure recursive mapping does not increase Mod count: applies Mod to args selectively
++    expr = (x + Mod(y, 9))
++    z = Mod(expr, 9)
++    # Should be Mod(x+y, 9) not nest Mods
++    assert z == Mod(x + y, 9)
++
++def test_gcd_extraction_and_sign_normalization():
++    from sympy import symbols, Mod
++    i = symbols('i', integer=True)
++    # Case where gcd is extracted from p and q; e.g., Mod(6*i, 9)
++    # gcd=3, should yield 3*Mod(2*i, 3)
++    assert Mod(6*i, 9) == 3*Mod(2*i, 3)
++    # With negative signs to hit sign flipping branch where G, p, q = [-i for ...]
++    assert Mod(-6*i, 9) == 3*Mod(-2*i, 3)
++    # Another where q divides coefficient completely leading to 0
++    assert Mod(12*i, 6) == 0
++
++
++def test_denest_mod_hierarchy():
++    from sympy import symbols, Mod
++    x = symbols('x', integer=True)
++    # Inner modulus smaller and same sign: outer Mod has no effect
++    assert Mod(Mod(x, 5), 10) == Mod(x, 5)
++
++
++def test_denest_mod_hierarchy_negative():
++    from sympy import symbols, Mod
++    x = symbols('x', integer=True)
++    # With positive inner modulus there is no simplification
++    assert Mod(-Mod(x, 5), 10) == Mod(-Mod(x, 5), 10)
++    # With negative inner modulus the branch returns p
++    assert Mod(-Mod(x, -5), 10) == -Mod(x, -5)
++
++
++def test_denest_mod_divisible():
++    from sympy import symbols, Mod
++    x = symbols('x', integer=True)
++    # Inner modulus divisible by outer: replace with Mod(x, outer)
++    assert Mod(Mod(x, 6), 3) == Mod(x, 3)
++
++
++def test_denest_mod_divisible_negative():
++    from sympy import symbols, Mod
++    x = symbols('x', integer=True)
++    # Divisible inner modulus: may canonicalize -x to 2*x mod 3
++    res = Mod(-Mod(x, 6), 3)
++    assert (res == Mod(-x, 3)) or (res == Mod(2*x, 3))
++
++
++def test_float_coeff_inside_and_g_movement():
++    from sympy import symbols, Mod
++    x, y = symbols('x y', integer=True)
++    # Case to exercise lines 184-187 and 204-205:
++    # cp=2.0, cq=1.0 -> r==0 so ok branch; then G==1.0 goes inside
++    e1 = Mod(2.0*x, 1.0*y)
++    # Semantically this should be equivalent to Mod(2.0*x, y)
++    assert e1 == Mod(2.0*x, y)
++
++    # Case to exercise 206-208: G as Mul with first arg 1.0 (e.g. G=1.0*y),
++    # which then moves 1.0 into p and keeps symbolic part outside.
++    # This reduces to 0 but still covers the path.
++    e2 = Mod(2.0*x*y, 1.0*y)
++    assert e2 == 0
++def test_mod_linear_integer_factor_reduction_negative_modulus():
++    i = Symbol('i', integer=True)
++    # With negative modulus, integer coefficient should be reduced modulo q
++    # 3 % -2 == -1 so Mod(3*i, -2) == Mod(-i, -2)
++    assert Mod(3*i, -2) == Mod(-i, -2)
++    # 5 % -2 == -1 similarly
++    assert Mod(5*i, -2) == Mod(-i, -2)
++def test_mod_integer_factor_reduction_odd_modulus():
++    from sympy import Symbol, symbols, Mod
++    i = Symbol('i', integer=True)
++    # For odd modulus q=3, integer factor should be reduced modulo q inside product
++    assert Mod(5*i, 3) == Mod(2*i, 3)
++    assert Mod(8*i, 3) == Mod(2*i, 3)
++
++    # Negative odd modulus: 5 % -3 == -1, so factor reduces to -1
++    assert Mod(5*i, -3) == Mod(-i, -3)
++
++    # Mixed product with another integer symbol under odd modulus
++    x = Symbol('x', integer=True)
++    assert Mod(5*i*x, 3) == Mod(2*i*x, 3)

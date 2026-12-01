@@ -1,0 +1,232 @@
+diff --git a/tests/ordering/test_groupby_meta_ordering.py b/tests/ordering/test_groupby_meta_ordering.py
+new file mode 100644
+index 0000000000..a5eeafab88
+--- /dev/null
++++ b/tests/ordering/test_groupby_meta_ordering.py
+@@ -0,0 +1,226 @@
++from datetime import datetime
++
++from django.db.models import Count
++from django.db.models.functions import Upper
++from django.test import TestCase
++
++from .models import Article, Author
++
++
++class GroupByMetaOrderingTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Authors for primary and second author roles.
++        cls.author_1 = Author.objects.create(name='Name 1')
++        cls.author_2 = Author.objects.create(name='Name 2')
++        cls.second_author_1 = Author.objects.create(name='Second 1')
++        cls.second_author_2 = Author.objects.create(name='Second 2')
++
++        # Create multiple articles with varying pub_date and headline so that
++        # default Meta.ordering (which includes -pub_date and headline, and
++        # related lookups on author__name and second_author__name) would
++        # incorrectly split GROUP BY if those were included.
++        cls.a1 = Article.objects.create(
++            headline='A1', pub_date=datetime(2005, 7, 26),
++            author=None, second_author=cls.second_author_1,
++        )
++        cls.a2 = Article.objects.create(
++            headline='A2', pub_date=datetime(2005, 7, 27),
++            author=cls.author_1, second_author=cls.second_author_2,
++        )
++        cls.a3 = Article.objects.create(
++            headline='A3', pub_date=datetime(2005, 7, 27),
++            author=cls.author_1, second_author=cls.second_author_1,
++        )
++        cls.a4 = Article.objects.create(
++            headline='A4', pub_date=datetime(2005, 7, 28),
++            author=cls.author_2, second_author=cls.second_author_2,
++        )
++        cls.a5 = Article.objects.create(
++            headline='A5', pub_date=datetime(2005, 7, 29),
++            author=cls.author_1, second_author=cls.second_author_1,
++        )
++        cls.a6 = Article.objects.create(
++            headline='A6', pub_date=datetime(2005, 7, 30),
++            author=None, second_author=None,
++        )
++
++    def test_group_by_author_counts(self):
++        # Group by author FK. Meta.ordering should not add unrelated fields
++        # (like headline/pub_date/related names) to GROUP BY and split counts.
++        rows = list(Article.objects.values('author').annotate(count=Count('id')))
++        self.assertCountEqual(rows, [
++            {'author': None, 'count': 2},
++            {'author': self.author_1.pk, 'count': 3},
++            {'author': self.author_2.pk, 'count': 1},
++        ])
++
++    def test_group_by_author_name_counts(self):
++        # Group by related author name. Ensure Meta.ordering doesn't interfere.
++        rows = list(Article.objects.values('author__name').annotate(count=Count('id')))
++        self.assertCountEqual(rows, [
++            {'author__name': None, 'count': 2},
++            {'author__name': 'Name 1', 'count': 3},
++            {'author__name': 'Name 2', 'count': 1},
++        ])
++
++    def test_group_by_author_having_gt_one(self):
++        # Use HAVING via filtering on an aggregate. Should return only authors
++        # with more than one article.
++        rows = list(
++            Article.objects.values('author').annotate(count=Count('id')).filter(count__gt=1)
++        )
++        self.assertCountEqual(rows, [
++            {'author': None, 'count': 2},
++            {'author': self.author_1.pk, 'count': 3},
++        ])
++
++    def test_group_by_multiple_fields(self):
++        # Group by multiple fields including headline to ensure correctness.
++        rows = list(Article.objects.values('author', 'headline').annotate(count=Count('id')))
++        # Check a few representative pairs to ensure no unintended splitting
++        # beyond the explicit grouping fields.
++        def find(author, headline):
++            for row in rows:
++                if row['author'] == author and row['headline'] == headline:
++                    return row['count']
++            return None
++
++        self.assertEqual(find(self.author_1.pk, 'A2'), 1)
++        self.assertEqual(find(self.author_1.pk, 'A3'), 1)
++        self.assertEqual(find(self.author_1.pk, 'A5'), 1)
++        self.assertEqual(find(self.author_2.pk, 'A4'), 1)
++        self.assertEqual(find(None, 'A1'), 1)
++        self.assertEqual(find(None, 'A6'), 1)
++
++    def test_group_by_second_author_counts(self):
++        # Group by second_author FK to ensure related-ordering expressions
++        # don't pollute GROUP BY.
++        rows = list(Article.objects.values('second_author').annotate(count=Count('id')))
++        self.assertCountEqual(rows, [
++            {'second_author': None, 'count': 1},
++            {'second_author': self.second_author_1.pk, 'count': 3},
++            {'second_author': self.second_author_2.pk, 'count': 2},
++        ])
++
++    def test_group_by_author_counts_order_by_none(self):
++        rows = list(Article.objects.order_by().values('author').annotate(count=Count('id')))
++        self.assertCountEqual(rows, [
++            {'author': None, 'count': 2},
++            {'author': self.author_1.pk, 'count': 3},
++            {'author': self.author_2.pk, 'count': 1},
++        ])
++
++    def test_group_by_author_counts_order_by_author(self):
++        # Ordering by the grouped field (reference to SELECT) should not
++        # modify GROUP BY and counts should remain the same.
++        rows = list(Article.objects.values('author').order_by('author').annotate(count=Count('id')))
++        self.assertCountEqual(rows, [
++            {'author': None, 'count': 2},
++            {'author': self.author_1.pk, 'count': 3},
++            {'author': self.author_2.pk, 'count': 1},
++        ])
++        rows_desc = list(Article.objects.values('author').order_by('-author').annotate(count=Count('id')))
++        self.assertCountEqual(rows_desc, [
++            {'author': None, 'count': 2},
++            {'author': self.author_1.pk, 'count': 3},
++            {'author': self.author_2.pk, 'count': 1},
++        ])
++
++    def test_group_by_annotated_expression_upper_author_name(self):
++        rows = list(
++            Article.objects.annotate(name_upper=Upper('author__name'))
++            .values('name_upper')
++            .annotate(count=Count('id'))
++        )
++        self.assertCountEqual(rows, [
++            {'name_upper': None, 'count': 2},
++            {'name_upper': 'NAME 1', 'count': 3},
++            {'name_upper': 'NAME 2', 'count': 1},
++        ])
++
++    def test_group_by_author_counts_using_count_on_author(self):
++        # Using Count('author') groups and counts rows per author, counting non-NULLs.
++        rows = list(Article.objects.values('author').annotate(count=Count('author')))
++        self.assertCountEqual(rows, [
++            {'author': None, 'count': 0},
++            {'author': self.author_1.pk, 'count': 3},
++            {'author': self.author_2.pk, 'count': 1},
++        ])
++    def test_having_on_annotation_adds_group_by_cols(self):
++        """
++        Filtering on a non-aggregate annotation in an aggregated query
++        produces a HAVING clause whose expressions must be added to GROUP BY.
++        This exercises adding having_group_by expressions in the compiler.
++        """
++        qs = (
++            Article.objects
++            .annotate(name_upper=Upper('author__name'))
++            .values('author')
++            .annotate(count=Count('id'))
++            .filter(name_upper__isnull=False, count__gte=1)
++        )
++        rows = list(qs)
++        self.assertCountEqual(rows, [
++            {'author': self.author_1.pk, 'count': 3},
++            {'author': self.author_2.pk, 'count': 1},
++        ])
++    def test_group_by_resolves_string_references_in_group_by(self):
++        """
++        Force query.group_by to contain string references to ensure
++        compiler resolves them via query.resolve_ref(expr).
++        """
++        qs = Article.objects.values('author').annotate(c=Count('id'))
++        # Overwrite the internal group_by with string references.
++        qs.query.group_by = ['author']
++        # Execute query to trigger SQL compilation, which should resolve refs.
++        rows = list(qs)
++        # Sanity check results remain correct with counts included.
++        self.assertCountEqual(rows, [
++            {'author': None, 'c': 2},
++            {'author': self.author_1.pk, 'c': 3},
++            {'author': self.author_2.pk, 'c': 1},
++        ])
++
++    def test_having_on_non_aggregate_annotation_adds_group_by_cols(self):
++        """
++        Filtering on a non-aggregate annotation in an aggregated query
++        produces a HAVING clause whose expressions must be added to GROUP BY.
++        This exercises adding having_group_by expressions in the compiler.
++        """
++        qs = (
++            Article.objects
++            .annotate(name_upper=Upper('author__name'))
++            .values('author')
++            .annotate(count=Count('id'))
++            .filter(name_upper__isnull=False, count__gte=1)
++        )
++        rows = list(qs)
++        self.assertCountEqual(rows, [
++            {'author': self.author_1.pk, 'count': 3},
++            {'author': self.author_2.pk, 'count': 1},
++        ])
++    def test_order_by_non_selected_field_splits_grouping(self):
++        """
++        Explicit order_by on a non-selected, non-ref field should contribute
++        its group-by columns to GROUP BY. This results in splitting aggregation
++        per distinct values of that ordered field within each group.
++        """
++        rows = list(
++            Article.objects
++            .values('author')
++            .annotate(count=Count('id'))
++            .order_by('headline')
++        )
++        # There are 6 articles with unique headlines, so grouping by (author, headline)
++        # should produce 6 rows total even though only 'author' is selected.
++        self.assertEqual(len(rows), 6)
++        # Summing counts per author should match the original per-author totals.
++        totals = {}
++        for row in rows:
++            totals[row['author']] = totals.get(row['author'], 0) + row['count']
++        self.assertDictEqual(totals, {
++            None: 2,
++            self.author_1.pk: 3,
++            self.author_2.pk: 1,
++        })

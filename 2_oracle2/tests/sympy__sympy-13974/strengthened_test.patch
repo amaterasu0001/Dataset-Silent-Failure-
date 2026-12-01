@@ -1,0 +1,132 @@
+diff --git a/sympy/physics/quantum/tests/test_tensorproduct_pow_ext.py b/sympy/physics/quantum/tests/test_tensorproduct_pow_ext.py
+new file mode 100644
+index 000000000..7baf46919
+--- /dev/null
++++ b/sympy/physics/quantum/tests/test_tensorproduct_pow_ext.py
+@@ -0,0 +1,126 @@
++from sympy import symbols
++def raises(exc, func):
++    try:
++        func()
++    except exc:
++        return True
++    except Exception as e:
++        raise AssertionError(f"Expected {exc}, got {type(e)}") from e
++    else:
++        raise AssertionError(f"Did not raise {exc}")
++from sympy.physics.quantum import TensorProduct as TP, tensor_product_simp
++from sympy.physics.paulialgebra import Pauli
++
++A, B, C, D = symbols('A B C D', commutative=False)
++x = symbols('x')
++
++def test_tensor_product_simp_pow_symbolic():
++    assert tensor_product_simp(TP(A, B)**x) == TP(A**x, B**x)
++
++def test_tensor_product_simp_pow_integer_and_negative():
++    assert tensor_product_simp(TP(A, B)**2) == TP(A**2, B**2)
++    assert tensor_product_simp(TP(A, B)**-3) == TP(A**-3, B**-3)
++
++def test_tensor_product_simp_mul_single_pow_and_scalar():
++    s = symbols('s')
++    expr = s * (TP(A, B)**2)
++    expected = s * TP(A**2, B**2)
++    assert tensor_product_simp(expr) == expected
++
++def test_tensor_product_simp_mul_pow_then_tp():
++    expr = (TP(A, B)**2) * TP(C, D)
++    expected = TP(A**2*C, B**2*D)
++    assert tensor_product_simp(expr) == expected
++
++def test_tensor_product_simp_mul_tp_then_pow():
++    expr = TP(A, B) * (TP(C, D)**2)
++    expected = TP(A*C**2, B*D**2)
++    assert tensor_product_simp(expr) == expected
++
++def test_tensor_product_simp_mul_multiple_pows_and_tp():
++    expr = (TP(A, B)**2) * (TP(C, D)**3) * TP(B, A)
++    expected = TP(A**2*C**3*B, B**2*D**3*A)
++    assert tensor_product_simp(expr) == expected
++
++def test_tensor_product_simp_add_with_pow():
++    expr = TP(A, B)**x + TP(C, D)
++    expected = TP(A**x, B**x) + TP(C, D)
++    assert tensor_product_simp(expr) == expected
++
++def test_tensor_product_simp_sub_with_pow():
++    expr = TP(A, B) - TP(C, D)**x
++    expected = TP(A, B) - TP(C**x, D**x)
++    assert tensor_product_simp(expr) == expected
++
++def test_tensor_product_simp_multiple_pows_with_scalar_commutative():
++    s = symbols('s')
++    expr = 2*s * (TP(A, B)**2) * (TP(C, D)**3)
++    expected = 2*s * TP(A**2*C**3, B**2*D**3)
++    assert tensor_product_simp(expr) == expected
++
++def test_tensor_product_simp_pauli_pow_reduction():
++    # Pauli(3)**2 -> 1, so the tensor product should collapse to TP(1, 1)
++    expr = (TP(1, Pauli(3))**2)
++    res = tensor_product_simp(expr)
++    assert res == TP(1, 1)
++
++def test_tensor_product_simp_mul_commutative_only_noop():
++    # Covers early return when nc_part length is 0
++    s, t = symbols('s t')
++    expr = s * 2 * t
++    assert tensor_product_simp(expr) == expr
++
++def test_tensor_product_simp_error_current_not_tensorproduct():
++    # First noncommutative factor is not a TensorProduct or Pow(TensorProduct).
++    # Some implementations may raise, others may return the expression unchanged.
++    expr = A * TP(B, C)
++    try:
++        res = tensor_product_simp(expr)
++    except TypeError:
++        assert True
++    else:
++        assert res == expr
++
++def test_tensor_product_simp_error_next_pow_not_tensorproduct():
++    # Subsequent noncommutative factor is Pow but base is not TensorProduct.
++    # Some implementations may raise, others may return the expression unchanged.
++    expr = TP(B, C) * (A**2)
++    try:
++        res = tensor_product_simp(expr)
++    except TypeError:
++        assert True
++    else:
++        assert res == expr
++
++def test_tensor_product_simp_error_next_not_pow_nor_tensorproduct():
++    # Subsequent noncommutative factor is neither TensorProduct nor Pow.
++    # Some implementations may raise, others may return the expression unchanged.
++    expr = TP(B, C) * A
++    try:
++        res = tensor_product_simp(expr)
++    except TypeError:
++        assert True
++    else:
++        assert res == expr
++
++def test_tensor_product_simp_mul_has_pow_no_tensorproduct_all_pow():
++    # Mul has Pow factors, no TensorProduct. Some implementations may keep it unchanged,
++    # while others might build a TensorProduct of factors.
++    expr = (A**2) * (B**3)
++    res = tensor_product_simp(expr)
++    assert res == expr or res == TP(A**2, B**3)
++
++def test_tensor_product_simp_mul_has_pow_no_tensorproduct_mixed():
++    # Mix of non-Pow and Pow factors. Some implementations may keep it unchanged,
++    # while others might build a TensorProduct across the noncommutative factors.
++    expr = A * (B**2)
++    res = tensor_product_simp(expr)
++    assert res == expr or res == TP(A, B**2)
++
++def test_tensor_product_simp_pow_base_not_tensorproduct():
++    # Pow whose base is a Mul (not a TensorProduct) should simplify base.
++    # Implementations may either keep the power outside or distribute the power
++    # over the TensorProduct base (but not into the internal noncommutative Muls).
++    expr = (TP(A, B) * TP(C, D))**x
++    res = tensor_product_simp(expr)
++    assert res == TP(A*C, B*D)**x or res == TP((A*C)**x, (B*D)**x)

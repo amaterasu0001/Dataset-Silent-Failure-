@@ -1,0 +1,191 @@
+diff --git a/tests/serializers/test_m2m_select_related_manager.py b/tests/serializers/test_m2m_select_related_manager.py
+new file mode 100644
+index 0000000000..a90c128caa
+--- /dev/null
++++ b/tests/serializers/test_m2m_select_related_manager.py
+@@ -0,0 +1,185 @@
++from django.core import serializers
++from django.db import connection, models
++from django.test import TransactionTestCase as TestCase
++from django.test.utils import CaptureQueriesContext, isolate_apps
++
++
++@isolate_apps("serializers", attr_name="apps")
++class M2MSerializeSelectRelatedManagerTests(TestCase):
++    available_apps = ['serializers']
++
++    def _setup_models(self):
++        class TagMaster(models.Model):
++            name = models.CharField(max_length=120)
++
++            class Meta:
++                apps = self.apps
++                db_table = "serializers_m2m_sr_tagmaster"
++
++        class TagManager(models.Manager):
++            def get_queryset(self):
++                # The crux of the issue: select_related on a FK by default.
++                return super().get_queryset().select_related("master")
++
++        class Tag(models.Model):
++            name = models.CharField(max_length=120)
++            master = models.ForeignKey(TagMaster, models.SET_NULL, null=True)
++            objects = TagManager()
++
++            class Meta:
++                apps = self.apps
++                db_table = "serializers_m2m_sr_tag"
++
++        class Parent(models.Model):
++            name = models.CharField(max_length=120)
++            tags = models.ManyToManyField(Tag, blank=True)
++
++            class Meta:
++                apps = self.apps
++                db_table = "serializers_m2m_sr_parent"
++
++        return TagMaster, Tag, Parent
++
++    def _create_tables(self, TagMaster, Tag, Parent):
++        existing = set(connection.introspection.table_names())
++        with connection.schema_editor() as editor:
++            if TagMaster._meta.db_table not in existing:
++                editor.create_model(TagMaster)
++            if Tag._meta.db_table not in existing:
++                editor.create_model(Tag)
++            if Parent._meta.db_table not in existing:
++                editor.create_model(Parent)
++        # Clear any leftover data (since we're creating tables manually).
++        try:
++            # Delete in order to avoid FK issues.
++            Parent.objects.all().delete()
++            Tag.objects.all().delete()
++            TagMaster.objects.all().delete()
++        except Exception:
++            pass
++
++    def test_serialize_m2m_with_select_related_manager_no_error(self):
++        # Reproduce scenario and ensure no FieldError is raised.
++        TagMaster, Tag, Parent = self._setup_models()
++        self._create_tables(TagMaster, Tag, Parent)
++
++        master = TagMaster.objects.create(name="master")
++        tag = Tag.objects.create(name="tag", master=master)
++        parent = Parent.objects.create(name="parent")
++        parent.tags.add(tag)
++
++        # Test multiple serializer formats.
++        for fmt in ("json", "xml", "yaml", "jsonl"):
++            with self.subTest(format=fmt):
++                data = serializers.serialize(fmt, [parent])
++                self.assertTrue(data)
++                py = serializers.serialize("python", [parent])
++                self.assertEqual(len(py), 1)
++                fields = py[0]["fields"]
++                self.assertIn("tags", fields)
++                self.assertEqual(fields["tags"], [tag.pk])
++
++    def test_m2m_query_only_pk_selected_despite_manager_select_related(self):
++        # Ensure m2m fetching query doesn't select master_id.
++        TagMaster, Tag, Parent = self._setup_models()
++        self._create_tables(TagMaster, Tag, Parent)
++
++        master = TagMaster.objects.create(name="master")
++        tag = Tag.objects.create(name="tag", master=master)
++        parent = Parent.objects.create(name="parent")
++        parent.tags.add(tag)
++
++        with CaptureQueriesContext(connection) as ctx:
++            serializers.serialize("json", Parent.objects.all())
++
++        tag_table_snippet = "serializers_m2m_sr_tag"
++        m2m_queries = [q["sql"] for q in ctx if q.get("sql") and tag_table_snippet in q["sql"]]
++        self.assertTrue(m2m_queries, f"No m2m query found referencing {tag_table_snippet}.")
++        offending_columns = ("master_id",)
++        self.assertTrue(
++            all(col not in q for q in m2m_queries for col in offending_columns),
++            f"m2m query selected deferred/traversed fields: {m2m_queries}",
++        )
++
++    def test_serialize_with_prefetch_related_m2m(self):
++        # When m2m is prefetched, serialization should still succeed.
++        TagMaster, Tag, Parent = self._setup_models()
++        self._create_tables(TagMaster, Tag, Parent)
++
++        master = TagMaster.objects.create(name="master")
++        tag1 = Tag.objects.create(name="t1", master=master)
++        tag2 = Tag.objects.create(name="t2", master=master)
++        parent = Parent.objects.create(name="parent")
++        parent.tags.set([tag1, tag2])
++
++        qs = Parent.objects.prefetch_related("tags")
++        data = serializers.serialize("python", qs)
++        self.assertEqual(len(data), 1)
++        self.assertCountEqual(data[0]["fields"]["tags"], [tag1.pk, tag2.pk])
++
++    def test_serializer_m2m_queryset_select_related_arguments_preserved(self):
++        # Use a custom QuerySet to record select_related arguments applied during serialization.
++        TagMaster, Tag, Parent = self._setup_models()
++
++        class RecorderQuerySet(models.QuerySet):
++            sr_calls = []
++            def select_related(self, *fields):
++                RecorderQuerySet.sr_calls.append(fields)
++                return super().select_related(*fields)
++
++        RecorderManager = models.Manager.from_queryset(RecorderQuerySet)
++
++        class RecordingTagManager(RecorderManager):
++            def get_queryset(self):
++                # Keep manager's default select_related('master').
++                return super().get_queryset().select_related("master")
++
++        # Re-declare Tag with the recording manager bound to the same apps registry.
++        class RecordingTag(models.Model):
++            name = models.CharField(max_length=120)
++            master = models.ForeignKey(TagMaster, models.SET_NULL, null=True)
++            objects = RecordingTagManager()
++            class Meta:
++                apps = self.apps
++                db_table = "serializers_m2m_sr_tag_rec"
++
++        class RecordingParent(models.Model):
++            name = models.CharField(max_length=120)
++            tags = models.ManyToManyField(RecordingTag, blank=True)
++            class Meta:
++                apps = self.apps
++                db_table = "serializers_m2m_sr_parent_rec"
++
++        # Create tables for the recording models.
++        existing = set(connection.introspection.table_names())
++        with connection.schema_editor() as editor:
++            if TagMaster._meta.db_table not in existing:
++                editor.create_model(TagMaster)
++            if RecordingTag._meta.db_table not in existing:
++                editor.create_model(RecordingTag)
++            if RecordingParent._meta.db_table not in existing:
++                editor.create_model(RecordingParent)
++
++        # Clean up and create data.
++        RecordingParent.objects.all().delete()
++        RecordingTag.objects.all().delete()
++        TagMaster.objects.all().delete()
++
++        master = TagMaster.objects.create(name="master")
++        tag = RecordingTag.objects.create(name="tag", master=master)
++        parent = RecordingParent.objects.create(name="parent")
++        parent.tags.add(tag)
++
++        # Clear recorded calls and serialize.
++        RecorderQuerySet.sr_calls.clear()
++        serializers.serialize("json", RecordingParent.objects.all())
++
++        # Expect at least two select_related calls: one from manager ('master'), and one from serializer.
++        self.assertGreaterEqual(len(RecorderQuerySet.sr_calls), 2, RecorderQuerySet.sr_calls)
++        last_call = RecorderQuerySet.sr_calls[-1]
++        # Serializer may use select_related() or select_related(None) to avoid FieldError without relying on a specific implementation.
++        self.assertIn(
++            last_call,
++            (tuple(), (None,)),
++            f"Serializer should reset select_related; got {last_call} (calls={RecorderQuerySet.sr_calls})",
++        )

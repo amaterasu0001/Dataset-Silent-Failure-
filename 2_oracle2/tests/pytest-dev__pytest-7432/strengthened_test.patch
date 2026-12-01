@@ -1,0 +1,192 @@
+diff --git a/testing/test_skip_runxfail_location.py b/testing/test_skip_runxfail_location.py
+new file mode 100644
+index 000000000..66bab4a7f
+--- /dev/null
++++ b/testing/test_skip_runxfail_location.py
+@@ -0,0 +1,186 @@
++import pytest
++
++
++@pytest.mark.parametrize("cli", [["-rs"], ["-rs", "--runxfail"]])
++def test_skip_mark_location_consistent(testdir, cli):
++    testdir.makepyfile(
++        test_sample="""
++        import pytest
++        @pytest.mark.skip
++        def test_skip_location() -> None:
++            assert 0
++        """
++    )
++    result = testdir.runpytest(*cli)
++    result.stdout.fnmatch_lines(["SKIPPED [1] test_sample.py:2: unconditional skip"])
++    assert "src/_pytest/skipping.py:" not in result.stdout.str()
++    outcomes = result.parseoutcomes()
++    assert outcomes.get("skipped", 0) == 1
++
++
++@pytest.mark.parametrize("cli", [["-rs"], ["-rs", "--runxfail"]])
++def test_skipif_true_location_consistent(testdir, cli):
++    testdir.makepyfile(
++        test_sample="""
++        import pytest
++        @pytest.mark.skipif(True, reason="cond")
++        def test_skipif_true() -> None:
++            assert 0
++        """
++    )
++    result = testdir.runpytest(*cli)
++    result.stdout.fnmatch_lines(["SKIPPED [1] test_sample.py:2: cond"])
++    assert "src/_pytest/skipping.py:" not in result.stdout.str()
++    outcomes = result.parseoutcomes()
++    assert outcomes.get("skipped", 0) == 1
++
++
++@pytest.mark.parametrize("cli", [["-rs"], ["-rs", "--runxfail"]])
++def test_module_skip_mark_location_consistent(testdir, cli):
++    testdir.makepyfile(
++        test_sample="""
++        import pytest
++        pytestmark = pytest.mark.skip(reason="modskip")
++        def test_mod_skip() -> None:
++            assert 0
++        """
++    )
++    result = testdir.runpytest(*cli)
++    result.stdout.fnmatch_lines(["SKIPPED [1] test_sample.py: modskip"])
++    assert "src/_pytest/skipping.py:" not in result.stdout.str()
++    outcomes = result.parseoutcomes()
++    assert outcomes.get("skipped", 0) == 1
++
++
++@pytest.mark.parametrize("cli", [["-rs"], ["-rs", "--runxfail"]])
++def test_class_skip_mark_location_consistent(testdir, cli):
++    testdir.makepyfile(
++        test_sample="""
++        import pytest
++        class TestClass:
++            pytestmark = pytest.mark.skip(reason="classskip")
++            def test_in_class(self):
++                assert 0
++        """
++    )
++    result = testdir.runpytest(*cli)
++    result.stdout.fnmatch_lines(["SKIPPED [1] test_sample.py: classskip"])
++    assert "src/_pytest/skipping.py:" not in result.stdout.str()
++    outcomes = result.parseoutcomes()
++    assert outcomes.get("skipped", 0) == 1
++
++
++@pytest.mark.parametrize("cli", [["-rs"], ["-rs", "--runxfail"]])
++def test_runtime_skip_call_site_location_consistent(testdir, cli):
++    testdir.makepyfile(
++        test_sample="""
++        import pytest
++        def test_runtime_skip():
++            pytest.skip("called")
++            assert False
++        """
++    )
++    result = testdir.runpytest(*cli)
++    result.stdout.fnmatch_lines(["SKIPPED [1] test_sample.py:3: called"])
++    assert "src/_pytest/skipping.py:" not in result.stdout.str()
++    outcomes = result.parseoutcomes()
++    assert outcomes.get("skipped", 0) == 1
++
++
++@pytest.mark.parametrize("cli", [["-rs"], ["-rs", "--runxfail"]])
++def test_combined_skip_and_xfail_mark(testdir, cli):
++    testdir.makepyfile(
++        test_sample="""
++        import pytest
++        @pytest.mark.skip
++        @pytest.mark.xfail(reason="xf")
++        def test_both_marks() -> None:
++            assert 0
++        """
++    )
++    result = testdir.runpytest(*cli)
++    result.stdout.fnmatch_lines(["SKIPPED [1] test_sample.py:2: unconditional skip"])
++    assert "src/_pytest/skipping.py:" not in result.stdout.str()
++    assert "XFAIL" not in result.stdout.str()
++    assert "XPASS" not in result.stdout.str()
++    outcomes = result.parseoutcomes()
++    assert outcomes.get("skipped", 0) == 1
++
++
++@pytest.mark.parametrize("cli", [["-rs"], ["-rs", "--runxfail"]])
++def test_parametrized_skip_mark_location_consistent(testdir, cli):
++    testdir.makepyfile(
++        test_sample="""
++        import pytest
++        @pytest.mark.parametrize(
++            "x",
++            [pytest.param(1, marks=pytest.mark.skip(reason="p"))],
++        )
++        def test_param(x):
++            assert x
++        """
++    )
++    result = testdir.runpytest(*cli)
++    result.stdout.fnmatch_lines(["SKIPPED [1] test_sample.py:2: p"])
++    assert "src/_pytest/skipping.py:" not in result.stdout.str()
++    outcomes = result.parseoutcomes()
++    assert outcomes.get("skipped", 0) == 1
++
++@pytest.mark.parametrize("cli", [["-rs"], ["-rs", "--runxfail"]])
++
++def test_skip_mark_location_rewrite_even_if_store_key_missing(testdir, cli):
++
++    # Simulate a plugin that removes skipped_by_mark_key before makereport,
++
++    # exercising the default value path in the rewriting condition.
++
++    testdir.makeconftest(
++
++        """
++
++from _pytest.config import hookimpl
++import _pytest.skipping as skl
++@hookimpl(tryfirst=True, hookwrapper=True)
++def pytest_runtest_makereport(item, call):
++    # Remove the key to simulate missing-key scenario.
++    try:
++        del item._store[skl.skipped_by_mark_key]
++    except KeyError:
++        pass
++    yield
++
++        """
++
++    )
++
++    testdir.makepyfile(
++
++        test_sample="""
++
++        import pytest
++
++        @pytest.mark.skip
++
++        def test_skip_location_missing_key() -> None:
++
++            assert 0
++
++        """
++
++    )
++
++    result = testdir.runpytest(*cli)
++
++    # With correct behavior, even if the key is missing, location is rewritten
++
++    # to the item definition, not the internal skipping.py.
++
++    result.stdout.fnmatch_lines(["SKIPPED [1] test_sample.py:3: unconditional skip"])
++
++    assert "src/_pytest/skipping.py:" not in result.stdout.str()
++
++    outcomes = result.parseoutcomes()
++
++    assert outcomes.get("skipped", 0) == 1
++
++

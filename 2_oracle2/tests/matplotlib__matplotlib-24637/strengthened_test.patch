@@ -1,0 +1,142 @@
+diff --git a/lib/matplotlib/tests/test_backend_svg_annotationbbox_gid.py b/lib/matplotlib/tests/test_backend_svg_annotationbbox_gid.py
+new file mode 100644
+index 0000000000..a277467b01
+--- /dev/null
++++ b/lib/matplotlib/tests/test_backend_svg_annotationbbox_gid.py
+@@ -0,0 +1,136 @@
++
++import numpy as np
++import matplotlib.pyplot as plt
++from io import BytesIO
++from matplotlib.offsetbox import OffsetImage, AnnotationBbox
++import xml.etree.ElementTree as ET
++
++
++def _svg_from_fig(fig):
++    with BytesIO() as fd:
++        fig.savefig(fd, format="svg")
++        return fd.getvalue().decode("utf-8")
++
++
++def _collect_ids(svg_str):
++    root = ET.fromstring(svg_str)
++    ids = []
++    for el in root.iter():
++        val = el.attrib.get("id")
++        if val is not None:
++            ids.append(val)
++    return ids
++
++
++def _root(svg_str):
++    return ET.fromstring(svg_str)
++
++
++def _find_element_by_id(root, id_value):
++    for el in root.iter():
++        if el.attrib.get("id") == id_value:
++            return el
++    return None
++
++
++def _local_name(tag):
++    return tag.split('}')[-1] if isinstance(tag, str) else tag
++
++
++def _element_has_descendant_with_tag(element, tag_name):
++    for el in element.iter():
++        if _local_name(el.tag) == tag_name:
++            return True
++    return False
++
++
++def _count_tag_in_svg(root, tag_name):
++    return sum(1 for el in root.iter() if _local_name(el.tag) == tag_name)
++
++
++def test_annotationbbox_gid_simple_no_arrow():
++    fig, ax = plt.subplots()
++    arr_img = np.ones((8, 8))
++    imagebox = OffsetImage(arr_img, zoom=1.0)
++    imagebox.image.axes = ax
++
++    ab = AnnotationBbox(imagebox, (0.5, 0.5))
++    ab.set_gid("gid_simple_no_arrow")
++    ax.add_artist(ab)
++
++    svg = _svg_from_fig(fig)
++    ids = _collect_ids(svg)
++    assert "gid_simple_no_arrow" in ids
++    assert ids.count("gid_simple_no_arrow") == 1
++
++    root = _root(svg)
++    gid_group = _find_element_by_id(root, "gid_simple_no_arrow")
++    assert gid_group is not None, "gid group should exist in SVG"
++
++    assert _element_has_descendant_with_tag(gid_group, "image"), "AnnotationBbox gid must wrap the image element"
++    assert _count_tag_in_svg(root, "image") == 1
++
++
++def test_annotationbbox_gid_with_arrow():
++    fig, ax = plt.subplots()
++    arr_img = np.ones((16, 16))
++    imagebox = OffsetImage(arr_img, zoom=0.5)
++    imagebox.image.axes = ax
++
++    ab = AnnotationBbox(
++        imagebox,
++        (0.3, 0.55),
++        xybox=(120.0, -80.0),
++        xycoords="data",
++        boxcoords="offset points",
++        pad=0.5,
++        arrowprops=dict(
++            arrowstyle="->",
++            connectionstyle="angle,angleA=0,angleB=90,rad=3",
++        ),
++    )
++    gid = "gid_with_arrow and spaces"
++    ab.set_gid(gid)
++    ax.add_artist(ab)
++
++    svg = _svg_from_fig(fig)
++    ids = _collect_ids(svg)
++    assert gid in ids
++    assert ids.count(gid) == 1
++
++    root = _root(svg)
++    gid_group = _find_element_by_id(root, gid)
++    assert gid_group is not None, "gid group should exist in SVG"
++
++    assert _element_has_descendant_with_tag(gid_group, "image"), "AnnotationBbox gid must wrap the image element"
++    assert _count_tag_in_svg(root, "image") == 1
++
++
++def test_annotationbbox_gid_multiple_and_visibility():
++    fig, ax = plt.subplots()
++    arr_img = np.ones((10, 10))
++    imagebox1 = OffsetImage(arr_img, zoom=0.8)
++    imagebox1.image.axes = ax
++    imagebox2 = OffsetImage(arr_img, zoom=0.8)
++    imagebox2.image.axes = ax
++
++    ab_visible = AnnotationBbox(imagebox1, (0.2, 0.2))
++    ab_visible.set_gid("visible_gid")
++    ax.add_artist(ab_visible)
++
++    ab_hidden = AnnotationBbox(imagebox2, (0.8, 0.8))
++    ab_hidden.set_gid("hidden_gid_should_not_appear")
++    ab_hidden.set_visible(False)
++    ax.add_artist(ab_hidden)
++
++    svg = _svg_from_fig(fig)
++    ids = _collect_ids(svg)
++    assert "visible_gid" in ids
++    assert ids.count("visible_gid") == 1
++    assert "hidden_gid_should_not_appear" not in ids
++
++    root = _root(svg)
++    gid_group = _find_element_by_id(root, "visible_gid")
++    assert gid_group is not None, "visible gid group should exist in SVG"
++    assert _element_has_descendant_with_tag(gid_group, "image"), "Visible AnnotationBbox gid must wrap the image element"
++    assert _count_tag_in_svg(root, "image") == 1

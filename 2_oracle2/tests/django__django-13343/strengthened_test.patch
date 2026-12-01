@@ -1,0 +1,124 @@
+diff --git a/tests/file_storage/test_callable_storage_deconstruction_ext.py b/tests/file_storage/test_callable_storage_deconstruction_ext.py
+new file mode 100644
+index 0000000000..5e142c3968
+--- /dev/null
++++ b/tests/file_storage/test_callable_storage_deconstruction_ext.py
+@@ -0,0 +1,118 @@
++from django.test import SimpleTestCase
++from django.db.models import FileField, ImageField, ImageField
++from django.core.files.storage import default_storage, FileSystemStorage
++from file_storage.models import (
++    Storage,
++    callable_storage,
++    CallableStorage,
++    temp_storage,
++)
++
++
++class FileFieldStorageDeconstructionTests(SimpleTestCase):
++    def get_field(self, name):
++        # Access model field directly without instantiating the model to avoid side effects.
++        return Storage._meta.get_field(name)
++
++    def test_deconstruct_storage_callable_function(self):
++        # Ensure that deconstruct() returns the original callable, not the evaluated storage.
++        field = self.get_field("storage_callable")
++        _, _, _, kwargs = field.deconstruct()
++        storage_kw = kwargs["storage"]
++        self.assertIs(storage_kw, callable_storage)
++
++    def test_deconstruct_storage_callable_class(self):
++        # Ensure that deconstruct() returns the original class callable, not the evaluated instance.
++        field = self.get_field("storage_callable_class")
++        _, _, _, kwargs = field.deconstruct()
++        storage_kw = kwargs["storage"]
++        self.assertIs(storage_kw, CallableStorage)
++
++    def test_deconstruct_storage_non_callable_instance(self):
++        # For non-callable storages, the deconstruction should include the actual storage instance.
++        field = self.get_field("normal")
++        _, _, _, kwargs = field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], temp_storage)
++
++    def test_deconstruct_idempotent_for_function_callable(self):
++        # Deconstruct, reconstruct a new field from args/kwargs, and deconstruct again.
++        orig_field = self.get_field("storage_callable")
++        name, path, args, kwargs = orig_field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], callable_storage)
++
++        reconstructed = orig_field.__class__(*args, **kwargs)
++        _, _, _, kwargs2 = reconstructed.deconstruct()
++        self.assertIn("storage", kwargs2)
++        self.assertIs(kwargs2["storage"], callable_storage)
++
++    def test_deconstruct_idempotent_for_class_callable(self):
++        orig_field = self.get_field("storage_callable_class")
++        name, path, args, kwargs = orig_field.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], CallableStorage)
++
++        reconstructed = orig_field.__class__(*args, **kwargs)
++        _, _, _, kwargs2 = reconstructed.deconstruct()
++        self.assertIn("storage", kwargs2)
++        self.assertIs(kwargs2["storage"], CallableStorage)
++
++    def test_deconstruct_with_inline_callable_function(self):
++        # Use a locally-defined callable to ensure the callable itself is preserved by deconstruct().
++        def local_callable():
++            return temp_storage
++
++        f = FileField(storage=local_callable, upload_to="any")
++        _, _, _, kwargs = f.deconstruct()
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], local_callable)
++
++        # Idempotency after reconstruction.
++        f2 = FileField(**kwargs)
++        _, _, _, kwargs2 = f2.deconstruct()
++        self.assertIn("storage", kwargs2)
++        self.assertIs(kwargs2["storage"], local_callable)
++
++    def test_deconstruct_with_non_default_storage_includes_storage_kwarg(self):
++        # When using a non-default storage (via callable), storage must be present in kwargs.
++        f = FileField(storage=lambda: FileSystemStorage(location="/tmp"), upload_to="x")
++        _, _, _, kwargs = f.deconstruct()
++        self.assertIn("storage", kwargs)
++        # Ensure the callable is preserved, not the evaluated instance.
++        self.assertTrue(callable(kwargs["storage"]))
++
++    def test_deconstruct_with_default_storage_callable_omits_storage_kwarg(self):
++        # If the callable returns default_storage, deconstruct() should omit 'storage'.
++        f = FileField(storage=lambda: default_storage, upload_to="x")
++        _, _, _, kwargs = f.deconstruct()
++        self.assertNotIn("storage", kwargs)
++class ImageFieldStorageDeconstructionTests(SimpleTestCase):
++    def test_imagefield_deconstruct_preserves_callable_storage_and_width_height(self):
++        def local_callable_fs():
++            return FileSystemStorage(location="/tmp")
++        f = ImageField(storage=local_callable_fs, upload_to="x", width_field="w", height_field="h")
++        _, _, _, kwargs = f.deconstruct()
++        self.assertEqual(kwargs["width_field"], "w")
++        self.assertEqual(kwargs["height_field"], "h")
++        self.assertIn("storage", kwargs)
++        self.assertIs(kwargs["storage"], local_callable_fs)
++
++    def test_imagefield_deconstruct_default_storage_callable_omits_storage_kwarg(self):
++        f = ImageField(storage=lambda: default_storage, upload_to="x", width_field="w", height_field="h")
++        _, _, _, kwargs = f.deconstruct()
++        self.assertEqual(kwargs["width_field"], "w")
++        self.assertEqual(kwargs["height_field"], "h")
++        self.assertNotIn("storage", kwargs)
++
++    def test_imagefield_deconstruct_idempotent_with_callable_storage(self):
++        def local_callable_fs():
++            return FileSystemStorage(location="/tmp")
++        f = ImageField(storage=local_callable_fs, upload_to="x", width_field="w", height_field="h")
++        name, path, args, kwargs = f.deconstruct()
++        f2 = ImageField(*args, **kwargs)
++        _, _, _, kwargs2 = f2.deconstruct()
++        self.assertEqual(kwargs2["width_field"], "w")
++        self.assertEqual(kwargs2["height_field"], "h")
++        self.assertIn("storage", kwargs2)
++        self.assertIs(kwargs2["storage"], local_callable_fs)

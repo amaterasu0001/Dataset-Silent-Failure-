@@ -1,0 +1,117 @@
+diff --git a/sympy/core/tests/test_relational_as_set_conditionset.py b/sympy/core/tests/test_relational_as_set_conditionset.py
+new file mode 100644
+index 0000000000..b31e2eada3
+--- /dev/null
++++ b/sympy/core/tests/test_relational_as_set_conditionset.py
+@@ -0,0 +1,111 @@
++from sympy import (
++    symbols, Eq, Lt, Le, Gt, Ge, S, sin, cos, sqrt, log, Reals
++)
++from sympy.sets.conditionset import ConditionSet
++from sympy.sets.sets import Interval, FiniteSet, Set
++
++
++x = symbols('x')
++
++
++def test_as_set_solvable_equation_and_inequalities():
++    # Simple polynomial equality -> FiniteSet; guard against regressions
++    assert Eq(x**2 - 1, 0).as_set() == FiniteSet(-1, 1)
++
++    # Linear inequalities -> half-lines
++    assert Lt(x, 1).as_set() == Interval.open(-S.Infinity, 1)
++    assert Le(x, 1).as_set() == Interval(-S.Infinity, 1)
++    assert Gt(x, -2).as_set() == Interval.open(-2, S.Infinity)
++    assert Ge(x, -2).as_set() == Interval(-2, S.Infinity)
++
++    # Range-bounded inequality composition should still give an interval
++    assert Le(x, 2).as_set() & Ge(x, -1).as_set() == Interval(-1, 2)
++
++    # Mix of inequalities combined via & should still yield a set
++    combined = Ge(x, 0).as_set() & Le(x, 1).as_set()
++    assert combined == Interval(0, 1)
++
++
++def test_as_set_falls_back_to_conditionset_unsolved_equalities():
++    # Example from the original issue: transcendental equation that
++    # solve_univariate_inequality previously raised NotImplementedError.
++    expr1 = Eq(x*cos(x) - 3*sin(x), 0)
++    s1 = expr1.as_set()
++    assert isinstance(s1, ConditionSet)
++    assert s1.sym == x
++    assert s1.condition == expr1
++    assert s1.base_set == Reals
++    # Ensure basic set operations (like membership) do not raise
++    _ = 0 in s1
++
++    # Algebraic + transcendental mixture that is hard for the solver
++    expr2 = Eq(x**2 + sqrt(2*x) + sin(x), 0)
++    s2 = expr2.as_set()
++    assert isinstance(s2, ConditionSet)
++    assert s2.sym == x
++    # Condition is mathematically the same equation; do not require
++    # a particular internal ordering/simplification beyond equality
++    assert s2.condition == Eq(x**2 + sqrt(2*x) + sin(x), 0)
++    assert s2.base_set == Reals
++
++    # Logarithmic equation with non-algebraic dependence
++    expr3 = Eq(log(x) + sin(x), 1)
++    s3 = expr3.as_set()
++    assert isinstance(s3, ConditionSet)
++    assert s3.sym == x
++    assert s3.base_set == Reals
++
++
++def test_as_set_falls_back_to_conditionset_unsolved_inequalities():
++    # Inequality with transcendental terms that is difficult to solve
++    ineq1 = Lt(sin(x) + x*cos(x), 1)
++    s1 = ineq1.as_set()
++    assert isinstance(s1, ConditionSet)
++    assert s1.sym == x
++    assert s1.base_set == Reals
++
++    # Non-polynomial inequality with nested sqrt, likely to be unsolved
++    ineq2 = Ge(sqrt(x) + sqrt(1 - x) + sin(x), 0)
++    s2 = ineq2.as_set()
++    assert isinstance(s2, ConditionSet)
++    assert s2.sym == x
++    assert s2.base_set == Reals
++
++
++def test_as_set_boolean_combinations_do_not_raise():
++    # Inequalities that produce more complex sets should still behave
++    expr = (x < -1) | (x > 2)
++    s = expr.as_set()
++    # Exact structure is not important here; just ensure we get a Set
++    assert isinstance(s, Set)
++
++    # Combination of a solvable inequality with an unsolved one via |
++    solvable = (x < -1)
++    unsolved = (sin(x) + x*cos(x) > 0)
++    s_union = (solvable | unsolved).as_set()
++    # The important part is that as_set returns a Set and does not
++    # raise, even when one branch is unsolved.
++    assert isinstance(s_union, Set)
++def test_as_set_propagates_ValueError_from_solver():
++    # Ensure that ValueError from solve_univariate_inequality is not
++    # swallowed by Relational._eval_as_set. In the correct behavior,
++    # ValueError should propagate. The mutated version incorrectly
++    # converts ValueError into a ConditionSet.
++    from sympy.solvers import inequalities as ineq_module
++    from sympy import Lt
++    global x
++    original = ineq_module.solve_univariate_inequality
++    def fake_solver(expr, gen, relational=False):
++        raise ValueError("intentional test ValueError")
++    ineq_module.solve_univariate_inequality = fake_solver
++    try:
++        try:
++            # Any simple solvable inequality will do; since we monkeypatch the solver,
++            # it will raise ValueError regardless of input.
++            Lt(x, 1).as_set()
++            assert False, "ValueError should have propagated from solve_univariate_inequality"
++        except ValueError:
++            # Correct behavior: ValueError propagates
++            pass
++    finally:
++        ineq_module.solve_univariate_inequality = original

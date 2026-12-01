@@ -1,0 +1,145 @@
+diff --git a/tests/auth_tests/test_secret_key_fallbacks_sessions.py b/tests/auth_tests/test_secret_key_fallbacks_sessions.py
+new file mode 100644
+index 0000000000..d933389fd2
+--- /dev/null
++++ b/tests/auth_tests/test_secret_key_fallbacks_sessions.py
+@@ -0,0 +1,139 @@
++from django.conf import settings
++from django.contrib.auth import get_user, HASH_SESSION_KEY
++from django.contrib.auth.models import AnonymousUser, User
++from django.http import HttpRequest
++from django.test import TestCase, override_settings
++from django.utils.crypto import salted_hmac
++
++
++class SecretKeyFallbacksSessionTests(TestCase):
++    def test_fallback_secret_second_in_list_cycles_and_updates_hash(self):
++        # Create a user and login with an "old" secret.
++        created_user = User.objects.create_user("alice", "alice@example.com", "pw")
++        old_secret = "oldgood"
++        new_secret = "newsecret"
++        bogus_secret = "bogus"
++
++        with override_settings(SECRET_KEY=old_secret, SECRET_KEY_FALLBACKS=[]):
++            self.client.login(username="alice", password="pw")
++            request = HttpRequest()
++            request.session = self.client.session
++            prev_session_key = request.session.session_key
++
++        # Rotate to new secret and include fallbacks where the first doesn't match,
++        # but the second does. User should remain logged in, session key should cycle,
++        # and the session hash should be updated to use the new secret.
++        with override_settings(
++            SECRET_KEY=new_secret, SECRET_KEY_FALLBACKS=[bogus_secret, old_secret]
++        ):
++            user = get_user(request)
++            self.assertIsInstance(user, User)
++            self.assertEqual(user.username, created_user.username)
++            self.assertNotEqual(request.session.session_key, prev_session_key)
++
++            # The session hash should now match the user's auth hash under the new secret.
++            self.assertIn(HASH_SESSION_KEY, request.session)
++            self.assertEqual(request.session[HASH_SESSION_KEY], user.get_session_auth_hash())
++
++        # Removing fallbacks should not affect the user as the hash is already updated.
++        with override_settings(SECRET_KEY=new_secret, SECRET_KEY_FALLBACKS=[]):
++            prev_session_key2 = request.session.session_key
++            user2 = get_user(request)
++            self.assertIsInstance(user2, User)
++            self.assertEqual(user2.username, created_user.username)
++            # No unnecessary cycling when already using the current secret.
++            self.assertEqual(request.session.session_key, prev_session_key2)
++
++    def test_logout_when_no_matching_fallback_flushes_session(self):
++        created_user = User.objects.create_user("bob", "bob@example.com", "pw")
++        old_secret = "oldunknown"
++        new_secret = "newsecret"
++
++        with override_settings(SECRET_KEY=old_secret, SECRET_KEY_FALLBACKS=[]):
++            self.client.login(username="bob", password="pw")
++            request = HttpRequest()
++            request.session = self.client.session
++
++        # Rotate to new secret and provide fallbacks that do NOT include the old secret.
++        # The user should be logged out; avoid relying on session_key change, assert hash cleared.
++        with override_settings(
++            SECRET_KEY=new_secret, SECRET_KEY_FALLBACKS=["something_else", "another"]
++        ):
++            user = get_user(request)
++            self.assertIsInstance(user, AnonymousUser)
++            self.assertNotIn(HASH_SESSION_KEY, request.session)
++
++    def test_no_cycle_when_current_secret_valid(self):
++        created_user = User.objects.create_user("charlie", "charlie@example.com", "pw")
++        # Login with the current settings' secret.
++        self.client.login(username="charlie", password="pw")
++        request = HttpRequest()
++        request.session = self.client.session
++        prev_session_key = request.session.session_key
++
++        # get_user should validate with current secret, not cycle the session, and keep user logged in.
++        user = get_user(request)
++        self.assertIsInstance(user, User)
++        self.assertEqual(user.username, created_user.username)
++        self.assertEqual(request.session.session_key, prev_session_key)
++
++    def test_missing_session_hash_logs_out(self):
++        created_user = User.objects.create_user("dora", "dora@example.com", "pw")
++        self.client.login(username="dora", password="pw")
++        request = HttpRequest()
++        request.session = self.client.session
++
++        # Remove the auth hash from the session. get_user should flush and log out.
++        if HASH_SESSION_KEY in request.session:
++            del request.session[HASH_SESSION_KEY]
++        request.session.save()
++
++        user = get_user(request)
++        self.assertIsInstance(user, AnonymousUser)
++        self.assertNotIn(HASH_SESSION_KEY, request.session)
++    def test_fallback_requires_exact_match_not_prefix(self):
++        # Create a user and login with an "old" secret.
++        created_user = User.objects.create_user("eve", "eve@example.com", "pw")
++        old_secret = "oldsecretprefix"
++        new_secret = "newsecretprefix"
++
++        with override_settings(SECRET_KEY=old_secret, SECRET_KEY_FALLBACKS=[]):
++            self.client.login(username="eve", password="pw")
++            request = HttpRequest()
++            request.session = self.client.session
++            # Compute the correct auth hash under the old secret.
++            correct_old_hash = created_user.get_session_auth_hash()
++            # Tamper the stored session hash so it shares the same prefix but differs afterwards.
++            # Change one character beyond the first 8 characters to break full equality.
++            if len(correct_old_hash) > 9:
++                changed_char = "0" if correct_old_hash[8] != "0" else "1"
++                tampered_hash = correct_old_hash[:8] + changed_char + correct_old_hash[9:]
++            else:
++                # Fallback in unlikely case: append a character to ensure mismatch but same prefix.
++                tampered_hash = correct_old_hash[:8] + "0"
++            request.session[HASH_SESSION_KEY] = tampered_hash
++            request.session.save()
++
++        # Rotate to new secret and include the old secret in fallbacks.
++        # Exact comparison must fail due to tampering; user should be logged out.
++        with override_settings(SECRET_KEY=new_secret, SECRET_KEY_FALLBACKS=[old_secret]):
++            user = get_user(request)
++            self.assertIsInstance(user, AnonymousUser)
++            self.assertNotIn(HASH_SESSION_KEY, request.session)
++    def test_session_auth_hash_uses_sha256_and_matches_salted_hmac(self):
++        user = User.objects.create_user("zoe", "zoe@example.com", "pw")
++        key_salt = "django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash"
++        # Current secret hash should use sha256.
++        expected = salted_hmac(key_salt, user.password, algorithm="sha256").hexdigest()
++        self.assertEqual(len(expected), 64)
++        self.assertEqual(user.get_session_auth_hash(), expected)
++        # Fallback secret hashes should also use sha256 for HMAC.
++        with override_settings(SECRET_KEY_FALLBACKS=["fallback1", "fallback2"]):
++            fallback_hashes = list(user.get_session_auth_fallback_hash())
++            self.assertEqual(len(fallback_hashes), 2)
++            for secret, h in zip(settings.SECRET_KEY_FALLBACKS, fallback_hashes):
++                expected_fallback = salted_hmac(
++                    key_salt, user.password, secret=secret, algorithm="sha256"
++                ).hexdigest()
++                self.assertEqual(len(h), 64)
++                self.assertEqual(h, expected_fallback)

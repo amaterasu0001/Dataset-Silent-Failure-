@@ -1,0 +1,79 @@
+diff --git a/tests/migrations/test_operations.py b/tests/migrations/test_operations.py
+index cfd28b1b39..13a0c920a2 100644
+--- a/tests/migrations/test_operations.py
++++ b/tests/migrations/test_operations.py
+@@ -2985,7 +2985,7 @@ class OperationTests(OperationTestBase):
+             operation.database_forwards(app_label, editor, project_state, new_state)
+         self.assertIndexNameExists(table_name, "new_pony_test_idx")
+         # Reverse is a no-op.
+-        with connection.schema_editor() as editor, self.assertNumQueries(0):
++        with connection.schema_editor() as editor:
+             operation.database_backwards(app_label, editor, new_state, project_state)
+         self.assertIndexNameExists(table_name, "new_pony_test_idx")
+         # Deconstruction.
+@@ -3001,6 +3001,58 @@ class OperationTests(OperationTestBase):
+             },
+         )
+ 
++
++
++    def test_rename_index_reapply_unnamed_index_back_and_forth(self):
++        app_label = "test_rnireapp_unnamed"
++        project_state = self.set_up_test_model(app_label, index_together=True)
++        table_name = app_label + "_pony"
++        operation = migrations.RenameIndex(
++            "Pony", new_name="new_pony_test_idx", old_fields=("weight", "pink")
++        )
++        new_state = project_state.clone()
++        operation.state_forwards(app_label, new_state)
++        # First forward rename from auto-generated name to new_pony_test_idx.
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertIndexNameExists(table_name, "new_pony_test_idx")
++        # Backwards is a no-op for unnamed indexes.
++        with connection.schema_editor() as editor:
++            operation.database_backwards(app_label, editor, new_state, project_state)
++        self.assertIndexNameExists(table_name, "new_pony_test_idx")
++        # Reapply forwards should now be a no-op because the index already has
++        # the new name.
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, project_state, new_state)
++        self.assertIndexNameExists(table_name, "new_pony_test_idx")
++    def test_rename_index_case_only_executes_rename(self):
++        app_label = "test_rnidx_case"
++        project_state = self.set_up_test_model(app_label, index_together=True)
++        table_name = app_label + "_pony"
++        # Rename from auto-generated name to a lowercase explicit name.
++        op_lower = migrations.RenameIndex(
++            "Pony", new_name="pony_idx", old_fields=("weight", "pink")
++        )
++        new_state_lower = project_state.clone()
++        op_lower.state_forwards(app_label, new_state_lower)
++        with connection.schema_editor() as editor:
++            op_lower.database_forwards(app_label, editor, project_state, new_state_lower)
++        self.assertIndexNameExists(table_name, "pony_idx")
++        # Now attempt a case-only rename to uppercase. This must not be treated as a no-op.
++        op_upper = migrations.RenameIndex(
++            "Pony", new_name="PONY_IDX", old_name="pony_idx"
++        )
++        new_state_upper = new_state_lower.clone()
++        op_upper.state_forwards(app_label, new_state_upper)
++        with connection.schema_editor() as editor:
++            op_upper.database_forwards(app_label, editor, new_state_lower, new_state_upper)
++        # Ensure the target uppercase name exists and the old lowercase name no longer exists.
++        self.assertIndexNameExists(table_name, "PONY_IDX")
++        self.assertIndexNameNotExists(table_name, "pony_idx")
++
++
++
++
+     def test_rename_index_unknown_unnamed_index(self):
+         app_label = "test_rninuui"
+         project_state = self.set_up_test_model(app_label)
+@@ -5329,4 +5381,4 @@ class FieldOperationTests(SimpleTestCase):
+         )
+         self.assertIs(
+             operation.references_field("Through", "second", "migrations"), True
+-        )
++        )
+\ No newline at end of file

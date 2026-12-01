@@ -1,0 +1,377 @@
+diff --git a/tests/migrations/test_optimizer_remove_options.py b/tests/migrations/test_optimizer_remove_options.py
+new file mode 100644
+index 0000000000..4ddafc7fad
+--- /dev/null
++++ b/tests/migrations/test_optimizer_remove_options.py
+@@ -0,0 +1,371 @@
++from django.db import migrations, models
++from django.db.migrations.optimizer import MigrationOptimizer
++from django.db.migrations.serializer import serializer_factory
++from django.test import SimpleTestCase
++
++from .models import EmptyManager, UnicodeModel
++
++
++class ExtendedOptimizerTests(SimpleTestCase):
++    def optimize(self, operations, app_label=None):
++        optimizer = MigrationOptimizer()
++        return optimizer.optimize(operations, app_label or 'migrations'), optimizer._iterations
++
++    def serialize(self, value):
++        return serializer_factory(value).serialize()[0]
++
++    def assertOptimizesTo(self, operations, expected, exact=None, less_than=None, app_label=None):
++        result, iterations = self.optimize(operations, app_label)
++        result = [self.serialize(f) for f in result]
++        expected = [self.serialize(f) for f in expected]
++        self.assertEqual(expected, result)
++        if exact is not None and iterations != exact:
++            raise self.failureException(
++                "Optimization did not take exactly %s iterations (it took %s)" % (exact, iterations)
++            )
++        if less_than is not None and iterations >= less_than:
++            raise self.failureException(
++                "Optimization did not take less than %s iterations (it took %s)" % (less_than, iterations)
++            )
++
++    def assertDoesNotOptimize(self, operations, **kwargs):
++        self.assertOptimizesTo(operations, operations, **kwargs)
++
++    def test_create_model_and_remove_model_options_all(self):
++        # Remove all known model options when AlterModelOptions has empty options.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel('MyModel', fields=[], options={'verbose_name': 'My Model'}),
++                migrations.AlterModelOptions('MyModel', options={}),
++            ],
++            [migrations.CreateModel('MyModel', fields=[])],
++        )
++        # Partial removal: keep one key and drop the rest from ALTER_OPTION_KEYS.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'MyModel',
++                    fields=[],
++                    options={
++                        'verbose_name': 'My Model',
++                        'verbose_name_plural': 'My Model plural',
++                    },
++                ),
++                migrations.AlterModelOptions('MyModel', options={'verbose_name': 'My Model'}),
++            ],
++            [
++                migrations.CreateModel(
++                    'MyModel',
++                    fields=[],
++                    options={'verbose_name': 'My Model'},
++                ),
++            ],
++        )
++
++    def test_remove_known_options_preserve_unknown(self):
++        # Unknown/custom options (not in ALTER_OPTION_KEYS) should be preserved when options={} is applied.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'Foo',
++                    fields=[],
++                    options={
++                        'verbose_name': 'Foo',
++                        'verbose_name_plural': 'Foos',
++                        'custom_option': 'keep_me',
++                        'db_table': 'foo_table',  # Not in ALTER_OPTION_KEYS
++                    },
++                ),
++                migrations.AlterModelOptions('Foo', options={}),
++            ],
++            [
++                migrations.CreateModel(
++                    'Foo',
++                    fields=[],
++                    options={
++                        'custom_option': 'keep_me',
++                        'db_table': 'foo_table',
++                    },
++                ),
++            ],
++        )
++
++    def test_chain_multiple_alter_model_options(self):
++        # Start with multiple options; first alter keeps verbose_name_plural only, removing other known keys;
++        # second alter sets verbose_name, which removes verbose_name_plural (since not provided in 2nd alter).
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'ChainModel',
++                    fields=[],
++                    options={
++                        'verbose_name': 'A',
++                        'verbose_name_plural': 'As',
++                        'custom': 'x',
++                    },
++                ),
++                migrations.AlterModelOptions('ChainModel', options={'verbose_name_plural': 'Bs'}),
++                migrations.AlterModelOptions('ChainModel', options={'verbose_name': 'B'}),
++            ],
++            [
++                migrations.CreateModel(
++                    'ChainModel',
++                    fields=[],
++                    options={
++                        'custom': 'x',
++                        'verbose_name': 'B',
++                    },
++                ),
++            ],
++        )
++
++    def test_case_insensitive_model_name_match(self):
++        # Ensure name_lower handling works for reduction.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel('MyModel', fields=[], options={'verbose_name': 'My Model'}),
++                migrations.AlterModelOptions('mymodel', options={}),
++            ],
++            [migrations.CreateModel('MyModel', fields=[])],
++        )
++
++    def test_none_values_retained_not_removed(self):
++        # Providing a key with value None should retain the key (not remove it).
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'NoneModel',
++                    fields=[],
++                ),
++                migrations.AlterModelOptions('NoneModel', options={'ordering': None}),
++            ],
++            [
++                migrations.CreateModel(
++                    'NoneModel',
++                    fields=[],
++                    options={'ordering': None},
++                ),
++            ],
++        )
++
++    def test_preserve_fields_bases_managers_through_optimization(self):
++        # Ensure that fields, bases, and managers are preserved when options are removed.
++        managers = [('objects', EmptyManager())]
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    name='KeepStructure',
++                    fields=[('name', models.CharField(max_length=255))],
++                    options={'verbose_name': 'Keep'},
++                    bases=(UnicodeModel,),
++                    managers=managers,
++                ),
++                migrations.AlterModelOptions('KeepStructure', options={}),
++            ],
++            [
++                migrations.CreateModel(
++                    'KeepStructure',
++                    [('name', models.CharField(max_length=255))],
++                    bases=(UnicodeModel,),
++                    managers=managers,
++                ),
++            ],
++        )
++
++    def test_with_alter_model_table_between(self):
++        # CreateModel does not absorb AlterModelTable; ensure no optimization occurs for this sequence.
++        self.assertDoesNotOptimize(
++            [
++                migrations.CreateModel('X', fields=[], options={'verbose_name': 'X'}),
++                migrations.AlterModelTable('X', 'new_table'),
++                migrations.AlterModelOptions('X', options={}),
++            ]
++        )
++
++    def test_multiple_models_independent_optimization(self):
++        # Ensure operations for different models are optimized independently.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel('Foo', fields=[], options={'verbose_name': 'Foo'}),
++                migrations.AlterModelOptions('Foo', options={}),
++                migrations.CreateModel('Bar', fields=[], options={'verbose_name_plural': 'Bars', 'custom': 'c'}),
++                migrations.AlterModelOptions('Bar', options={'verbose_name_plural': 'BARS'}),
++            ],
++            [
++                migrations.CreateModel('Foo', fields=[]),
++                migrations.CreateModel('Bar', fields=[], options={'verbose_name_plural': 'BARS', 'custom': 'c'}),
++            ],
++        )
++
++    def test_does_not_optimize_different_model(self):
++        # AlterModelOptions for another model should not be absorbed by CreateModel of a different model.
++        self.assertDoesNotOptimize(
++            [
++                migrations.CreateModel('Alpha', fields=[], options={'verbose_name': 'Alpha'}),
++                migrations.AlterModelOptions('Beta', options={}),
++            ]
++        )
++    def test_removefield_cleans_together_options(self):
++        # unique_together and index_together entries mentioning the removed field
++        # should be dropped; options remain only if non-empty after cleanup.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'TogetherModel',
++                    fields=[
++                        ('a', models.IntegerField()),
++                        ('b', models.IntegerField()),
++                        ('c', models.IntegerField()),
++                    ],
++                    options={
++                        'unique_together': [('a', 'b'), ('b', 'c')],
++                        'index_together': {('a', 'c')},
++                        'order_with_respect_to': 'a',
++                    },
++                ),
++                migrations.RemoveField('TogetherModel', 'b'),
++            ],
++            [
++                migrations.CreateModel(
++                    'TogetherModel',
++                    fields=[
++                        ('a', models.IntegerField()),
++                        ('c', models.IntegerField()),
++                    ],
++                    options={
++                        'order_with_respect_to': 'a',
++                        'unique_together': {('a',), ('c',)},
++                        'index_together': {('a', 'c')},
++                    },
++                ),
++            ],
++        )
++
++    def test_renamefield_updates_together_and_order_with_respect_to(self):
++        # Renaming a field updates unique/index together sets and order_with_respect_to.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'RenameModel',
++                    fields=[
++                        ('x', models.IntegerField()),
++                        ('y', models.IntegerField()),
++                    ],
++                    options={
++                        'unique_together': [('x', 'y')],
++                        'index_together': [('y', 'x')],
++                        'order_with_respect_to': 'x',
++                    },
++                ),
++                migrations.RenameField('RenameModel', 'x', 'xx'),
++            ],
++            [
++                migrations.CreateModel(
++                    'RenameModel',
++                    fields=[
++                        ('xx', models.IntegerField()),
++                        ('y', models.IntegerField()),
++                    ],
++                    options={
++                        'unique_together': {('xx', 'y')},
++                        'index_together': {('y', 'xx')},
++                        'order_with_respect_to': 'xx',
++                    },
++                ),
++            ],
++        )
++    def test_removefield_cleans_together_options(self):
++        # unique_together and index_together entries mentioning the removed field
++        # should be dropped; options remain only if non-empty after cleanup.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'TogetherModel',
++                    fields=[
++                        ('a', models.IntegerField()),
++                        ('b', models.IntegerField()),
++                        ('c', models.IntegerField()),
++                    ],
++                    options={
++                        'unique_together': [('a', 'b'), ('b', 'c')],
++                        'index_together': {('a', 'c')},
++                        'order_with_respect_to': 'a',
++                    },
++                ),
++                migrations.RemoveField('TogetherModel', 'b'),
++            ],
++            [
++                migrations.CreateModel(
++                    'TogetherModel',
++                    fields=[
++                        ('a', models.IntegerField()),
++                        ('c', models.IntegerField()),
++                    ],
++                    options={
++                        'order_with_respect_to': 'a',
++                        'unique_together': {('a',), ('c',)},
++                        'index_together': {('a', 'c')},
++                    },
++                ),
++            ],
++        )
++
++    def test_renamefield_updates_together_and_order_with_respect_to(self):
++        # Renaming a field updates unique/index together sets and order_with_respect_to.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'RenameModel',
++                    fields=[
++                        ('x', models.IntegerField()),
++                        ('y', models.IntegerField()),
++                    ],
++                    options={
++                        'unique_together': [('x', 'y')],
++                        'index_together': [('y', 'x')],
++                        'order_with_respect_to': 'x',
++                    },
++                ),
++                migrations.RenameField('RenameModel', 'x', 'xx'),
++            ],
++            [
++                migrations.CreateModel(
++                    'RenameModel',
++                    fields=[
++                        ('xx', models.IntegerField()),
++                        ('y', models.IntegerField()),
++                    ],
++                    options={
++                        'unique_together': {('xx', 'y')},
++                        'index_together': {('y', 'xx')},
++                        'order_with_respect_to': 'xx',
++                    },
++                ),
++            ],
++        )
++
++    def test_removefield_clears_order_with_respect_to_when_removed(self):
++        # If the removed field is referenced by order_with_respect_to, drop that option.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    'OWRTModel',
++                    fields=[
++                        ('a', models.IntegerField()),
++                        ('b', models.IntegerField()),
++                    ],
++                    options={
++                        'order_with_respect_to': 'b',
++                    },
++                ),
++                migrations.RemoveField('OWRTModel', 'b'),
++            ],
++            [
++                migrations.CreateModel(
++                    'OWRTModel',
++                    fields=[
++                        ('a', models.IntegerField()),
++                    ],
++                ),
++            ],
++        )

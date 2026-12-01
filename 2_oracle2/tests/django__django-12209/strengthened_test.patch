@@ -1,0 +1,96 @@
+diff --git a/tests/serializers/test_uuid_default_raw_save.py b/tests/serializers/test_uuid_default_raw_save.py
+new file mode 100644
+index 0000000000..6fd2ecae26
+--- /dev/null
++++ b/tests/serializers/test_uuid_default_raw_save.py
+@@ -0,0 +1,90 @@
++import uuid
++
++from django.core.serializers.base import DeserializedObject
++from django.db import connection, models
++from django.db.utils import IntegrityError
++from django.test import TransactionTestCase
++
++
++class UUIDDefaultRawSaveTests(TransactionTestCase):
++    # Limit installed apps for TransactionTestCase per test runner requirement.
++    available_apps = ['serializers']
++
++    def test_deserialized_object_updates_existing_with_default_uuid_pk(self):
++        class UUIDDefaultPKModelA(models.Model):
++            id = models.UUIDField(primary_key=True, default=uuid.uuid4)
++            name = models.CharField(max_length=100, blank=True)
++
++            class Meta:
++                app_label = 'serializers'
++
++        with connection.schema_editor() as editor:
++            editor.create_model(UUIDDefaultPKModelA)
++        try:
++            obj = UUIDDefaultPKModelA.objects.create(name='orig')
++            # Simulate loaddata/deserialization with explicit PK of an existing row.
++            deserialized = DeserializedObject(obj=UUIDDefaultPKModelA(id=obj.pk, name='new'))
++            # Should not force an INSERT when raw=True; must perform UPDATE instead.
++            deserialized.save()
++            self.assertEqual(UUIDDefaultPKModelA.objects.count(), 1)
++            self.assertEqual(UUIDDefaultPKModelA.objects.get(pk=obj.pk).name, 'new')
++            # Saving again should remain idempotent and not create duplicates.
++            deserialized.save()
++            self.assertEqual(UUIDDefaultPKModelA.objects.count(), 1)
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(UUIDDefaultPKModelA)
++
++    def test_deserialized_object_updates_existing_without_default_uuid_pk(self):
++        class UUIDNoDefaultPKModelA(models.Model):
++            id = models.UUIDField(primary_key=True)
++            name = models.CharField(max_length=100, blank=True)
++
++            class Meta:
++                app_label = 'serializers'
++
++        with connection.schema_editor() as editor:
++            editor.create_model(UUIDNoDefaultPKModelA)
++        try:
++            pk = uuid.uuid4()
++            UUIDNoDefaultPKModelA.objects.create(id=pk, name='orig')
++            deserialized = DeserializedObject(obj=UUIDNoDefaultPKModelA(id=pk, name='new'))
++            deserialized.save()
++            self.assertEqual(UUIDNoDefaultPKModelA.objects.count(), 1)
++            self.assertEqual(UUIDNoDefaultPKModelA.objects.get(pk=pk).name, 'new')
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(UUIDNoDefaultPKModelA)
++
++    def test_normal_save_with_default_uuid_pk_duplicate_pk_does_not_create_duplicates(self):
++        """
++        For normal saves (raw=False), behavior of saving a new instance with an
++        explicit PK on a model whose PK has a default is implementation-dependent:
++        some implementations may attempt INSERT (raising IntegrityError), others
++        may update. The essential invariant for correctness is that duplicates
++        must not be created.
++        """
++        class UUIDDefaultPKModelC(models.Model):
++            id = models.UUIDField(primary_key=True, default=uuid.uuid4)
++            name = models.CharField(max_length=100, blank=True)
++
++            class Meta:
++                app_label = 'serializers'
++
++        with connection.schema_editor() as editor:
++            editor.create_model(UUIDDefaultPKModelC)
++        try:
++            obj = UUIDDefaultPKModelC.objects.create(name='orig')
++            dup = UUIDDefaultPKModelC(id=obj.pk, name='dup')
++            raised = False
++            try:
++                dup.save()
++            except IntegrityError:
++                raised = True
++            # Regardless of implementation, no duplicate rows should exist.
++            self.assertEqual(UUIDDefaultPKModelC.objects.count(), 1)
++            # If no IntegrityError was raised, then it must have updated.
++            self.assertEqual(UUIDDefaultPKModelC.objects.get(pk=obj.pk).name, 'dup' if not raised else 'orig')
++        finally:
++            with connection.schema_editor() as editor:
++                editor.delete_model(UUIDDefaultPKModelC)

@@ -1,0 +1,142 @@
+diff --git a/tests/xor_lookups/tests.py b/tests/xor_lookups/tests.py
+index a9cdf9cb31..74f20ff607 100644
+--- a/tests/xor_lookups/tests.py
++++ b/tests/xor_lookups/tests.py
+@@ -65,3 +65,137 @@ class XorLookupsTests(TestCase):
+             Number.objects.filter(Q(pk__in=[]) ^ Q(num__gte=5)),
+             self.numbers[5:],
+         )
++
++    def test_filter_multiple(self):
++        qs = Number.objects.filter(
++            Q(num__gte=1)
++            ^ Q(num__gte=3)
++            ^ Q(num__gte=5)
++            ^ Q(num__gte=7)
++            ^ Q(num__gte=9)
++        )
++        self.assertCountEqual(
++            qs,
++            self.numbers[1:3] + self.numbers[5:7] + self.numbers[9:],
++        )
++        self.assertCountEqual(
++            qs.values_list("num", flat=True),
++            [
++                i
++                for i in range(10)
++                if (i >= 1) ^ (i >= 3) ^ (i >= 5) ^ (i >= 7) ^ (i >= 9)
++            ],
++        )
++
++    def test_filter_multiple_lengths(self):
++        # Length 2: should behave as standard XOR.
++        qs2 = Number.objects.filter(Q(num__gte=2) ^ Q(num__gte=5))
++        expected2 = [i for i in range(10) if (i >= 2) ^ (i >= 5)]
++        self.assertCountEqual(qs2.values_list("num", flat=True), expected2)
++
++        # Length 3: parity behavior (odd number of true conditions).
++        qs3 = Number.objects.filter(
++            Q(num__gte=2) ^ Q(num__gte=4) ^ Q(num__gte=6)
++        )
++        expected3 = [i for i in range(10) if (i >= 2) ^ (i >= 4) ^ (i >= 6)]
++        self.assertCountEqual(qs3.values_list("num", flat=True), expected3)
++
++        # Length 4: mix of different operators.
++        qs4 = Number.objects.filter(
++            Q(num__gte=1)
++            ^ Q(num__gt=3)
++            ^ Q(num__lte=6)
++            ^ Q(num__lt=9)
++        )
++        expected4 = [
++            i
++            for i in range(10)
++            if (i >= 1) ^ (i > 3) ^ (i <= 6) ^ (i < 9)
++        ]
++        self.assertCountEqual(qs4.values_list("num", flat=True), expected4)
++
++        # Length 6: broader mix of predicates.
++        qs6 = Number.objects.filter(
++            Q(num__gte=0)
++            ^ Q(num__gt=1)
++            ^ Q(num__gt=3)
++            ^ Q(num__lt=5)
++            ^ Q(num__lt=7)
++            ^ Q(num__gte=9)
++        )
++        expected6 = [
++            i
++            for i in range(10)
++            if (i >= 0)
++            ^ (i > 1)
++            ^ (i > 3)
++            ^ (i < 5)
++            ^ (i < 7)
++            ^ (i >= 9)
++        ]
++        self.assertCountEqual(qs6.values_list("num", flat=True), expected6)
++
++    def test_filter_multiple_with_negation(self):
++        qs = Number.objects.filter(
++            Q(num__gte=2)
++            ^ ~Q(num__lt=4)
++            ^ Q(num__lte=6)
++            ^ ~Q(num__gt=8)
++        )
++        expected = [
++            i
++            for i in range(10)
++            if (i >= 2) ^ (not (i < 4)) ^ (i <= 6) ^ (not (i > 8))
++        ]
++        self.assertCountEqual(qs.values_list("num", flat=True), expected)
++
++    def test_filter_grouped_negated_xor(self):
++        # Ensure negation of an n-ary XOR group respects parity semantics.
++        qs = Number.objects.filter(
++            ~(Q(num__gte=1) ^ Q(num__gte=4) ^ Q(num__gte=7))
++        )
++        expected = [i for i in range(10) if not ((i >= 1) ^ (i >= 4) ^ (i >= 7))]
++        self.assertCountEqual(qs.values_list("num", flat=True), expected)
++
++        # Double negation around an XOR chain should be a no-op.
++        qs_double = Number.objects.filter(
++            ~~(Q(num__gte=1) ^ Q(num__gte=4) ^ Q(num__gte=7))
++        )
++        expected_double = [
++            i for i in range(10) if (i >= 1) ^ (i >= 4) ^ (i >= 7)
++        ]
++        self.assertCountEqual(
++            qs_double.values_list("num", flat=True), expected_double
++        )
++
++    def test_exclude_multiple(self):
++        # Exclude using a multi-operand XOR should exclude exactly the objects
++        # where an odd number of predicates are true.
++        condition = (
++            Q(num__gte=1)
++            ^ Q(num__lte=4)
++            ^ Q(num__in=[2, 3, 5, 7])
++        )
++        qs = Number.objects.exclude(condition)
++        expected_excluded = [
++            i
++            for i in range(10)
++            if (i >= 1) ^ (i <= 4) ^ (i in [2, 3, 5, 7])
++        ]
++        expected_remaining = [
++            self.numbers[i] for i in range(10) if i not in expected_excluded
++        ]
++        self.assertCountEqual(qs, expected_remaining)
++
++    def test_xor_with_and_or_combinations(self):
++        # Combine multi-operand XOR with AND/OR to ensure precedence is
++        # handled correctly by the SQL translation.
++        qs = Number.objects.filter(
++            (Q(num__gte=1) ^ Q(num__gte=5) ^ Q(num__gte=8)) & Q(num__lt=9)
++        ) | Number.objects.filter(num=0)
++        expected = [
++            i
++            for i in range(10)
++            if (((i >= 1) ^ (i >= 5) ^ (i >= 8)) and (i < 9)) or i == 0
++        ]
++        self.assertCountEqual(qs.values_list("num", flat=True), expected)

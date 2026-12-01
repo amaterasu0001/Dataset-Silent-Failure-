@@ -1,0 +1,125 @@
+diff --git a/tests/admin_views/test_templatetags_save_as_new.py b/tests/admin_views/test_templatetags_save_as_new.py
+new file mode 100644
+index 0000000000..ffa6aafc78
+--- /dev/null
++++ b/tests/admin_views/test_templatetags_save_as_new.py
+@@ -0,0 +1,119 @@
++from django.contrib.admin.templatetags.admin_modify import submit_row
++from django.contrib.auth import get_permission_codename
++from django.contrib.auth.admin import UserAdmin
++from django.contrib.auth.models import User
++from django.test import TestCase, RequestFactory
++from django.urls import reverse
++
++from .admin import site
++from .tests import AdminViewBasicTestCase, get_perm
++
++
++class SubmitRowSaveAsNewTests(AdminViewBasicTestCase):
++    def setUp(self):
++        super().setUp()
++        self.admin = UserAdmin(User, site)
++        self.admin.save_as = True
++        self.request_factory = RequestFactory()
++
++    def get_change_context_for_user(self, user):
++        request = self.request_factory.get(
++            reverse("admin:auth_user_change", args=[self.superuser.pk])
++        )
++        request.user = user
++        response = self.admin.change_view(request, str(self.superuser.pk))
++        return submit_row(response.context_data)
++
++    def test_save_as_new_requires_add_permission(self):
++        # User with only change permission doesn't see "Save as new".
++        change_user = User.objects.create_user(
++            username="change_only", password="secret", is_staff=True
++        )
++        change_user.user_permissions.add(
++            get_perm(User, get_permission_codename("change", User._meta))
++        )
++        template_context = self.get_change_context_for_user(change_user)
++        self.assertIs(template_context["show_save_as_new"], False)
++
++        # User with add and change permissions sees "Save as new".
++        add_change_user = User.objects.create_user(
++            username="add_and_change", password="secret", is_staff=True
++        )
++        add_change_user.user_permissions.add(
++            get_perm(User, get_permission_codename("add", User._meta)),
++            get_perm(User, get_permission_codename("change", User._meta)),
++        )
++        template_context = self.get_change_context_for_user(add_change_user)
++        self.assertIs(template_context["show_save_as_new"], True)
++
++    def test_save_as_new_with_add_and_view_only(self):
++        # A user with add and view (no change) can still see "Save as new",
++        # because it's an add operation and access to the page is granted by view.
++        add_view_user = User.objects.create_user(
++            username="add_and_view", password="secret", is_staff=True
++        )
++        add_view_user.user_permissions.add(
++            get_perm(User, get_permission_codename("add", User._meta)),
++            get_perm(User, get_permission_codename("view", User._meta)),
++        )
++        template_context = self.get_change_context_for_user(add_view_user)
++        self.assertIs(template_context["show_save_as_new"], True)
++
++    def test_save_as_new_hidden_in_popup(self):
++        user = User.objects.create_user(
++            username="popup_user", password="secret", is_staff=True
++        )
++        user.user_permissions.add(
++            get_perm(User, get_permission_codename("add", User._meta)),
++            get_perm(User, get_permission_codename("change", User._meta)),
++        )
++        request = self.request_factory.get(
++            reverse("admin:auth_user_change", args=[self.superuser.pk]),
++            {"_popup": "1"},
++        )
++        request.user = user
++        response = self.admin.change_view(request, str(self.superuser.pk))
++        template_context = submit_row(response.context_data)
++        self.assertIs(template_context["show_save_as_new"], False)
++
++    def test_save_as_new_hidden_when_save_as_disabled(self):
++        user = User.objects.create_user(
++            username="no_save_as_user", password="secret", is_staff=True
++        )
++        user.user_permissions.add(
++            get_perm(User, get_permission_codename("add", User._meta)),
++            get_perm(User, get_permission_codename("change", User._meta)),
++        )
++        admin = UserAdmin(User, site)
++        admin.save_as = False
++        request = self.request_factory.get(
++            reverse("admin:auth_user_change", args=[self.superuser.pk])
++        )
++        request.user = user
++        response = admin.change_view(request, str(self.superuser.pk))
++        template_context = submit_row(response.context_data)
++        self.assertIs(template_context["show_save_as_new"], False)
++
++    def test_save_as_new_not_shown_on_add_form(self):
++        # Even with permissions and save_as enabled, "Save as new" is only for change forms.
++        user = User.objects.create_user(
++            username="add_form_user", password="secret", is_staff=True
++        )
++        user.user_permissions.add(
++            get_perm(User, get_permission_codename("add", User._meta)),
++            get_perm(User, get_permission_codename("change", User._meta))
++        )
++        admin = UserAdmin(User, site)
++        admin.save_as = True
++        request = self.request_factory.get(reverse("admin:auth_user_add"))
++        request.user = user
++        response = admin.add_view(request)
++        template_context = submit_row(response.context_data)
++        # On add form, change=False, so show_save_as_new must be False.
++        self.assertIs(template_context["show_save_as_new"], False)
++
++
++# Sanity check: ensure AdminViewBasicTestCase initialization remains valid.
++class SubmitRowSaveAsNewIsolationTest(TestCase):
++    def test_imports_and_site(self):
++        self.assertIsNotNone(site)

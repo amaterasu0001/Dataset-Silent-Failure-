@@ -1,0 +1,132 @@
+diff --git a/lib/matplotlib/tests/test_twin_units_datalim.py b/lib/matplotlib/tests/test_twin_units_datalim.py
+new file mode 100644
+index 0000000000..37b3fdb53a
+--- /dev/null
++++ b/lib/matplotlib/tests/test_twin_units_datalim.py
+@@ -0,0 +1,126 @@
++import numpy as np
++import pytest
++import matplotlib.pyplot as plt
++from datetime import datetime, timedelta
++
++
++def _finite_intervaly(ax):
++    iv = np.array(ax.dataLim.intervaly, dtype=float)
++    return np.isfinite(iv).all(), iv
++
++
++def _finite_intervalx(ax):
++    iv = np.array(ax.dataLim.intervalx, dtype=float)
++    return np.isfinite(iv).all(), iv
++
++
++def test_twinx_stackplot_datalim_preserved_when_plotting_on_ax2():
++    # Reproduce the issue from the bug report: stackplot on ax1, then twinx, then plot on ax2.
++    x = ['16 May', '17 May']
++    y1 = [-22.717708333333402, 26.584999999999937]
++    y2 = [-0.08501399999999998, -2.9833019999999966]
++
++    fig, ax1 = plt.subplots()
++    ax1.stackplot(x, y1)
++    finite_before, before = _finite_intervaly(ax1)
++    assert finite_before
++
++    ax2 = ax1.twinx()
++    ax2.plot(x, y2)
++
++    finite_after, after = _finite_intervaly(ax1)
++    assert finite_after
++    # Plotting on the twinned axis must not change ax1's data limits.
++    assert np.allclose(after, before, equal_nan=True)
++
++
++def test_twinx_stackplot_on_ax2_does_not_change_ax1_datalim():
++    # Swap order: plot on ax1 then stackplot on ax2.
++    x = ['16 May', '17 May']
++    y1 = [-22.717708333333402, 26.584999999999937]
++    y2 = [-0.08501399999999998, -2.9833019999999966]
++
++    fig, ax1 = plt.subplots()
++    ax1.plot(x, y1)
++    finite_before, before = _finite_intervaly(ax1)
++    assert finite_before
++
++    ax2 = ax1.twinx()
++    ax2.stackplot(x, y2)
++
++    finite_after, after = _finite_intervaly(ax1)
++    assert finite_after
++    # Stackplot on ax2 must not change ax1's data limits.
++    assert np.allclose(after, before, equal_nan=True)
++
++
++@pytest.mark.parametrize("kind", ["string", "datetime"])
++def test_twinx_units_propagate_for_various_unit_types(kind):
++    # Ensure xaxis units are shared between ax1 and twinx when units are already set on ax1.
++    if kind == "string":
++        x = ["0", "1", "2"]
++    else:
++        start = datetime(2020, 1, 1)
++        x = [start, start + timedelta(days=1), start + timedelta(days=2)]
++    y = [0, 1, 2]
++
++    fig, ax1 = plt.subplots()
++    ax1.plot(x, y)
++
++    ax2 = ax1.twinx()
++    assert ax2.xaxis.units is ax1.xaxis.units
++
++    # Also ensure that plotting on ax2 keeps ax1's x data limits finite and consistent.
++    finite_before, beforex = _finite_intervalx(ax1)
++    assert finite_before
++    ax2.plot(x, y[::-1])
++    finite_after, afterx = _finite_intervalx(ax1)
++    assert finite_after
++    assert np.allclose(afterx, beforex, equal_nan=True)
++
++
++def test_twiny_units_propagate_for_categorical_y():
++    # Ensure yaxis units are shared between ax1 and twiny when units are set on ax1's y.
++    x = [0, 1, 2]
++    y = ["a", "b", "c"]
++
++    fig, ax1 = plt.subplots()
++    ax1.plot(x, y)
++    assert ax1.yaxis.units is not None
++
++    ax2 = ax1.twiny()
++    assert ax2.yaxis.units is not None
++    assert ax2.yaxis.units is ax1.yaxis.units
++
++    # Ensure plotting on ax2 does not corrupt ax1's y data limits.
++    finite_before, beforey = _finite_intervaly(ax1)
++    assert finite_before
++    ax2.plot(x, y[::-1])
++    finite_after, aftery = _finite_intervaly(ax1)
++    assert finite_after
++    assert np.allclose(aftery, beforey, equal_nan=True)
++
++def test_twinx_does_not_propagate_nonshared_y_units():
++    # Set y units on ax1 via categorical data; twinx must not copy y units to ax2.
++    x = [0, 1, 2]
++    y = ["a", "b", "c"]
++    fig, ax1 = plt.subplots()
++    ax1.plot(x, y)
++    assert ax1.yaxis.units is not None
++
++    ax2 = ax1.twinx()
++    # y is non-shared for twinx; ensure units are not propagated.
++    assert ax2.yaxis.units is None
++
++
++def test_twiny_does_not_propagate_nonshared_x_units():
++    # Set x units on ax1 via string data; twiny must not copy x units to ax2.
++    x = ["0", "1", "2"]
++    y = [0, 1, 2]
++    fig, ax1 = plt.subplots()
++    ax1.plot(x, y)
++    assert ax1.xaxis.units is not None
++
++    ax2 = ax1.twiny()
++    # x is non-shared for twiny; ensure units are not propagated.
++    assert ax2.xaxis.units is None

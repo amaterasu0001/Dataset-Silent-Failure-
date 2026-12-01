@@ -1,0 +1,114 @@
+diff --git a/sklearn/tree/tests/test_export_single_feature.py b/sklearn/tree/tests/test_export_single_feature.py
+new file mode 100644
+index 000000000..21eb7bc18
+--- /dev/null
++++ b/sklearn/tree/tests/test_export_single_feature.py
+@@ -0,0 +1,108 @@
++from textwrap import dedent
++
++import numpy as np
++import pytest
++
++from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
++from sklearn.tree import export_text
++
++
++def test_export_text_single_feature_regressor_basic_and_show_weights():
++    # regression with single feature and multioutput target
++    X_single = [[-2], [-1], [-1], [1], [1], [2]]
++    y_mo = [[-1, -1], [-1, -1], [-1, -1], [1, 1], [1, 1], [1, 1]]
++    reg = DecisionTreeRegressor(max_depth=2, random_state=0)
++    reg.fit(X_single, y_mo)
++
++    expected = dedent("""
++    |--- first <= 0.0
++    |   |--- value: [-1.0, -1.0]
++    |--- first >  0.0
++    |   |--- value: [1.0, 1.0]
++    """).lstrip()
++    # Should not raise and should be identical with/without show_weights for regressors
++    assert export_text(reg, decimals=1, feature_names=['first']) == expected
++    assert export_text(reg, decimals=1, show_weights=True,
++                       feature_names=['first']) == expected
++
++
++def test_export_text_single_feature_classifier_without_and_with_weights():
++    # classification with single feature
++    X_single = [[-2], [-1], [-1], [1], [1], [2]]
++    y = [-1, -1, -1, 1, 1, 1]
++    clf = DecisionTreeClassifier(random_state=0, max_depth=2)
++    clf.fit(X_single, y)
++
++    # Without weights
++    expected_no_weights = dedent("""
++    |--- first <= 0.00
++    |   |--- class: -1
++    |--- first >  0.00
++    |   |--- class: 1
++    """).lstrip()
++    assert export_text(clf, feature_names=['first']) == expected_no_weights
++
++    # With weights, default decimals=2
++    expected_with_weights = dedent("""
++    |--- first <= 0.00
++    |   |--- weights: [3.00, 0.00] class: -1
++    |--- first >  0.00
++    |   |--- weights: [0.00, 3.00] class: 1
++    """).lstrip()
++    assert export_text(clf, show_weights=True, feature_names=['first']) == expected_with_weights
++
++
++def test_export_text_single_feature_default_feature_name_and_spacing():
++    # Ensure default feature name and spacing handling don't raise for single feature
++    X_single = [[-2], [-1], [-1], [1], [1], [2]]
++    y = [-1, -1, -1, 1, 1, 1]
++    clf = DecisionTreeClassifier(random_state=0)
++    clf.fit(X_single, y)
++
++    # Expect default feature name "feature_0"
++    expected = dedent("""
++    |--- feature_0 <= 0.00
++    |   |--- class: -1
++    |--- feature_0 >  0.00
++    |   |--- class: 1
++    """).lstrip()
++    assert export_text(clf) == expected
++
++    # Spacing=1 should still work
++    expected_spacing = dedent("""
++    |- feature_0 <= 0.00
++    | |- class: -1
++    |- feature_0 >  0.00
++    | |- class: 1
++    """).lstrip()
++    assert export_text(clf, spacing=1) == expected_spacing
++
++
++def test_export_text_single_feature_root_only_classifier_and_regressor():
++    # Root-only classifier (no split), feature_names length is 1
++    X = [[-2], [-1], [1], [2], [-3]]
++    y = [0, 0, 1, 1, 0]  # majority class 0 to avoid ties
++    clf = DecisionTreeClassifier(random_state=0, max_depth=1, min_samples_split=10)
++    clf.fit(X, y)
++    # Should not access feature_names at leaves and must not raise
++    # Only one line with class
++    out = export_text(clf, feature_names=['only'])
++    assert out == "|--- class: 0\n"
++
++    # Root-only regressor (no split), check value formatting with decimals
++    y_reg = [1.0, 1.0, 1.0, 1.0, 1.0]  # constant target
++    reg = DecisionTreeRegressor(random_state=0, max_depth=1, min_samples_split=10)
++    reg.fit(X, y_reg)
++    out_reg = export_text(reg, feature_names=['only'], decimals=1)
++    assert out_reg == "|--- value: [1.0]\n"
++
++
++def test_export_text_single_feature_feature_names_length_mismatch():
++    # Ensure proper error on mismatch with single feature model
++    X = [[-1], [1]]
++    y = [0, 1]
++    clf = DecisionTreeClassifier(random_state=0, max_depth=1)
++    clf.fit(X, y)
++    with pytest.raises(ValueError) as exc:
++        export_text(clf, feature_names=['a', 'b'])
++    assert "feature_names must contain 1 elements, got 2" in str(exc.value)

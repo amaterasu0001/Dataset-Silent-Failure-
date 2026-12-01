@@ -1,0 +1,236 @@
+diff --git a/tests/test_log_reg_scoring_path_fix.py b/tests/test_log_reg_scoring_path_fix.py
+new file mode 100644
+index 000000000..bd0b3bd4d
+--- /dev/null
++++ b/tests/test_log_reg_scoring_path_fix.py
+@@ -0,0 +1,230 @@
++import numpy as np
++import pytest
++
++from numpy.testing import assert_allclose
++
++from sklearn.datasets import make_classification
++from sklearn.metrics.scorer import get_scorer
++from sklearn.linear_model.logistic import (
++    LogisticRegression,
++    _log_reg_scoring_path,
++)
++
++
++def _prepare_params(lr):
++    # Helper to prepare parameters for _log_reg_scoring_path similar to original test
++    params = lr.get_params()
++    # Remove params not accepted by _log_reg_scoring_path signature
++    for key in ["C", "n_jobs", "warm_start"]:
++        if key in params:
++            del params[key]
++    return params
++
++
++@pytest.mark.parametrize(
++    "scoring, multiclass_agg_list",
++    [
++        ("accuracy", [""]),
++        ("precision", ["_macro", "_weighted"]),
++        # micro averaging equals accuracy for f1, precision, recall
++        ("f1", ["_macro", "_weighted"]),
++        ("neg_log_loss", [""]),
++        ("recall", ["_macro", "_weighted"]),
++    ],
++)
++def test_multinomial_scores_match_scikit_scorer(scoring, multiclass_agg_list):
++    # Multiclass dataset and multinomial solver/setting
++    X, y = make_classification(
++        n_samples=120, n_features=10, n_classes=3, n_informative=6, random_state=42
++    )
++    train, test = np.arange(90), np.arange(90, 120)
++    lr = LogisticRegression(
++        C=1.0, solver="lbfgs", multi_class="multinomial", random_state=0, max_iter=200
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y[train])
++
++    for averaging in multiclass_agg_list:
++        scorer = get_scorer(scoring + averaging)
++        coefs, Cs, scores, n_iter = _log_reg_scoring_path(
++            X, y, train, test, Cs=[1.0], scoring=scorer, **params
++        )
++        assert_allclose(
++            scores[0], scorer(lr, X[test], y[test]), rtol=1e-6, atol=1e-8
++        )
++
++
++def test_multinomial_binary_neg_log_loss_matches():
++    # Binary classification with multinomial should be consistent
++    X, y = make_classification(
++        n_samples=100, n_features=8, n_classes=2, n_informative=5, random_state=0
++    )
++    train, test = np.arange(80), np.arange(80, 100)
++    lr = LogisticRegression(
++        C=1.0, solver="lbfgs", multi_class="multinomial", random_state=0, max_iter=200
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y[train])
++    scorer = get_scorer("neg_log_loss")
++    _, _, scores, _ = _log_reg_scoring_path(
++        X, y, train, test, Cs=[1.0], scoring=scorer, **params
++    )
++    assert_allclose(
++        scores[0], scorer(lr, X[test], y[test]), rtol=1e-6, atol=1e-8
++    )
++
++
++def test_ovr_neg_log_loss_matches_with_liblinear():
++    # OvR case using liblinear solver
++    X, y = make_classification(
++        n_samples=120, n_features=10, n_classes=2, n_informative=6, random_state=123
++    )
++    train, test = np.arange(90), np.arange(90, 120)
++    lr = LogisticRegression(
++        C=1.0, solver="liblinear", multi_class="ovr", random_state=0, max_iter=200
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y[train])
++    scorer = get_scorer("neg_log_loss")
++    _, _, scores, _ = _log_reg_scoring_path(
++        X, y, train, test, Cs=[1.0], scoring=scorer, **params
++    )
++    assert_allclose(
++        scores[0], scorer(lr, X[test], y[test]), rtol=1e-6, atol=1e-8
++    )
++
++
++@pytest.mark.parametrize("fit_intercept", [True, False])
++def test_fit_intercept_consistency_for_multinomial(fit_intercept):
++    # Ensure that fit_intercept parameter yields consistent scoring path behavior
++    X, y = make_classification(
++        n_samples=110, n_features=7, n_classes=3, n_informative=5, random_state=7
++    )
++    train, test = np.arange(80), np.arange(80, 110)
++    lr = LogisticRegression(
++        C=1.0,
++        solver="lbfgs",
++        multi_class="multinomial",
++        random_state=0,
++        max_iter=300,
++        fit_intercept=fit_intercept,
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y[train])
++    scorer = get_scorer("accuracy")
++    _, _, scores, _ = _log_reg_scoring_path(
++        X, y, train, test, Cs=[1.0], scoring=scorer, **params
++    )
++    assert_allclose(scores[0], scorer(lr, X[test], y[test]), rtol=1e-12, atol=0)
++
++
++def test_sample_weight_effect_consistent_with_path_multinomial():
++    # Use sample_weight and ensure that trained coefficients via path yield same score
++    X, y = make_classification(
++        n_samples=150, n_features=9, n_classes=3, n_informative=6, random_state=21
++    )
++    rng = np.random.RandomState(21)
++    sample_weight = rng.rand(X.shape[0])
++    train, test = np.arange(120), np.arange(120, 150)
++    lr = LogisticRegression(
++        C=1.0, solver="lbfgs", multi_class="multinomial", random_state=0, max_iter=300
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y[train], sample_weight=sample_weight[train])
++    scorer = get_scorer("neg_log_loss")
++    _, _, scores, _ = _log_reg_scoring_path(
++        X,
++        y,
++        train,
++        test,
++        Cs=[1.0],
++        scoring=scorer,
++        sample_weight=sample_weight,
++        **params
++    )
++    assert_allclose(
++        scores[0], scorer(lr, X[test], y[test]), rtol=1e-6, atol=1e-8
++    )
++
++
++def test_string_labels_multinomial_neg_log_loss_matches():
++    # String labels should be handled and scores should match
++    X, y_num = make_classification(
++        n_samples=120, n_features=10, n_classes=3, n_informative=6, random_state=3
++    )
++    labels = np.array(["classA", "classB", "classC"])
++    y = labels[y_num]
++    train, test = np.arange(90), np.arange(90, 120)
++    lr = LogisticRegression(
++        C=1.0, solver="lbfgs", multi_class="multinomial", random_state=0, max_iter=300
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y[train])
++    scorer = get_scorer("neg_log_loss")
++    _, _, scores, _ = _log_reg_scoring_path(
++        X, y, train, test, Cs=[1.0], scoring=scorer, **params
++    )
++    assert_allclose(
++        scores[0], scorer(lr, X[test], y[test]), rtol=1e-6, atol=1e-8
++    )
++
++
++def test_scoring_none_uses_score_method_multinomial():
++    # When scoring=None, path should use estimator.score
++    X, y = make_classification(
++        n_samples=100, n_features=6, n_classes=3, n_informative=4, random_state=11
++    )
++    train, test = np.arange(80), np.arange(80, 100)
++    lr = LogisticRegression(
++        C=1.0, solver="lbfgs", multi_class="multinomial", random_state=0, max_iter=200
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y[train])
++    _, _, scores, _ = _log_reg_scoring_path(
++        X, y, train, test, Cs=[1.0], scoring=None, **params
++    )
++    assert_allclose(scores[0], lr.score(X[test], y[test]), rtol=1e-12, atol=0)
++
++
++def test_scoring_none_with_pos_class_ovr():
++    # OvR with pos_class should relabel y_test and still produce consistent accuracy
++    X, y = make_classification(
++        n_samples=100, n_features=6, n_classes=2, n_informative=4, random_state=17
++    )
++    train, test = np.arange(80), np.arange(80, 100)
++    # Map to {-1, 1} classes explicitly for ovR internal consistency with pos_class
++    y_signed = np.where(y == 1, 1, -1)
++    lr = LogisticRegression(
++        C=1.0, solver="liblinear", multi_class="ovr", random_state=0, max_iter=200
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y_signed[train])
++    _, _, scores, _ = _log_reg_scoring_path(
++        X, y_signed, train, test, Cs=[1.0], scoring=None, pos_class=1, **params
++    )
++    assert_allclose(scores[0], lr.score(X[test], y_signed[test]), rtol=1e-12, atol=0)
++
++
++if __name__ == "__main__":
++    # Allow running this test module standalone
++    import pytest as _pytest
++
++    _pytest.main([__file__])
++def test_multinomial_neg_log_loss_matches_with_string_scorer():
++    # Ensure that passing scoring as a string uses multinomial probabilities for scoring
++    X, y = make_classification(
++        n_samples=140, n_features=12, n_classes=3, n_informative=7, random_state=123
++    )
++    train, test = np.arange(100), np.arange(100, 140)
++    lr = LogisticRegression(
++        C=1.0, solver="lbfgs", multi_class="multinomial", random_state=0, max_iter=300
++    )
++    params = _prepare_params(lr)
++    lr.fit(X[train], y[train])
++    # Pass scoring as a string to exercise code paths that handle string scorers
++    _, _, scores, _ = _log_reg_scoring_path(
++        X, y, train, test, Cs=[1.0], scoring="neg_log_loss", **params
++    )
++    scorer = get_scorer("neg_log_loss")
++    # With multinomial, the path score should match the standard scorer's output
++    assert_allclose(scores[0], scorer(lr, X[test], y[test]), rtol=1e-6, atol=1e-8)

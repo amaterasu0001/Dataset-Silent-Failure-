@@ -1,0 +1,108 @@
+diff --git a/tests/expressions/test_mod_expressions_extended.py b/tests/expressions/test_mod_expressions_extended.py
+new file mode 100644
+index 0000000000..8454630b0c
+--- /dev/null
++++ b/tests/expressions/test_mod_expressions_extended.py
+@@ -0,0 +1,102 @@
++from django.core.exceptions import FieldError
++from django.db.models import (
++    AutoField,
++    DecimalField,
++    Expression,
++    FloatField,
++    IntegerField,
++    Value,
++)
++from django.db.models.expressions import CombinedExpression, Combinable
++from django.test import SimpleTestCase
++
++
++class ModCombinedExpressionOutputFieldTests(SimpleTestCase):
++    def test_numeric_output_field_with_mod_matches_other_operators(self):
++        """
++        For the same numeric field combinations tested by CombinedExpressionTests
++        (integer/auto/decimal/float), MOD should participate in output_field
++        resolution in the same way as the other arithmetic operators.
++        """
++        tests = [
++            (IntegerField, AutoField, IntegerField),
++            (AutoField, IntegerField, IntegerField),
++            (IntegerField, DecimalField, DecimalField),
++            (DecimalField, IntegerField, DecimalField),
++            (IntegerField, FloatField, FloatField),
++            (FloatField, IntegerField, FloatField),
++        ]
++        for lhs, rhs, combined in tests:
++            for order in ("lhs % rhs", "rhs % lhs"):
++                left_cls, right_cls = (lhs, rhs) if order == "lhs % rhs" else (rhs, lhs)
++                with self.subTest(
++                    lhs=left_cls,
++                    rhs=right_cls,
++                    combined=combined,
++                    order=order,
++                ):
++                    expr = CombinedExpression(
++                        Expression(left_cls()),
++                        Combinable.MOD,
++                        Expression(right_cls()),
++                    )
++                    self.assertIsInstance(expr.output_field, combined)
++
++    def test_mod_with_null_requires_explicit_output_field(self):
++        """
++        Using MOD with NULL should behave like other arithmetic operators and
++        raise FieldError when output_field is accessed.
++        """
++
++        def null():
++            return Value(None)
++
++        tests = [
++            # NULL on the RHS.
++            (AutoField, Combinable.MOD, null),
++            (DecimalField, Combinable.MOD, null),
++            (FloatField, Combinable.MOD, null),
++            (IntegerField, Combinable.MOD, null),
++            # NULL on the LHS.
++            (null, Combinable.MOD, IntegerField),
++            (null, Combinable.MOD, DecimalField),
++            (null, Combinable.MOD, FloatField),
++        ]
++        for lhs, connector, rhs in tests:
++            msg = (
++                f"Cannot infer type of {connector!r} expression involving these types: "
++            )
++            with self.subTest(lhs=lhs, connector=connector, rhs=rhs):
++                expr = CombinedExpression(
++                    Expression(lhs()),
++                    connector,
++                    Expression(rhs()),
++                )
++                with self.assertRaisesMessage(FieldError, msg):
++                    expr.output_field
++
++    def test_mod_with_zero_rhs_still_resolves_output_field(self):
++        """
++        A zero divisor is a runtime error for evaluation, but it must not prevent
++        output_field from being inferred.
++        """
++        lhs = Value(10, output_field=IntegerField())
++        rhs = Value(0, output_field=IntegerField())
++        expr = CombinedExpression(lhs, Combinable.MOD, rhs)
++        # Type inference should still succeed for MOD with integer operands.
++        self.assertIsInstance(expr.output_field, IntegerField)
++    def test_mod_float_float_resolves_to_float(self):
++        expr = CombinedExpression(
++            Expression(FloatField()),
++            Combinable.MOD,
++            Expression(FloatField()),
++        )
++        self.assertIsInstance(expr.output_field, FloatField)
++
++    def test_mod_decimal_decimal_resolves_to_decimal(self):
++        expr = CombinedExpression(
++            Expression(DecimalField()),
++            Combinable.MOD,
++            Expression(DecimalField()),
++        )
++        self.assertIsInstance(expr.output_field, DecimalField)

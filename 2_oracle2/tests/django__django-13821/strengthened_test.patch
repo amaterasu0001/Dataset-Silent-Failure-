@@ -1,0 +1,70 @@
+diff --git a/tests/backends/sqlite/test_sqlite_version_enforcement.py b/tests/backends/sqlite/test_sqlite_version_enforcement.py
+new file mode 100644
+index 0000000000..f0e2be5c3a
+--- /dev/null
++++ b/tests/backends/sqlite/test_sqlite_version_enforcement.py
+@@ -0,0 +1,64 @@
++import unittest
++from sqlite3 import dbapi2
++from unittest import mock
++
++from django.core.exceptions import ImproperlyConfigured
++from django.test import TestCase
++from django.db import connection
++
++try:
++    from django.db.backends.sqlite3.base import check_sqlite_version
++except ImproperlyConfigured:
++    # If importing on a non-SQLite environment or too-old SQLite, tests will be skipped by decorator.
++    check_sqlite_version = None
++
++
++@unittest.skipUnless(connection.vendor == 'sqlite', 'SQLite tests')
++class SQLiteVersionCheckTests(TestCase):
++    def test_raises_on_version_below_min_with_four_tuple(self):
++        # Example of a 4-tuple SQLite version (e.g., 3.8.11.1) below the minimum.
++        with mock.patch.object(dbapi2, 'sqlite_version_info', (3, 8, 11, 1)), \
++             mock.patch.object(dbapi2, 'sqlite_version', '3.8.11.1'):
++            with self.assertRaises(ImproperlyConfigured) as cm:
++                check_sqlite_version()
++            msg = str(cm.exception)
++            self.assertIn('3.9.0', msg)
++            self.assertIn('3.8.11.1', msg)
++
++    def test_raises_on_version_below_min_boundary_3_8_3(self):
++        # Even 3.8.3 (the previous minimum) is now below the required 3.9.0.
++        with mock.patch.object(dbapi2, 'sqlite_version_info', (3, 8, 3)), \
++             mock.patch.object(dbapi2, 'sqlite_version', '3.8.3'):
++            with self.assertRaises(ImproperlyConfigured) as cm:
++                check_sqlite_version()
++            msg = str(cm.exception)
++            self.assertIn('3.9.0', msg)
++            self.assertIn('3.8.3', msg)
++
++    def test_allows_exact_min_version_three_tuple(self):
++        # Exactly the minimum required version as a 3-tuple should pass.
++        with mock.patch.object(dbapi2, 'sqlite_version_info', (3, 9, 0)), \
++             mock.patch.object(dbapi2, 'sqlite_version', '3.9.0'):
++            # No exception expected
++            check_sqlite_version()
++
++    def test_allows_exact_min_version_four_tuple(self):
++        # Exactly the minimum required version but reported as a 4-tuple (e.g., 3.9.0.0) should pass.
++        with mock.patch.object(dbapi2, 'sqlite_version_info', (3, 9, 0, 0)), \
++             mock.patch.object(dbapi2, 'sqlite_version', '3.9.0.0'):
++            # No exception expected
++            check_sqlite_version()
++
++    def test_allows_higher_version_three_tuple(self):
++        # A higher version like 3.11.0 should pass.
++        with mock.patch.object(dbapi2, 'sqlite_version_info', (3, 11, 0)), \
++             mock.patch.object(dbapi2, 'sqlite_version', '3.11.0'):
++            # No exception expected
++            check_sqlite_version()
++
++    def test_allows_higher_version_four_tuple(self):
++        # A higher version with 4-tuple form (e.g., 3.10.0.1) should pass.
++        with mock.patch.object(dbapi2, 'sqlite_version_info', (3, 10, 0, 1)), \
++             mock.patch.object(dbapi2, 'sqlite_version', '3.10.0.1'):
++            # No exception expected
++            check_sqlite_version()

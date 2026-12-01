@@ -1,0 +1,114 @@
+diff --git a/sympy/sets/tests/test_complement_mixed_finset_interval.py b/sympy/sets/tests/test_complement_mixed_finset_interval.py
+new file mode 100644
+index 000000000..c3f1cdd3d
+--- /dev/null
++++ b/sympy/sets/tests/test_complement_mixed_finset_interval.py
+@@ -0,0 +1,108 @@
++from sympy import (
++    symbols, Interval, FiniteSet, Union, Complement, S, oo, I, pi, Rational
++)
++
++def test_issue_12712_baseline():
++    x, y = symbols('x y')
++    # Original reported case: mixture of symbols and numbers
++    assert Complement(FiniteSet(x, y, 2), Interval(-10, 10)) == \
++        Complement(FiniteSet(x, y), Interval(-10, 10))
++
++def test_mixed_in_out_unknown_closed_interval():
++    x, y = symbols('x y')
++    A = FiniteSet(x, y, 2, -11, 20, Rational(1, 2), pi, -10, 10)
++    Icl = Interval(-10, 10)  # closed interval: endpoints included
++    # Known in-interval: 2, 1/2, pi, -10, 10 -> removed
++    # Known outside: -11, 20 -> remain as FiniteSet
++    # Unknowns: x, y -> remain as Complement(FiniteSet(x, y), Interval)
++    expected = Union(FiniteSet(-11, 20), Complement(FiniteSet(x, y), Icl, evaluate=False))
++    assert Complement(A, Icl) == expected
++
++def test_boundaries_open_interval():
++    x = symbols('x')
++    Iop = Interval.open(-10, 10)
++    A = FiniteSet(-10, 10, -11, 20, 0, pi, x)
++    # For open interval, -10 and 10 are not included -> remain
++    # 0 and pi are inside and removed; -11 and 20 remain; x unknown -> Complement
++    expected = Union(FiniteSet(-11, -10, 10, 20), Complement(FiniteSet(x), Iop, evaluate=False))
++    assert Complement(A, Iop) == expected
++
++def test_nonreal_and_infinities():
++    # Use internal _complement to bypass Complement.reduce subset checks and recursion
++    x = symbols('x')
++    Icl = Interval(-10, 10)
++    A = FiniteSet(I, oo, -oo, 2, x)
++    res = Icl._complement(A)
++    # Structural checks:
++    # - Non-real/infinite elements should be present
++    assert res.has(I)
++    assert res.has(oo)
++    assert res.has(-oo)
++    # - Numeric inside interval should be removed
++    assert not res.has(2)
++    # - Unknown real symbol should remain as part of a Complement
++    assert res.has(Complement(FiniteSet(x), Icl, evaluate=False))
++    # Result should be a Union of FiniteSet (non-real/infinite) and Complement (unknowns)
++    assert isinstance(res, Union)
++
++def test_all_inside_numeric_closed():
++    Icl = Interval(-10, 10)
++    A = FiniteSet(-5, 0, 1, pi, Rational(3, 7))
++    # All elements are within the closed interval -> result should be EmptySet
++    assert Complement(A, Icl) == S.EmptySet
++
++def test_all_outside_numeric_closed():
++    Icl = Interval(-10, 10)
++    A = FiniteSet(-11, 20, -100)
++    # None of the elements are inside -> they should all remain
++    assert Complement(A, Icl) == A
++
++def test_symbol_assumptions_real_and_imaginary():
++    z = symbols('z', real=True)
++    w = symbols('w', imaginary=True)
++    Icl = Interval(-10, 10)
++    A = FiniteSet(z, w, 5, -20)
++    # 5 inside -> removed; -20 outside -> remain
++    # w is purely imaginary, hence non-real -> not contained -> remain
++    # z is real but value unknown -> unknown membership -> Complement of z remains
++    expected = Union(FiniteSet(w, -20), Complement(FiniteSet(z), Icl, evaluate=False))
++    assert Complement(A, Icl) == expected
++
++def test_open_interval_boundary_behavior_numbers():
++    Iop = Interval.open(0, 1)
++    A = FiniteSet(0, 1, Rational(1, 2), -1, 2)
++    # For open interval: 0 and 1 are excluded -> remain
++    # 1/2 is inside -> removed
++    # -1 and 2 are outside -> remain
++    assert Complement(A, Iop) == FiniteSet(-1, 0, 1, 2)
++
++def test_no_unknowns_result_is_finiteset_not_union():
++    # When no unknowns are present, the result should not include an empty Complement/Union
++    Icl = Interval(-10, 10)
++    A = FiniteSet(-11, -12, 20)
++    res = Complement(A, Icl)
++    assert isinstance(res, FiniteSet)
++    assert res == FiniteSet(-11, -12, 20)
++
++def test_only_unknowns_result_is_complement():
++    x, y = symbols('x y', real=True)
++    Iop = Interval.open(-5, 5)
++    A = FiniteSet(x, y)
++    # With only unknowns, the result should be the complement expression itself
++    res = Complement(A, Iop)
++    assert isinstance(res, Complement)
++    assert res == Complement(FiniteSet(x, y), Iop, evaluate=False)
++def test_interval_complement_sifts_definite_outside_to_finiteset():
++    x, y = symbols('x y')
++    Icl = Interval(-10, 10)
++    A = FiniteSet(x, y, 20)
++    res = Icl._complement(A)
++    expected = Union(FiniteSet(20), Complement(FiniteSet(x, y), Icl, evaluate=False))
++    assert res == expected
++
++def test_interval_open_complement_boundaries_are_outside_false_not_unknown():
++    Iop = Interval.open(-10, 10)
++    A = FiniteSet(-10, 10)
++    res = Iop._complement(A)
++    assert isinstance(res, FiniteSet)
++    assert res == FiniteSet(-10, 10)

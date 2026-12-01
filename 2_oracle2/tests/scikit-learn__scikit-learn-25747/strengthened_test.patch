@@ -1,0 +1,146 @@
+diff --git a/sklearn/utils/tests/test_set_output_feature_union_pandas.py b/sklearn/utils/tests/test_set_output_feature_union_pandas.py
+new file mode 100644
+index 000000000..7bf53a980
+--- /dev/null
++++ b/sklearn/utils/tests/test_set_output_feature_union_pandas.py
+@@ -0,0 +1,140 @@
++import numpy as np
++import pytest
++
++from sklearn.utils._set_output import _wrap_in_pandas_container
++
++
++def test_feature_union_with_pandas_transform_output_aggregating_transformer_keeps_index():
++    """Non-regression test for gh-25730.
++
++    Ensure that when transform_output="pandas" is set, and a transformer inside a
++    FeatureUnion returns a pandas object with a different index length due to
++    aggregation, the index is not overridden by the original input index.
++    """
++    pd = pytest.importorskip("pandas")
++    from sklearn.base import BaseEstimator, TransformerMixin
++    from sklearn.pipeline import make_union
++    from sklearn import config_context
++
++    # Build hourly data over 4 days: 4 * 24 = 96 samples
++    index = pd.date_range(start="2020-01-01", periods=96, freq="H")
++    data = pd.DataFrame({"value": [10] * len(index)}, index=index)
++    # Grouping key by calendar date
++    data["date"] = index.date  # yields 4 distinct dates
++
++    class MyTransformer(BaseEstimator, TransformerMixin):
++        def fit(self, X, y=None):
++            return self
++
++        def transform(self, X, y=None):
++            # Return a pandas Series aggregated by date (length reduced from 96 -> 4)
++            # FeatureUnion will handle this Series; with pandas output wrapping,
++            # the result will be a DataFrame and should keep the aggregated index.
++            return X["value"].groupby(X["date"]).sum()
++
++    with config_context(transform_output="pandas"):
++        # Should not raise and should keep the aggregated index (4 rows)
++        res = make_union(MyTransformer()).fit_transform(data)
++
++    assert isinstance(res, pd.DataFrame)
++    # Expect 4 rows corresponding to 4 unique dates
++    expected_index = pd.Index(np.unique(data["date"]))
++    assert len(res) == len(expected_index)
++    # Index should be preserved (not overridden by original 96-length index)
++    assert len(res.index) == len(expected_index) and set(res.index) == set(expected_index)
++
++
++def test__wrap_in_pandas_container_dataframe_mismatched_index_is_preserved():
++    """When data_to_wrap is already a DataFrame, _wrap_in_pandas_container must
++    not override its index even if a mismatched index is provided.
++    """
++    pd = pytest.importorskip("pandas")
++
++    X_df = pd.DataFrame({"a": [1, 2, 3]}, index=["x", "y", "z"])
++    new_index = pd.Index([0, 1, 2, 3])  # mismatched length on purpose
++
++    out = _wrap_in_pandas_container(X_df, columns=None, index=new_index)
++    # Should return the same DataFrame with the same index unchanged
++    assert out.equals(X_df)
++    assert out.index.equals(X_df.index)
++def test_feature_union_with_two_aggregating_transformers_keeps_index_and_shape():
++    """Ensure that FeatureUnion with two transformers that aggregate rows and return
++    pandas results keeps the aggregated index and yields correct shape under
++    transform_output='pandas'.
++    """
++    pd = pytest.importorskip("pandas")
++    from sklearn.base import BaseEstimator, TransformerMixin
++    from sklearn.pipeline import make_union
++    from sklearn import config_context
++
++    # Build hourly data over 3 days: 3 * 24 = 72 samples
++    index = pd.date_range(start="2020-01-01", periods=72, freq="H")
++    data = pd.DataFrame({"value": [1] * len(index)}, index=index)
++    data["date"] = index.date  # 3 distinct dates
++
++    class AggTransformer(BaseEstimator, TransformerMixin):
++        def fit(self, X, y=None):
++            return self
++
++        def transform(self, X, y=None):
++            # Aggregate per date -> length 3
++            s = X["value"].groupby(X["date"]).sum()
++            # returning a Series here; FeatureUnion and set_output wrapping should
++            # handle it and preserve the aggregated index on the final DataFrame.
++            return s
++
++    with config_context(transform_output="pandas"):
++        res = make_union(AggTransformer(), AggTransformer()).fit_transform(data)
++
++    assert isinstance(res, pd.DataFrame)
++    expected_index = pd.Index(np.unique(data["date"]))
++    assert res.shape[0] == len(expected_index)
++    assert res.shape[1] == 2
++    assert len(res.index) == len(expected_index) and set(res.index) == set(expected_index)
++
++
++def test__wrap_in_pandas_container_dataframe_updates_columns_preserves_index():
++    """If data_to_wrap is a DataFrame, columns should be updated when provided,
++    but the index must remain unchanged even if a mismatched index is passed.
++    """
++    pd = pytest.importorskip("pandas")
++
++    X_df = pd.DataFrame({"a": [1, 2]}, index=["i0", "i1"])
++    new_columns = pd.Index(["c0"])
++    mismatched_index = pd.Index(["x", "y", "z"])
++
++    out = _wrap_in_pandas_container(X_df, columns=new_columns, index=mismatched_index)
++
++    # Index preserved
++    assert out.index.equals(X_df.index)
++    # Columns updated
++    assert list(out.columns) == list(new_columns)
++    # Same object returned
++def test_set_output_pandas_uses_get_feature_names_out_for_columns():
++    """Under transform_output='pandas', the wrapper must use estimator.get_feature_names_out
++    to set the resulting DataFrame columns."""
++    pd = pytest.importorskip("pandas")
++    from sklearn.base import TransformerMixin
++    from sklearn import config_context
++
++    class NamingTransformer(TransformerMixin):
++        def fit(self, X, y=None):
++            return self
++
++        def transform(self, X, y=None):
++            import numpy as np
++            X = np.asarray(X)
++            # Always return 2 output features as ndarray
++            return X[:, :2]
++
++        def get_feature_names_out(self, input_features=None):
++            import numpy as np
++            return np.asarray(["feat_0", "feat_1"], dtype=object)
++
++    X = np.asarray([[1, 2, 3], [4, 5, 6]])
++    with config_context(transform_output="pandas"):
++        est = NamingTransformer()
++        out = est.fit_transform(X)
++
++    assert isinstance(out, pd.DataFrame)
++    assert list(out.columns) == ["feat_0", "feat_1"]

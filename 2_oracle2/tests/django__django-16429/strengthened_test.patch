@@ -1,0 +1,110 @@
+diff --git a/tests/utils_tests/test_timesince.py b/tests/utils_tests/test_timesince.py
+index bf05f32f5e..8a6c971f55 100644
+--- a/tests/utils_tests/test_timesince.py
++++ b/tests/utils_tests/test_timesince.py
+@@ -1,7 +1,7 @@
+ import datetime
+ 
+ from django.test import TestCase
+-from django.test.utils import requires_tz_support
++from django.test.utils import override_settings, requires_tz_support
+ from django.utils import timezone, translation
+ from django.utils.timesince import timesince, timeuntil
+ from django.utils.translation import npgettext_lazy
+@@ -171,7 +171,7 @@ class TimesinceTests(TestCase):
+         self.assertEqual(timeuntil(past), "0\xa0minutes")
+ 
+     def test_thousand_years_ago(self):
+-        t = datetime.datetime(1007, 8, 14, 13, 46, 0)
++        t = self.t.replace(year=self.t.year - 1000)
+         self.assertEqual(timesince(t, self.t), "1000\xa0years")
+         self.assertEqual(timeuntil(self.t, t), "1000\xa0years")
+ 
+@@ -240,3 +240,87 @@ class TimesinceTests(TestCase):
+         msg = "depth must be greater than 0."
+         with self.assertRaisesMessage(ValueError, msg):
+             timesince(self.t, self.t, depth=0)
++
++
++@requires_tz_support
++@override_settings(USE_TZ=True)
++class TZAwareTimesinceTests(TimesinceTests):
++    def setUp(self):
++        super().setUp()
++        # Make base datetime timezone-aware using the default timezone.
++        self.t = timezone.make_aware(self.t, timezone.get_default_timezone())
++
++    def test_long_interval_with_tz_default_now(self):
++        """
++        A datetime more than one month in the past with USE_TZ=True and no
++        explicit 'now' argument should not crash and should report at least
++        one month.
++        """
++        now = timezone.now()
++        d = now - datetime.timedelta(days=31)
++        # Ensure both are aware and comparable without raising TypeError.
++        self.assertIsNotNone(d.tzinfo)
++        result = timesince(d)
++        self.assertIn("\xa0month", result)
++
++    def test_long_interval_with_tz_explicit_now(self):
++        """
++        Same scenario as above but with an explicit aware 'now' argument.
++        """
++        now = timezone.now()
++        d = now - datetime.timedelta(days=45)
++        result = timesince(d, now=now)
++        self.assertIn("\xa0month", result)
++
++    def test_just_under_one_month_with_tz(self):
++        """
++        Slightly less than one month should still be counted in weeks/days
++        and not trigger month logic inconsistently when tz-aware.
++        """
++        tz = timezone.get_default_timezone()
++        now = timezone.make_aware(datetime.datetime(2022, 2, 1, 0, 0, 0), tz)
++        d = timezone.make_aware(datetime.datetime(2022, 1, 2, 0, 0, 0), tz)
++        result = timesince(d, now=now)
++        # Expect something that does not start with '1\xa0month'.
++        self.assertFalse(result.startswith("1\xa0month"))
++
++    def test_multiple_years_with_tz(self):
++        """
++        Larger intervals with aware datetimes should still be handled using
++        the same units as naive ones.
++        """
++        now = timezone.now()
++        past = now - datetime.timedelta(days=365 * 3 + 10)
++        result = timesince(past, now=now)
++        # At least '3 years' should be mentioned; depending on leap years, it
++        # may be rounded up to 4.
++        self.assertTrue(
++            result.startswith("3\xa0year")
++            or result.startswith("4\xa0year"),
++            msg="Unexpected result for multiple-year aware interval: %r" % result,
++        )
++
++    def test_timeuntil_with_tz_long_interval(self):
++        """
++        timeuntil() with aware datetimes and long intervals should also not
++        crash and should include month or year units.
++        """
++        now = timezone.now()
++        future = now + datetime.timedelta(days=400)
++        result = timeuntil(future, now=now)
++        self.assertTrue(
++            "\xa0month" in result or "\xa0year" in result,
++            msg="Expected month or year unit in: %r" % result,
++        )
++ 
++@requires_tz_support
++@override_settings(USE_TZ=True)
++class CrossTZTimesincePivotTests(TestCase):
++    def test_cross_tz_month_remainder_uses_d_timezone_for_pivot(self):
++        tz_d = timezone.get_fixed_timezone(300)  # UTC+05:00
++        tz_now = timezone.get_fixed_timezone(0)  # UTC
++        d = timezone.make_aware(datetime.datetime(2020, 1, 31, 0, 0, 0), tz_d)
++        now = timezone.make_aware(datetime.datetime(2020, 3, 5, 22, 0, 0), tz_now)
++        result = timesince(d, now=now)
++        self.assertEqual(result, "1\xa0month, 1\xa0week")
++

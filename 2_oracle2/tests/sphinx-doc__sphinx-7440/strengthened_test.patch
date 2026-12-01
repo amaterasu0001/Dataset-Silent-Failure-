@@ -1,0 +1,87 @@
+diff --git a/tests/test_glossary_case_sensitive.py b/tests/test_glossary_case_sensitive.py
+new file mode 100644
+index 000000000..9197fada7
+--- /dev/null
++++ b/tests/test_glossary_case_sensitive.py
+@@ -0,0 +1,81 @@
++import pytest
++
++from docutils import nodes
++from docutils.nodes import definition, definition_list, definition_list_item, term
++
++from sphinx.addnodes import glossary, index, pending_xref
++from sphinx.testing import restructuredtext
++from sphinx.testing.util import assert_node
++
++
++def test_glossary_case_distinct_terms(app, status, warning):
++    text = (".. glossary::\n"
++            "\n"
++            "   mysql\n"
++            "       lower description\n"
++            "\n"
++            "   MySQL\n"
++            "       upper description\n")
++    doctree = restructuredtext.parse(app, text, "case_sensitive")
++
++    # doctree structure: two items: 'mysql' and 'MySQL', each with a definition and index entry
++    assert_node(doctree, (
++        [glossary, definition_list, (
++            [definition_list_item, ([term, ("mysql", index)],
++                                    definition)],
++            [definition_list_item, ([term, ("MySQL", index)],
++                                    definition)]
++        )],
++    ))
++
++    # index entries should reflect exact case and distinct target IDs
++    # First item 'mysql'
++    assert_node(doctree[0][0][0][0][1],
++                entries=[("single", "mysql", "term-mysql", "main", None)])
++    assert_node(doctree[0][0][0][1],
++                [nodes.definition, nodes.paragraph, "lower description"])
++
++    # Second item 'MySQL'
++    assert_node(doctree[0][0][1][0][1],
++                entries=[("single", "MySQL", "term-MySQL", "main", None)])
++    assert_node(doctree[0][0][1][1],
++                [nodes.definition, nodes.paragraph, "upper description"])
++
++    # ensure no duplicate warning was emitted for mixed-case distinct terms
++    assert "duplicate term description" not in warning.getvalue()
++
++    # domain objects should contain both entries with exact case and distinct IDs
++    objects = list(app.env.get_domain("std").get_objects())
++    assert ("mysql", "mysql", "term", "case_sensitive", "term-mysql", -1) in objects
++    assert ("MySQL", "MySQL", "term", "case_sensitive", "term-MySQL", -1) in objects
++
++
++def test_glossary_duplicate_same_case_warning(app, status, warning):
++    text = (".. glossary::\n"
++            "\n"
++            "   MySQL\n"
++            "   MySQL\n")
++    restructuredtext.parse(app, text, "dup_same_case")
++    # same-case duplicates should still warn
++    w = warning.getvalue()
++    assert "duplicate term description" in w
++    assert "MySQL" in w
++def test_term_role_case_sensitive_xref(app, status, warning):
++    text = (".. glossary::\n"
++            "\n"
++            "   mysql\n"
++            "       lower\n"
++            "\n"
++            "   MySQL\n"
++            "       upper\n"
++            "\n"
++            "Paragraph uses :term:`mysql` and :term:`MySQL`.\n")
++    doctree = restructuredtext.parse(app, text, "xref_case")
++
++    # collect references and ensure both expected refids are present
++    xrefs = [n for n in doctree.traverse(pending_xref) if n.get('reftype') == 'term']
++    targets = {x.get('reftarget') for x in xrefs}
++    assert {'mysql', 'MySQL'}.issubset(targets)
++
++    # no undefined reference warnings should be present
++    assert "undefined" not in warning.getvalue()

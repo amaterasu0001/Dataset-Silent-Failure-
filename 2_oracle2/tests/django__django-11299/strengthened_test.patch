@@ -1,0 +1,261 @@
+diff --git a/tests/checks/__init__.py b/tests/checks/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/tests/checks/test_checkconstraint_or_queries.py b/tests/checks/test_checkconstraint_or_queries.py
+new file mode 100644
+index 0000000000..b078618b28
+--- /dev/null
++++ b/tests/checks/test_checkconstraint_or_queries.py
+@@ -0,0 +1,252 @@
++from django.db import connection, migrations, models, transaction
++from django.db.migrations.migration import Migration
++from django.db.migrations.state import ProjectState
++from django.db.utils import IntegrityError
++from django.test import SimpleTestCase, TransactionTestCase, skipUnlessDBFeature
++
++from django.db.models import CharField, F, IntegerField, Q
++from django.db.models.expressions import SimpleCol
++from django.db.models.lookups import GreaterThan, IsNull, LessThan
++from django.db.models.sql.query import Query
++
++
++class CheckConstraintOrMigrationTests(TransactionTestCase):
++    """
++    Create a temporary Pony model and apply constraints using migrations.
++    """
++    available_apps = ['checks']
++
++    def set_up_test_model_minimal(self, app_label):
++        """
++        Create the Pony model and return (from_state, to_state) where from_state
++        includes the created model and to_state is a clone for applying forwards.
++        """
++        project_state = ProjectState()
++        migration = Migration('init_%s' % app_label, app_label)
++        migration.operations = [
++            migrations.CreateModel(
++                "Pony",
++                [
++                    ("id", models.AutoField(primary_key=True)),
++                    ("pink", models.IntegerField(default=3)),
++                    ("weight", models.FloatField()),
++                ],
++                options={"swappable": "TEST_SWAP_MODEL"},
++            ),
++        ]
++        with connection.schema_editor() as editor:
++            from_state = migration.apply(project_state, editor)
++        return from_state, from_state.clone()
++
++    @skipUnlessDBFeature('supports_table_check_constraints')
++    def test_add_or_constraint_basic(self):
++        app_label = 'test_addorconstraint_ext_basic'
++        from_state, to_state = self.set_up_test_model_minimal(app_label)
++        check = Q(pink__gt=2, weight__gt=2) | Q(weight__lt=0)
++        constraint = models.CheckConstraint(check=check, name='add_constraint_or_basic')
++        operation = migrations.AddConstraint('Pony', constraint)
++        operation.state_forwards(app_label, to_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, from_state, to_state)
++        Pony = to_state.apps.get_model(app_label, 'Pony')
++        # Invalid: (pink>2 AND weight>2) OR weight<0 -> both sides false.
++        with self.assertRaises(IntegrityError), transaction.atomic():
++            Pony.objects.create(pink=2, weight=3.0)
++        # Invalid: left fails (weight<=2) and right fails (weight>=0).
++        with self.assertRaises(IntegrityError), transaction.atomic():
++            Pony.objects.create(pink=3, weight=1.0)
++        # Valid cases.
++        Pony.objects.bulk_create([
++            Pony(pink=3, weight=-1.0),  # right side true
++            Pony(pink=1, weight=-1.0),  # right side true
++            Pony(pink=3, weight=3.0),   # left side true
++        ])
++
++    @skipUnlessDBFeature('supports_table_check_constraints')
++    def test_add_or_constraint_both_sides_and(self):
++        app_label = 'test_addorconstraint_ext_bothsides'
++        from_state, to_state = self.set_up_test_model_minimal(app_label)
++        check = Q(pink__gte=2, weight__gte=1) | Q(pink__lt=0, weight__lt=0)
++        constraint = models.CheckConstraint(check=check, name='add_constraint_or_bothsides')
++        operation = migrations.AddConstraint('Pony', constraint)
++        operation.state_forwards(app_label, to_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, from_state, to_state)
++        Pony = to_state.apps.get_model(app_label, 'Pony')
++        # Invalid: doesn't satisfy either conjunction.
++        with self.assertRaises(IntegrityError), transaction.atomic():
++            Pony.objects.create(pink=1, weight=1.0)
++        with self.assertRaises(IntegrityError), transaction.atomic():
++            Pony.objects.create(pink=2, weight=0.0)
++        # Valid: left conjunction true.
++        Pony.objects.create(pink=2, weight=1.0)
++        # Valid: right conjunction true.
++        Pony.objects.create(pink=-1, weight=-0.1)
++
++    @skipUnlessDBFeature('supports_table_check_constraints')
++    def test_add_or_constraint_with_isnull_and_f(self):
++        """
++        Include an IsNull lookup in the AND side to exercise SimpleCol in check
++        compilation and an F() comparison on the OR side.
++        """
++        app_label = 'test_addorconstraint_ext_isnull_f'
++        from_state, to_state = self.set_up_test_model_minimal(app_label)
++        # weight is non-nullable, so weight__isnull=False is always true; this still
++        # ensures AND-group handling doesn't qualify columns with table aliases.
++        check = Q(pink__gt=2, weight__isnull=False) | Q(weight__lt=F('weight') - 1000)
++        constraint = models.CheckConstraint(check=check, name='add_constraint_or_isnull_f')
++        operation = migrations.AddConstraint('Pony', constraint)
++        operation.state_forwards(app_label, to_state)
++        with connection.schema_editor() as editor:
++            operation.database_forwards(app_label, editor, from_state, to_state)
++        Pony = to_state.apps.get_model(app_label, 'Pony')
++        # Invalid: left side false (pink<=2), right side false (weight not < weight-1000).
++        with self.assertRaises(IntegrityError), transaction.atomic():
++            Pony.objects.create(pink=2, weight=5.0)
++        # Valid: left side true (pink>2).
++        Pony.objects.create(pink=3, weight=0.0)
++
++
++# Minimal Author model for query-building tests with app_label 'checks' to be installed.
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = CharField(max_length=100)
++    num = IntegerField()
++
++    class Meta:
++        app_label = 'checks'
++
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="books")
++    title = CharField(max_length=100)
++    pages = IntegerField()
++
++    class Meta:
++        app_label = "checks"
++
++class CheckConstraintOrQueryBuildingTests(SimpleTestCase):
++    
++    def test_joined_lookup_uses_col_not_simplecol(self):
++        # Use ORM filtering to allow JOINs to be introduced into the query.
++        qs = Author.objects.filter(books__pages__gt=10)
++        where = qs.query.where
++
++        from django.db.models.expressions import Col, SimpleCol
++        from django.db.models.lookups import GreaterThan
++
++        def find_lookup(node):
++            # A lookup is typically a leaf with lhs/rhs and no 'children'.
++            if hasattr(node, "lhs") and hasattr(node, "rhs") and not hasattr(node, "children"):
++                return node
++            for child in getattr(node, "children", []):
++                res = find_lookup(child)
++                if res is not None:
++                    return res
++            return None
++
++        lookup = find_lookup(where)
++        self.assertIsNotNone(lookup)
++        self.assertIsInstance(lookup, GreaterThan)
++        # Joined column must be a qualified Col, not SimpleCol.
++        self.assertIsInstance(lookup.lhs, Col)
++        self.assertNotIsInstance(lookup.lhs, SimpleCol)
++
++    def test_simplecol_query(self):
++        # Mirrors the original fix verification: OR with an AND group on the left.
++        query = Query(Author)
++        where = query.build_where(Q(num__gt=2, name__isnull=False) | Q(num__lt=F('id')))
++
++        # Left side is an AND group with two lookups.
++        name_isnull_lookup, num_gt_lookup = where.children[0].children
++        self.assertIsInstance(num_gt_lookup, GreaterThan)
++        self.assertIsInstance(num_gt_lookup.lhs, SimpleCol)
++        self.assertIsInstance(name_isnull_lookup, IsNull)
++        self.assertIsInstance(name_isnull_lookup.lhs, SimpleCol)
++
++        # Right side is a LessThan with an F() reference -> SimpleCol on rhs.
++        num_lt_lookup = where.children[1]
++        self.assertIsInstance(num_lt_lookup, LessThan)
++        self.assertIsInstance(num_lt_lookup.rhs, SimpleCol)
++        self.assertIsInstance(num_lt_lookup.lhs, SimpleCol)
++
++    def test_simplecol_query_nested_group(self):
++        # Nested OR/AND groups should still propagate SimpleCol semantics.
++        query = Query(Author)
++        nested = Q(Q(num__gt=2, name__isnull=False) | Q(num__lt=F('id')))
++        where = query.build_where(nested)
++
++        # Unwrap potential outer node if present.
++        inner = where.children[0] if hasattr(where.children[0], 'children') else where
++
++        # Validate left AND group.
++        left_group = inner.children[0]
++        name_isnull_lookup, num_gt_lookup = left_group.children
++        self.assertIsInstance(num_gt_lookup, GreaterThan)
++        self.assertIsInstance(num_gt_lookup.lhs, SimpleCol)
++        self.assertIsInstance(name_isnull_lookup, IsNull)
++        self.assertIsInstance(name_isnull_lookup.lhs, SimpleCol)
++
++        # Validate right LessThan lookup with SimpleCol rhs.
++        right_lookup = inner.children[1]
++        self.assertIsInstance(right_lookup, LessThan)
++        self.assertIsInstance(right_lookup.rhs, SimpleCol)
++        self.assertIsInstance(right_lookup.lhs, SimpleCol)
++class CheckConstraintOrQueryBuildingExtendedTests(SimpleTestCase):
++    def test_simplecol_query_three_children_group(self):
++        # Construct an OR with a left AND-group having three lookups to trigger SimpleCol propagation.
++        query = Query(Author)
++        where = query.build_where(
++            Q(num__gt=2, name__isnull=False, id__lt=F('num')) | Q(num__lt=F('id'))
++        )
++
++        # Identify the left AND group with three children and the right LessThan lookup.
++        left_group = None
++        right_lookup = None
++
++        def find_three_child_group_and_right(node):
++            nonlocal left_group, right_lookup
++            # OR root may be a node whose children are two: [AND-group, LessThan]
++            children = getattr(node, "children", [])
++            # Try direct children first.
++            for child in children:
++                if hasattr(child, "children"):
++                    if len(child.children) == 3 and left_group is None:
++                        left_group = child
++                else:
++                    # A leaf lookup on the right side.
++                    right_lookup = child
++            # If not found, unwrap nested node (e.g., a single OR node wrapping both sides).
++            if left_group is None and len(children) == 1 and hasattr(children[0], "children"):
++                inner = children[0]
++                for c in inner.children:
++                    if hasattr(c, "children") and len(c.children) == 3 and left_group is None:
++                        left_group = c
++                    elif not hasattr(c, "children"):
++                        right_lookup = c
++
++        find_three_child_group_and_right(where)
++
++        self.assertIsNotNone(left_group, "Expected left AND-group with three children")
++        self.assertIsNotNone(right_lookup, "Expected right LessThan lookup")
++
++        # Extract lookups from the left group by type.
++        gt_lookup = next((l for l in left_group.children if isinstance(l, GreaterThan)), None)
++        isnull_lookup = next((l for l in left_group.children if isinstance(l, IsNull)), None)
++        lt_lookup = next((l for l in left_group.children if isinstance(l, LessThan)), None)
++
++        self.assertIsNotNone(gt_lookup, "Missing GreaterThan in three-child group")
++        self.assertIsNotNone(isnull_lookup, "Missing IsNull in three-child group")
++        self.assertIsNotNone(lt_lookup, "Missing LessThan in three-child group (id__lt=F('num'))")
++
++        # All lhs in the left group must be SimpleCol; F() rhs should also be SimpleCol.
++        self.assertIsInstance(gt_lookup.lhs, SimpleCol)
++        self.assertIsInstance(isnull_lookup.lhs, SimpleCol)
++        self.assertIsInstance(lt_lookup.lhs, SimpleCol)
++        self.assertIsInstance(lt_lookup.rhs, SimpleCol)
++
++        # Validate right side LessThan with F('id') uses SimpleCol on both sides.
++        self.assertIsInstance(right_lookup, LessThan)
++        self.assertIsInstance(right_lookup.lhs, SimpleCol)
++        self.assertIsInstance(right_lookup.rhs, SimpleCol)

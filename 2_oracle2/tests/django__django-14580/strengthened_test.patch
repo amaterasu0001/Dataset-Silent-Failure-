@@ -1,0 +1,114 @@
+diff --git a/tests/migrations/test_type_serializer_model.py b/tests/migrations/test_type_serializer_model.py
+new file mode 100644
+index 0000000000..b9509d496a
+--- /dev/null
++++ b/tests/migrations/test_type_serializer_model.py
+@@ -0,0 +1,108 @@
++from django.db import migrations, models
++from django.db.migrations.writer import MigrationWriter
++from django.test import SimpleTestCase
++
++
++
++
++class TypeSerializerModelTests(SimpleTestCase):
++    def serialize_round_trip(self, value):
++        string, imports = MigrationWriter.serialize(value)
++        code = "%s\ntest_value_result = %s" % ("\n".join(sorted(imports)), string)
++        d = {}
++        try:
++            exec(code, {}, d)
++        except Exception as e:
++            self.fail("Could not exec %r (from value %r): %s" % (code.strip(), value, e))
++        return d['test_value_result']
++
++    def assertSerializedEqual(self, value):
++        # For types, identity is appropriate.
++        self.assertIs(self.serialize_round_trip(value), value)
++
++    def test_serialize_type_model_roundtrip(self):
++        # models.Model should round-trip correctly.
++        self.assertSerializedEqual(models.Model)
++
++    def test_serialize_type_model_includes_import(self):
++        # Serialization should include the required import for models.
++        string, imports = MigrationWriter.serialize(models.Model)
++        self.assertIn('from django.db import models', imports)
++        # Executing the imports + expression should evaluate to models.Model.
++        evaluated = self.serialize_round_trip(models.Model)
++        self.assertIs(evaluated, models.Model)
++
++    def test_serialize_collections_with_model_type(self):
++        # Containers that include models.Model should round-trip correctly and include imports.
++        self.assertIs(self.serialize_round_trip([models.Model])[0], models.Model)
++        self.assertIs(self.serialize_round_trip((models.Model,))[0], models.Model)
++        self.assertIs(self.serialize_round_trip({'base': models.Model})['base'], models.Model)
++
++
++    def test_serialize_custom_model_type_is_not_treated_as_models_model(self):
++        # Create a temporary module with a subclass of models.Model to ensure importable path.
++        import sys, types
++        module_name = "temp_custom_model_module"
++        temp_mod = types.ModuleType(module_name)
++        sys.modules[module_name] = temp_mod
++        # Define CustomModel at module top-level so its qualname is simple and importable.
++        exec(
++            "from django.db import models\n"
++            "class CustomModel(models.Model):\n"
++            "    class Meta:\n"
++            "        app_label = \'tests\'\n",
++            temp_mod.__dict__,
++        )
++        CustomModel = temp_mod.CustomModel
++        # Round-trip should preserve identity and not degrade to models.Model.
++        evaluated = self.serialize_round_trip(CustomModel)
++        self.assertIs(evaluated, CustomModel)
++        self.assertIsNot(evaluated, models.Model)
++    # Define a mixin to test CreateModel bases including a custom class and models.Model.
++    class MyMixin:
++        pass
++
++    def _render_migration(self, ops):
++        migration = type("Migration", (migrations.Migration,), {
++            "operations": ops,
++            "dependencies": [],
++        })
++        writer = MigrationWriter(migration)
++        return writer.as_string()
++
++    def test_create_model_with_mixin_and_model_bases_mixin_first(self):
++        # When a mixin precedes models.Model in bases, ensure models import is present
++        # and bases include both MyMixin and models.Model (order not enforced).
++        ops = [
++            migrations.CreateModel("MyModelA", (), {}, (self.MyMixin, models.Model)),
++        ]
++        output = self._render_migration(ops)
++        # Should import both migrations and models together when models is required.
++        self.assertIn("from django.db import migrations, models", output)
++        # Bases should reference both MyMixin and models.Model.
++        self.assertIn("bases=", output)
++        self.assertIn("MyMixin", output)
++        self.assertIn("models.Model", output)
++
++    def test_create_model_with_model_and_mixin_bases_model_first(self):
++        # When models.Model precedes a mixin in bases, ensure models import is present
++        # and bases include both models.Model and MyMixin (order not enforced).
++        ops = [
++            migrations.CreateModel("MyModelB", (), {}, (models.Model, self.MyMixin)),
++        ]
++        output = self._render_migration(ops)
++        self.assertIn("from django.db import migrations, models", output)
++        self.assertIn("bases=", output)
++        self.assertIn("MyMixin", output)
++        self.assertIn("models.Model", output)
++
++    def test_create_model_with_model_only_base(self):
++        # A single models.Model base is the default and may be omitted from the output.
++        # In that case, 'models' shouldn't be imported if unused.
++        ops = [
++            migrations.CreateModel("MyModelC", (), {}, (models.Model,)),
++        ]
++        output = self._render_migration(ops)
++        # Should not import models if it's unused in the rendered migration.
++        self.assertIn("from django.db import migrations", output)
++        self.assertNotIn("from django.db import migrations, models", output)

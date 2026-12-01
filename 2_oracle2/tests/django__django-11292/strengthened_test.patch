@@ -1,0 +1,86 @@
+diff --git a/tests/user_commands/test_skip_checks_cli.py b/tests/user_commands/test_skip_checks_cli.py
+new file mode 100644
+index 0000000000..44a0f75016
+--- /dev/null
++++ b/tests/user_commands/test_skip_checks_cli.py
+@@ -0,0 +1,80 @@
++import re
++from admin_scripts.tests import AdminScriptTestCase
++
++class SkipChecksCLITests(AdminScriptTestCase):
++    def setUp(self):
++        super().setUp()
++        # Include staticfiles to trigger a known system check error (staticfiles.E001).
++        # Also include user_commands for the test commands, and admin_scripts (default utilities).
++        self.write_settings(
++            'settings.py',
++            apps=['django.contrib.staticfiles', 'user_commands', 'admin_scripts'],
++            sdict={
++                # (staticfiles.E001) The STATICFILES_DIRS setting is not a tuple or list.
++                'STATICFILES_DIRS': '"foo"',
++            },
++        )
++
++    def test_skip_checks_allows_command_execution(self):
++        # Ensure --skip-checks skips system checks and command runs.
++        out, err = self.run_manage(['set_option', '--skip-checks', '--set', 'foo'])
++        self.assertNoOutput(err)
++        self.assertEqual(out.strip(), 'Set foo')
++
++    def test_without_skip_checks_fails_with_system_check_errors(self):
++        # Without --skip-checks, system checks should run and fail before command executes.
++        out, err = self.run_manage(['set_option', '--set', 'bar'])
++        self.assertNoOutput(out)
++        # Expect a system check error mentioning the staticfiles check.
++        self.assertIn('SystemCheckError', err)
++        self.assertIn('(staticfiles.E001)', err)
++        self.assertIn('STATICFILES_DIRS', err)
++
++    def test_help_includes_skip_checks_for_commands_requiring_checks(self):
++        # For a command with requires_system_checks=True (default), --skip-checks should be in help.
++        out, err = self.run_manage(['help', 'set_option'])
++        self.assertNoOutput(err)
++        self.assertIn('--skip-checks', out)
++
++    def test_help_excludes_skip_checks_for_commands_not_requiring_checks(self):
++        # Built-in 'check' command has requires_system_checks = False; it should not include --skip-checks in help.
++        out, err = self.run_manage(['help', 'check'])
++        self.assertNoOutput(err)
++        self.assertNotIn('--skip-checks', out)
++
++    def test_unrecognized_skip_checks_for_command_without_checks(self):
++        # Passing --skip-checks to a command that doesn't accept it should be an argparse error.
++        out, err = self.run_manage(['check', '--skip-checks'])
++        self.assertNoOutput(out)
++        self.assertIn('unrecognized arguments', err)
++        self.assertIn('--skip-checks', err)
++
++    def test_skip_checks_present_in_options_for_dance_command_output(self):
++        # The 'dance' command prints the options' keys; with --skip-checks, it should include 'skip_checks'.
++        out, err = self.run_manage(['dance', '--skip-checks'])
++        self.assertNoOutput(err)
++        # Ensure command's normal output is present.
++        self.assertIn("I don't feel like dancing Rock'n'Roll.", out)
++        # And ensure the options keys include 'skip_checks'.
++        self.assertIn('skip_checks', out)
++    def test_create_parser_adds_skip_checks_option_when_required(self):
++        # Directly exercise BaseCommand.create_parser to ensure it adds --skip-checks
++        # when requires_system_checks is True.
++        from user_commands.management.commands import dance as dance_mod
++        cmd = dance_mod.Command()
++        parser = cmd.create_parser('manage.py', 'dance')
++        option_strings = []
++        for action in parser._actions:
++            option_strings.extend(action.option_strings)
++        self.assertIn('--skip-checks', option_strings)
++
++    def test_create_parser_adds_skip_checks_option_when_required(self):
++        # Directly exercise BaseCommand.create_parser to ensure it adds --skip-checks
++        # when requires_system_checks is True.
++        from user_commands.management.commands import dance as dance_mod
++        cmd = dance_mod.Command()
++        parser = cmd.create_parser('manage.py', 'dance')
++        option_strings = []
++        for action in parser._actions:
++            option_strings.extend(action.option_strings)
++        self.assertIn('--skip-checks', option_strings)

@@ -1,0 +1,154 @@
+diff --git a/tests/test_mock_sentinel_identity.py b/tests/test_mock_sentinel_identity.py
+new file mode 100644
+index 000000000..beb339776
+--- /dev/null
++++ b/tests/test_mock_sentinel_identity.py
+@@ -0,0 +1,148 @@
++
++import pytest
++from unittest.mock import patch
++
++class NumpyLike:
++    def __init__(self, value):
++        self.value = value
++    def __eq__(self, other):
++        # Simulate numpy-like behavior where equality cannot be used for truth testing
++        raise ValueError("like numpy, cannot compare against others for truth")
++
++class EqualsDefault:
++    def __eq__(self, other):
++        # Return True when compared to unittest.mock.DEFAULT, but it's not the same object.
++        from unittest.mock import DEFAULT as UT_DEFAULT
++        return other is UT_DEFAULT
++
++# Module-level attributes to be patched
++FOO = NumpyLike(10)
++BAR = "bar"
++BAZ = "baz"
++QUX = "qux"
++
++# Targets for string-based patch resolution
++T_FOO = __name__ + ".FOO"
++T_BAR = __name__ + ".BAR"
++T_BAZ = __name__ + ".BAZ"
++T_QUX = __name__ + ".QUX"
++
++import sys, types, importlib
++# Provide a minimal 'mock' backport if not installed, with DEFAULT sentinel and patch decorator
++if 'mock' not in sys.modules:
++    mock_module = types.ModuleType('mock')
++    mock_module.DEFAULT = object()
++    from unittest.mock import MagicMock
++    from functools import wraps
++    class _PatchingDescriptor:
++        def __init__(self, attribute_name, new):
++            self.attribute_name = attribute_name
++            self.new = new
++    def _backport_patch(target, new=mock_module.DEFAULT):
++        def decorator(fn):
++            # Build a wrapper that applies the patch and injects a mock arg only for DEFAULT
++            def wrapper(*args, **kwargs):
++                mod_name, attr_name = target.rsplit('.', 1)
++                mod = sys.modules.get(mod_name)
++                if mod is None:
++                    mod = importlib.import_module(mod_name)
++                original = getattr(mod, attr_name)
++                if new is mock_module.DEFAULT:
++                    val = MagicMock(name=attr_name)
++                    inject = (val,)
++                else:
++                    val = new
++                    inject = ()
++                setattr(mod, attr_name, val)
++                try:
++                    return fn(*args, *inject, **kwargs)
++                finally:
++                    setattr(mod, attr_name, original)
++            # Preserve original function signature for pytest introspection
++            wrapper = wraps(fn)(wrapper)
++            # Expose patchings for pytest's compat.num_mock_patch_args
++            wrapper.patchings = [_PatchingDescriptor(attribute_name=None, new=new)]
++            return wrapper
++        return decorator
++    mock_module.patch = _backport_patch
++    sys.modules['mock'] = mock_module
++
++# New test: ensure mock.DEFAULT is recognized by identity for counting mock args
++import mock as _mock_backport
++@_mock_backport.patch(__name__ + ".BAZ")
++def test_mock_backport_default_is_counted_and_not_treated_as_fixture(m):
++    # If counting is correct, pytest will not expect a fixture named 'm' and this test will run,
++    # receiving the injected mock argument from the decorator.
++    assert m is not None
++
++
++@pytest.fixture
++def x():
++    return 42
++
++# 1) Ensure that using a numpy-like object as "new" in patch does not cause collection errors.
++@patch(T_FOO, new=NumpyLike(50))
++def test_numpy_like_new_does_not_break_collection():
++    assert isinstance(FOO, NumpyLike)
++    assert FOO.value == 50
++
++# 2) Ensure that objects equal to DEFAULT via equality are not misclassified as the sentinel (identity must be used).
++#    If misclassified, pytest would drop one arg name and 'x' fixture would not be provided, causing a TypeError.
++@patch(T_BAR, new=EqualsDefault())
++def test_equals_default_not_misclassified_and_fixture_still_injected(x):
++    assert x == 42
++    assert isinstance(BAR, EqualsDefault)
++
++# 3) With multiple patches, ensure only the true DEFAULT-based patch is counted as a mock arg and fixture still injected.
++@patch(T_BAZ)  # This uses DEFAULT and should inject one mock argument.
++@patch(T_QUX, new=EqualsDefault())  # This should NOT be counted as DEFAULT.
++def test_combo_default_and_equals_default_only_counts_true_default(mocked_baz, x):
++    assert x == 42
++    # Sanity checks that patches applied
++    assert QUX.__class__ is EqualsDefault
++    # mocked_baz is the injected mock from the DEFAULT-based patch
++    assert mocked_baz is not None
++
++# 4) Ensure that when attribute_name is set (e.g., patch.object), the numpy-like equality is not evaluated (short-circuited)
++#    and does not cause errors during collection; the patch still applies correctly.
++class Container:
++    ZED = NumpyLike(30)
++
++@patch.object(Container, "ZED", new=NumpyLike(60))
++def test_patch_object_with_numpy_like_new_does_not_error_and_applies():
++    assert isinstance(Container.ZED, NumpyLike)
++    assert Container.ZED.value == 60
++
++# 5) If the 'mock' backport is available, ensure its DEFAULT sentinel is recognized by identity and
++#    equality impostors are not misclassified. These tests are skipped if 'mock' is not installed.
++def test_mock_backport_default_identity_and_nondefault_equality_impostor(tmp_path):
++    mock = pytest.importorskip("mock")
++    # Prepare a local module to patch using the backport's patch
++    mod_path = tmp_path / "mod_for_mock_backport.py"
++    mod_path.write_text("VAL = 1\n")
++    import importlib.util, sys
++    spec = importlib.util.spec_from_file_location("mod_for_mock_backport", str(mod_path))
++    mod = importlib.util.module_from_spec(spec)
++    sys.modules["mod_for_mock_backport"] = mod
++    spec.loader.exec_module(mod)
++
++    class EqualsMockDefault:
++        def __eq__(self, other):
++            return other is mock.DEFAULT
++
++    from mock import patch as mock_patch
++
++    # a) Using true DEFAULT should inject a mock argument
++    @mock_patch("mod_for_mock_backport.VAL")
++    def inner_true_default_injects(m):
++        assert m is not None
++
++    # b) Using equality impostor must NOT inject a mock argument; to detect misclassification,
++    #    we include a value param; if misclassified, the function signature would not match.
++    @mock_patch("mod_for_mock_backport.VAL", new=EqualsMockDefault())
++    def inner_equals_impostor_does_not_inject(val):
++        assert val == 42
++        assert isinstance(mod.VAL, EqualsMockDefault)
++
++    inner_true_default_injects()
++    inner_equals_impostor_does_not_inject(42)

@@ -1,0 +1,123 @@
+diff --git a/tests/aggregation/test_aggregate_default_is_summary.py b/tests/aggregation/test_aggregate_default_is_summary.py
+new file mode 100644
+index 0000000000..92b5c1f516
+--- /dev/null
++++ b/tests/aggregation/test_aggregate_default_is_summary.py
+@@ -0,0 +1,117 @@
++from decimal import Decimal
++
++from django.db.models import F, Sum, Max, Avg, Value
++from django.test import TestCase
++
++from .models import Author, Publisher, Book
++
++
++class AggregateDefaultAfterAnnotateTests(TestCase):
++    def test_defaulted_aggregate_annotation_is_not_summary(self):
++        # Coalesce wrapper for defaulted aggregate in annotate() must not be marked summary.
++        qs = Publisher.objects.annotate(total=Sum('num_awards', default=0))
++        expr = qs.query.annotation_select['total']
++        self.assertIs(getattr(expr, 'is_summary', None), False)
++
++        # Also verify for related-field aggregate with an expression default.
++        qs2 = Publisher.objects.annotate(avg_rating=Avg('book__rating', default=Value(2.5)))
++        expr2 = qs2.query.annotation_select['avg_rating']
++        self.assertIs(getattr(expr2, 'is_summary', None), False)
++    @classmethod
++    def setUpTestData(cls):
++        # Minimal dataset for independent tests.
++        cls.p1 = Publisher.objects.create(name='P1', num_awards=3)
++        cls.p2 = Publisher.objects.create(name='P2', num_awards=17)
++        # Minimal author and books for related-field annotation test.
++        cls.a1 = Author.objects.create(name='Author 1', age=30)
++        # One book for p1 with rating, p2 has no books to exercise default in related aggregation.
++        Book.objects.create(
++            isbn='000000001', name='B1', pages=100, rating=4.0, price=Decimal('10.00'),
++            contact=cls.a1, publisher=cls.p1, pubdate='2020-01-01'
++        )
++
++    def test_sum_default_after_annotation_on_computed_field(self):
++        # Annotate then aggregate with default on the annotated expression.
++        result = (
++            Publisher.objects
++            .annotate(double_num_awards=F('num_awards') * 2)
++            .aggregate(value=Sum('double_num_awards', default=0))
++        )
++        self.assertEqual(result['value'], 40)
++
++    def test_sum_default_after_annotation_on_original_field(self):
++        # Annotate then aggregate with default on the original field.
++        # This mirrors the original crash scenario where a defaulted aggregate
++        # follows an annotation on the queryset.
++        result = (
++            Publisher.objects
++            .annotate(idx=F('num_awards'))
++            .aggregate(value=Sum('num_awards', default=0))
++        )
++        self.assertEqual(result['value'], 20)
++
++    def test_multiple_aggregates_with_defaults_after_annotation(self):
++        # Multiple aggregates with defaults after annotate should both compute correctly.
++        result = (
++            Publisher.objects
++            .annotate(aux=F('num_awards') + 1)
++            .aggregate(total=Sum('num_awards', default=0), max_awards=Max('num_awards', default=0))
++        )
++        self.assertEqual(result['total'], 20)
++        self.assertEqual(result['max_awards'], 17)
++
++    def test_default_used_on_empty_queryset_after_annotation(self):
++        # Ensure default is returned when the queryset is empty and an annotation precedes aggregation.
++        result = (
++            Publisher.objects
++            .filter(name='nonexistent')
++            .annotate(idx=F('num_awards'))
++            .aggregate(value=Sum('num_awards', default=0))
++        )
++        self.assertEqual(result['value'], 0)
++
++    def test_annotation_with_defaulted_related_aggregate_not_in_final_aggregate(self):
++        # An annotation using a defaulted aggregate over a related field shouldn't
++        # affect a separate final aggregate. This verifies that wrapping in Coalesce
++        # retains correct "summary" semantics only where appropriate.
++        qs = Publisher.objects.annotate(avg_rating=Avg('book__rating', default=2.5))
++        result = qs.aggregate(total_awards=Sum('num_awards'))
++        self.assertEqual(result['total_awards'], 20)
++
++
++
++    def test_sum_default_expression_value_after_annotation(self):
++        # Ensure default is an expression with resolve_expression (Value),
++        # so the aggregate's resolve_expression handles it properly.
++        result = (
++            Publisher.objects
++            .annotate(idx=F('num_awards'))
++            .aggregate(value=Sum('num_awards', default=Value(0)))
++        )
++        self.assertEqual(result['value'], 20)
++
++    def test_annotate_aggregate_default_referencing_previous_annotation(self):
++        # The default expression references a previously defined annotation.
++        # Defaults must not be resolved with summarize=True during annotate().
++        qs = (
++            Publisher.objects
++            .annotate(x=F('num_awards'))
++            .annotate(total=Sum('num_awards', default=F('x')))
++            .order_by('name')
++        )
++        self.assertEqual(list(qs.values_list('total', flat=True)), [3, 17])
++
++    def test_annotate_aggregate_default_referencing_unselected_alias(self):
++        # Defaults resolved during annotate() must NOT be treated as summary.
++        # Using alias(select=False), referencing it in default should work.
++        qs = (
++            Publisher.objects
++            .alias(x=F('num_awards'))  # not selected in annotation_select
++            .annotate(total=Sum('book__rating', default=F('x')))
++            .order_by('name')
++        )
++        self.assertEqual(list(qs.values_list('total', flat=True)), [4.0, 17.0])
++if __name__ == "__main__":
++    # Allow running this file directly for quick checks.
++    import django
++    django.setup()

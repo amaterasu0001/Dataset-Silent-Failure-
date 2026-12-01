@@ -1,0 +1,291 @@
+diff --git a/sympy/physics/units/tests/test_issue_24211_equivalent_dims.py b/sympy/physics/units/tests/test_issue_24211_equivalent_dims.py
+new file mode 100644
+index 0000000000..3cdee99339
+--- /dev/null
++++ b/sympy/physics/units/tests/test_issue_24211_equivalent_dims.py
+@@ -0,0 +1,285 @@
++from sympy import S, Derivative
++from sympy.physics.units import (
++    Quantity, time, length, velocity, acceleration, second, meter,
++    joule, newton
++)
++from sympy.physics.units.systems.si import SI
++from sympy.physics.units.dimensions import Dimension
++
++
++def _make_quantity(name, dim, scale):
++    q = Quantity(name)
++    SI.set_quantity_dimension(q, dim)
++    SI.set_quantity_scale_factor(q, scale)
++    return q
++
++
++def test_addition_velocity_vs_acc_times_time():
++    # Original motivating example: v_final = a * t + v_initial
++    V1 = _make_quantity('V1', velocity, 2 * meter / second)
++    A1 = _make_quantity('A1', acceleration, -9.8 * meter / second**2)
++    T1 = _make_quantity('T1', time, 5 * second)
++
++    expr = A1*T1 + V1
++    factor, dim = SI._collect_factor_and_dimension(expr)
++
++    # Should not raise and dimension must be equivalent to both velocity
++    # and acceleration*time
++    dims = SI.get_dimension_system()
++    assert dims.equivalent_dims(dim, velocity)
++    assert dims.equivalent_dims(dim, acceleration*time)
++
++    # Do not constrain exact numeric factor as it depends on internal representation
++    assert factor.is_number
++
++
++def test_addition_length_over_time_plus_velocity():
++    # Use explicit L/T rather than predefined velocity
++    L = _make_quantity('L', length, 10 * meter)
++    T = _make_quantity('T', time, 2 * second)
++    V = _make_quantity('V', velocity, 3 * meter / second)
++
++    expr = L/T + V
++    factor, dim = SI._collect_factor_and_dimension(expr)
++
++    dims = SI.get_dimension_system()
++    assert dims.equivalent_dims(dim, velocity)
++    # Do not constrain exact numeric factor as it depends on internal representation
++    assert factor.is_number
++
++
++def test_addition_acc_times_time_plus_length_over_time():
++    A = _make_quantity('A', acceleration, 4 * meter / second**2)
++    T = _make_quantity('T', time, 3 * second)
++    L = _make_quantity('L', length, 5 * meter)
++
++    expr = A*T + L/T
++    factor, dim = SI._collect_factor_and_dimension(expr)
++
++    dims = SI.get_dimension_system()
++    # The resulting dimension should be equivalent to velocity
++    assert dims.equivalent_dims(dim, velocity)
++    # Do not constrain exact numeric factor as it depends on internal representation
++    assert factor.is_number
++
++
++def test_addition_three_terms_mixed_forms():
++    V1 = _make_quantity('V1', velocity, 1 * meter / second)
++    A = _make_quantity('A', acceleration, 2 * meter / second**2)
++    T = _make_quantity('T', time, 4 * second)
++    L = _make_quantity('L', length, 3 * meter)
++
++    # velocity + acceleration*time + length/time
++    expr = V1 + A*T + L/T
++    factor, dim = SI._collect_factor_and_dimension(expr)
++
++    dims = SI.get_dimension_system()
++    assert dims.equivalent_dims(dim, velocity)
++    # Factor should be a pure number (any equivalent-dimension representation)
++    assert factor.is_number
++
++
++def test_nested_addition_equivalent_dims():
++    V1 = _make_quantity('V1', velocity, 1 * meter / second)
++    V2 = _make_quantity('V2', velocity, 2 * meter / second)
++    A = _make_quantity('A', acceleration, 3 * meter / second**2)
++    T = _make_quantity('T', time, 2 * second)
++
++    inner = A*T + V1
++    outer = inner + V2  # (A*T + V1) + V2
++    factor, dim = SI._collect_factor_and_dimension(outer)
++
++    dims = SI.get_dimension_system()
++    assert dims.equivalent_dims(dim, velocity)
++    assert factor.is_number
++
++    # Also test reversed nesting: V2 + (A*T + V1)
++    expr2 = V2 + inner
++    factor2, dim2 = SI._collect_factor_and_dimension(expr2)
++    assert dims.equivalent_dims(dim2, velocity)
++    assert factor2.is_number
++
++
++def test_addition_of_equivalent_dimension_objects():
++    # Mix Dimension objects and quantities to be sure Add branch still uses equivalence
++    V = _make_quantity('V', velocity, 1 * meter / second)
++
++    # Build an explicit velocity dimension from basics: length/time
++    dim_from_expr = (length / time)
++    assert isinstance(dim_from_expr, Dimension)
++
++    expr = V.dimension + dim_from_expr
++    factor, dim = SI._collect_factor_and_dimension(expr)
++
++    # Scale factor should be 2 (S.One + S.One)
++    assert factor == 2
++    assert SI.get_dimension_system().equivalent_dims(dim, velocity)
++
++
++def test_incompatible_dimensions_still_raise():
++    V = _make_quantity('V', velocity, 1 * meter / second)
++    T = _make_quantity('T', time, 1 * second)
++
++    expr = V + T
++    try:
++        SI._collect_factor_and_dimension(expr)
++    except ValueError:
++        pass
++    else:
++        assert False, "Expected ValueError for incompatible dimensions"
++
++
++def test_dimensionless_plus_dimensionless_from_different_forms():
++    # Ensure addition of different-looking but equivalent dimensionless expressions works.
++    # For example, energy / (force * length) is dimensionless.
++    E = _make_quantity('E', joule.dimension, 5 * joule)
++    F = _make_quantity('F', (force := newton.dimension), 1 * newton)
++    L = _make_quantity('L', length, 1 * meter)
++
++    expr1 = E / (F * L)  # dimensionless
++    expr2 = S.One        # also dimensionless
++
++    add_expr = expr1 + expr2
++    factor, dim = SI._collect_factor_and_dimension(add_expr)
++
++    assert SI.get_dimension_system().is_dimensionless(dim)
++    # Numeric value: 5 / (1*1) + 1
++    assert factor == 6
++
++
++def test_addition_with_symbolic_coefficients():
++    # Regression where Add has symbolic coefficients but all dimensions equivalent
++    from sympy import symbols
++    a, b = symbols('a b')
++    V1 = _make_quantity('V1', velocity, 1 * meter / second)
++    V2 = _make_quantity('V2', velocity, 2 * meter / second)
++
++    expr = a*V1 + b*V2
++    factor, dim = SI._collect_factor_and_dimension(expr)
++
++    # Dimension should still be velocity, but we don't rely on internal
++    # normalization of the factor expression.
++    assert SI.get_dimension_system().equivalent_dims(dim, velocity)
++    # Factor should be a linear combination involving both a and b.
++    assert factor.has(a)
++    assert factor.has(b)
++
++
++def test_addition_of_quantities_and_pure_numbers_raises():
++    # Adding a pure number to a dimensioned quantity should still fail
++    V = _make_quantity('V', velocity, 1 * meter / second)
++    expr = V + 1
++    try:
++        SI._collect_factor_and_dimension(expr)
++    except ValueError:
++        pass
++    else:
++        assert False, "Expected ValueError when adding dimensioned quantity to pure number"
++
++
++# New tests to cover Derivative handling in _collect_factor_and_dimension
++def test_derivative_equivalent_dims_single():
++    # d/dT (A*T + V) should yield an acceleration-like dimension
++    V = _make_quantity('Vd1', velocity, 2 * meter / second)
++    A = _make_quantity('Ad1', acceleration, 4 * meter / second**2)
++    T = _make_quantity('Td1', time, 5 * second)
++
++    expr = A*T + V
++    d = Derivative(expr, T)
++
++    (f0, d0) = SI._collect_factor_and_dimension(expr)
++    (tf, td) = SI._collect_factor_and_dimension(T)
++    (fd, dd) = SI._collect_factor_and_dimension(d)
++
++    dims = SI.get_dimension_system()
++    assert dims.equivalent_dims(dd, acceleration)
++    # Factor should be divided by the independent variable's factor
++    assert fd == f0 / tf
++
++
++def test_second_derivative_equivalent_dims():
++    # d^2/dT^2 (A*T + V) should yield a dimension equivalent to acceleration/time
++    V = _make_quantity('Vd2', velocity, 3 * meter / second)
++    A = _make_quantity('Ad2', acceleration, 6 * meter / second**2)
++    T = _make_quantity('Td2', time, 4 * second)
++
++    expr = A*T + V
++    d2 = Derivative(expr, (T, 2))
++
++    (f0, d0) = SI._collect_factor_and_dimension(expr)
++    (tf, td) = SI._collect_factor_and_dimension(T)
++    (fd, dd) = SI._collect_factor_and_dimension(d2)
++
++    dims = SI.get_dimension_system()
++    # Equivalent to velocity/time**2 == acceleration/time
++    assert dims.equivalent_dims(dd, acceleration / time)
++    # Factor should be divided by tf**2
++    assert fd == f0 / (tf**2)
++
++
++def test_derivative_multiple_independents_dimensionless():
++    # Derivative with multiple distinct independents: d/dL d/dV (L*V) is dimensionless
++    L = _make_quantity('Ld3', length, 10 * meter)
++    V = _make_quantity('Vd3', velocity, 3 * meter / second)
++
++    expr = L * V
++    d = Derivative(expr, L, V)
++
++    (f0, d0) = SI._collect_factor_and_dimension(expr)
++    (lf, ld) = SI._collect_factor_and_dimension(L)
++    (vf, vd) = SI._collect_factor_and_dimension(V)
++    (fd, dd) = SI._collect_factor_and_dimension(d)
++
++    dims = SI.get_dimension_system()
++    assert dims.is_dimensionless(dd)
++    # Factor should be divided successively by each independent variable factor
++    assert fd == f0 / lf / vf
++def test_addition_returns_first_addend_dimension_two_terms():
++    V = _make_quantity('V_eq', velocity, 3 * meter / second)
++    A = _make_quantity('A_eq', acceleration, 2 * meter / second**2)
++    T = _make_quantity('T_eq', time, 5 * second)
++
++    expr = A*T + V
++    factor, dim = SI._collect_factor_and_dimension(expr)
++
++    # Compute dimension objects of first and last addends directly
++    first_factor, first_dim = SI._collect_factor_and_dimension(expr.args[0])
++    last_factor, last_dim = SI._collect_factor_and_dimension(expr.args[-1])
++
++    # Ensure they are different dimension objects but equivalent
++    dims = SI.get_dimension_system()
++    assert not (first_dim == last_dim)
++    assert dims.equivalent_dims(first_dim, last_dim)
++
++    # The collected dimension must match exactly the first addend's dimension object
++    assert dim == first_dim
++    # And must not equal the last addend's dimension object
++    assert dim != last_dim
++    # Still equivalent to velocity overall
++    assert dims.equivalent_dims(dim, velocity)
++
++
++def test_addition_returns_first_addend_dimension_three_terms():
++    V = _make_quantity('V_eq3', velocity, 1 * meter / second)
++    A = _make_quantity('A_eq3', acceleration, 1 * meter / second**2)
++    T = _make_quantity('T_eq3', time, 1 * second)
++    L = _make_quantity('L_eq3', length, 1 * meter)
++
++    expr = A*T + L/T + V
++    factor, dim = SI._collect_factor_and_dimension(expr)
++
++    # First and last addends as ordered by SymPy's Add canonicalization
++    first_factor, first_dim = SI._collect_factor_and_dimension(expr.args[0])
++    last_factor, last_dim = SI._collect_factor_and_dimension(expr.args[-1])
++
++    # They should be different but equivalent (e.g., length/time vs velocity)
++    dims = SI.get_dimension_system()
++    assert not (first_dim == last_dim)
++    assert dims.equivalent_dims(first_dim, last_dim)
++
++    # Returned dimension must be exactly the first addend's dimension object
++    assert dim == first_dim
++    # And not equal to the last addend's dimension object
++    assert dim != last_dim
++    # Still equivalent to velocity overall
++    assert dims.equivalent_dims(dim, velocity)

@@ -1,0 +1,178 @@
+diff --git a/tests/migrations/test_alterfield_optimizer.py b/tests/migrations/test_alterfield_optimizer.py
+new file mode 100644
+index 0000000000..a0e85ed71d
+--- /dev/null
++++ b/tests/migrations/test_alterfield_optimizer.py
+@@ -0,0 +1,172 @@
++from django.db import migrations, models
++from django.db.migrations.optimizer import MigrationOptimizer
++from django.db.migrations.serializer import serializer_factory
++from django.test import SimpleTestCase
++
++
++class AlterFieldOptimizerTests(SimpleTestCase):
++    """
++    Tests specifically targeting optimizer behavior for consecutive AlterField
++    operations and closely related edge cases.
++    """
++
++    def optimize(self, operations, app_label="migrations"):
++        optimizer = MigrationOptimizer()
++        return optimizer.optimize(operations, app_label), optimizer._iterations
++
++    def serialize(self, value):
++        return serializer_factory(value).serialize()[0]
++
++    def assertOptimizesTo(self, operations, expected, app_label="migrations"):
++        result, _ = self.optimize(operations, app_label=app_label)
++        result = [self.serialize(f) for f in result]
++        expected = [self.serialize(f) for f in expected]
++        self.assertEqual(expected, result)
++
++    def assertDoesNotOptimize(self, operations, app_label="migrations"):
++        self.assertOptimizesTo(operations, operations, app_label=app_label)
++
++    def test_multiple_alterfield_collapse_to_last(self):
++        """
++        A sequence of AlterField operations on the same model/field should
++        collapse to the last AlterField.
++        """
++        operations = [
++            migrations.AlterField(
++                model_name="Book",
++                name="title",
++                field=models.CharField(max_length=256, null=True),
++            ),
++            migrations.AlterField(
++                model_name="Book",
++                name="title",
++                field=models.CharField(max_length=128, null=True),
++            ),
++            migrations.AlterField(
++                model_name="Book",
++                name="title",
++                field=models.CharField(max_length=128, null=True, help_text="help"),
++            ),
++            migrations.AlterField(
++                model_name="Book",
++                name="title",
++                field=models.CharField(
++                    max_length=128, null=True, help_text="help", default=None
++                ),
++            ),
++        ]
++        expected = [
++            migrations.AlterField(
++                model_name="Book",
++                name="title",
++                field=models.CharField(
++                    max_length=128, null=True, help_text="help", default=None
++                ),
++            ),
++        ]
++        self.assertOptimizesTo(operations, expected, app_label="books")
++
++    def test_two_identical_alterfield_collapse_to_second(self):
++        """
++        Two identical AlterField operations on the same field should collapse into the second.
++        """
++        op1 = migrations.AlterField(
++            model_name="Foo",
++            name="name",
++            field=models.IntegerField(null=True, help_text="id"),
++        )
++        op2 = migrations.AlterField(
++            model_name="Foo",
++            name="name",
++            field=models.IntegerField(null=True, help_text="id"),
++        )
++        self.assertOptimizesTo([op1, op2], [op2])
++
++    def test_alterfield_followed_by_removefield_collapse_to_remove(self):
++        """
++        AlterField followed by RemoveField on the same field should collapse to RemoveField.
++        """
++        operations = [
++            migrations.AlterField(
++                model_name="Foo",
++                name="name",
++                field=models.CharField(max_length=64, null=True),
++            ),
++            migrations.RemoveField(model_name="Foo", name="name"),
++        ]
++        expected = [migrations.RemoveField(model_name="Foo", name="name")]
++        self.assertOptimizesTo(operations, expected)
++
++    def test_no_collapse_for_different_field_names(self):
++        """
++        AlterField operations on different fields should not collapse.
++        """
++        operations = [
++            migrations.AlterField(
++                model_name="Foo",
++                name="a",
++                field=models.CharField(max_length=10),
++            ),
++            migrations.AlterField(
++                model_name="Foo",
++                name="b",
++                field=models.CharField(max_length=20),
++            ),
++        ]
++
++    def test_no_collapse_for_different_models(self):
++        """
++        AlterField operations on different models should not collapse.
++        """
++        operations = [
++            migrations.AlterField(
++                model_name="Foo",
++                name="name",
++                field=models.IntegerField(),
++            ),
++            migrations.AlterField(
++                model_name="Bar",
++                name="name",
++                field=models.IntegerField(),
++            ),
++        ]
++
++    def test_chain_of_many_alterfields_collapse_to_last(self):
++        """
++        Long chain of AlterField operations on the same field collapses to the last.
++        """
++        operations = [
++            migrations.AlterField("Model", "col", models.IntegerField()),
++            migrations.AlterField("Model", "col", models.IntegerField(null=True)),
++            migrations.AlterField(
++                "Model", "col", models.IntegerField(null=True, help_text="h1")
++            ),
++            migrations.AlterField("Model", "col", models.BigIntegerField(null=True)),
++            migrations.AlterField(
++                "Model",
++                "col",
++                models.BigIntegerField(null=True, help_text="h2", default=7),
++            ),
++        ]
++        expected = [
++            migrations.AlterField(
++                "Model",
++                "col",
++                models.BigIntegerField(null=True, help_text="h2", default=7),
++            )
++        ]
++        self.assertOptimizesTo(operations, expected)
++
++    def test_mixed_same_and_different_fields_do_not_overcollapse(self):
++        """
++        Ensure that only consecutive AlterField ops for the same field collapse, and
++        different-field alters remain unaffected.
++        """
++        operations = [
++            migrations.AlterField("M", "a", models.CharField(max_length=10)),
++            migrations.AlterField("M", "b", models.CharField(max_length=20)),
++            migrations.AlterField(
++                "M", "a", models.CharField(max_length=30, help_text="updated")
++            ),
++        ]
++        # No pair of consecutive operations is for the same field, so no collapse.

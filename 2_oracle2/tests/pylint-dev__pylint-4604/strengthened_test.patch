@@ -1,0 +1,131 @@
+diff --git a/tests/checkers/test_type_comment_attributes.py b/tests/checkers/test_type_comment_attributes.py
+new file mode 100644
+index 00000000..4056ad6b
+--- /dev/null
++++ b/tests/checkers/test_type_comment_attributes.py
+@@ -0,0 +1,125 @@
++import unittest
++
++import astroid
++
++from pylint.checkers import variables
++from pylint.constants import IS_PYPY
++from pylint.testutils import CheckerTestCase
++
++
++@unittest.skipIf(IS_PYPY, "PyPy does not parse type comments")
++class TestTypeCommentsAttributeUsage(CheckerTestCase):
++    CHECKER_CLASS = variables.VariablesChecker
++
++    def test_pr_example_abc_attribute_and_name(self):
++        """Replicate the PR example using abc and ABC to ensure no false unused-import."""
++        module = astroid.parse(
++            '''
++"""Docstring."""
++import abc
++from abc import ABC
++X = ...  # type: abc.ABC
++Y = ...  # type: ABC
++'''
++        )
++        with self.assertNoMessages():
++            self.walk(module)
++
++    def test_attribute_in_type_comment_simple_and_subscript(self):
++        """Ensure attribute lookups in type comments and subscripts are accounted for."""
++        module = astroid.parse(
++            """
++import foo
++from foo import Bar, Boo
++a = ...  # type: foo.Bar
++b = ...  # type: foo.Bar[Boo]
++c = ...  # type: Bar.Boo
++"""
++        )
++        with self.assertNoMessages():
++            self.walk(module)
++
++    def test_attribute_on_imported_name(self):
++        """Using attribute on a directly imported name should count as used."""
++        module = astroid.parse(
++            """
++from foo import Bar
++c = ...  # type: Bar.Boo
++"""
++        )
++        with self.assertNoMessages():
++            self.walk(module)
++
++    def test_aliases_in_type_comment(self):
++        """Ensure aliases for modules and imported names are handled."""
++        module = astroid.parse(
++            """
++import foo as f
++from foo import Bar as Baz
++d = ...  # type: f.Bar
++e = ...  # type: Baz.Boo
++"""
++        )
++        with self.assertNoMessages():
++            self.walk(module)
++
++    def test_deep_attribute_and_subscript(self):
++        """Deep attribute chains and nested subscripts should be handled."""
++        module = astroid.parse(
++            """
++import pkg.mod as mod
++from qux import Q
++from foo import Boo
++f = ...  # type: mod.Inner.Nested[Q]
++g = ...  # type: mod.Outer[mod.Inner]
++h = ...  # type: mod.Container[Boo]
++"""
++        )
++        with self.assertNoMessages():
++            self.walk(module)
++
++    def test_multiple_attributes_same_import(self):
++        """Multiple uses via attributes should mark the same import as used."""
++        module = astroid.parse(
++            """
++import alpha
++x1 = ...  # type: alpha.A
++x2 = ...  # type: alpha.B
++x3 = ...  # type: alpha.C[D]
++from delta import D
++"""
++        )
++        with self.assertNoMessages():
++            self.walk(module)
++
++    def test_mixed_with_typing_generics(self):
++        """Mix typing-style generics with attribute references to ensure all are counted."""
++        module = astroid.parse(
++            """
++from typing import Dict, List, Optional
++import foo
++from foo import Bar
++
++m1 = ...  # type: Dict[str, foo.Baz]
++m2 = ...  # type: List[Bar]
++m3 = ...  # type: Optional[foo.Bar]
++"""
++        )
++        with self.assertNoMessages():
++            self.walk(module)
++class TestISPYPYDefinition(unittest.TestCase):
++    def test_is_pypy_true_on_pypy_below_310(self):
++        import importlib
++        from unittest.mock import patch
++        import pylint.constants as constants
++
++        # Simulate running under PyPy with Python < 3.10
++        with patch("platform.python_implementation", return_value="PyPy"), patch(
++            "sys.version_info", new=(3, 9, 0)
++        ):
++            importlib.reload(constants)
++            # Under PyPy regardless of version, IS_PYPY should be True.
++            self.assertTrue(constants.IS_PYPY)
++
++        # Restore constants to the real environment to avoid side effects
++        importlib.reload(constants)

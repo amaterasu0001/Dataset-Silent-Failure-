@@ -1,0 +1,385 @@
+diff --git a/a.py b/a.py
+new file mode 100644
+index 0000000000..da771e4ae3
+--- /dev/null
++++ b/a.py
+@@ -0,0 +1,117 @@
++
++from django.conf import settings
++from django.contrib.messages import constants
++from django.contrib.messages.storage.cookie import CookieStorage
++from django.contrib.sessions.middleware import SessionMiddleware
++from django.http import HttpResponse
++from django.test import RequestFactory, SimpleTestCase, override_settings
++
++class DeleteCookieExtendedTests(SimpleTestCase):
++    def test_delete_cookie_samesite_none_case_insensitive_secure(self):
++        response = HttpResponse()
++        response.delete_cookie('c', samesite='NoNe')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['samesite'], 'NoNe')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    def test_delete_cookie_samesite_lax_not_secure(self):
++        response = HttpResponse()
++        response.delete_cookie('c', samesite='lax')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['samesite'], 'lax')
++        self.assertEqual(cookie['secure'], '')
++
++    def test_delete_cookie_invalid_samesite_raises(self):
++        msg = 'samesite must be "lax", "none", or "strict".'
++        with self.assertRaisesMessage(ValueError, msg):
++            HttpResponse().delete_cookie('c', samesite='Invalid')
++
++    def test_delete_cookie_preserves_domain_and_path_and_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('c', domain='.example.com', path='/sub', samesite='Strict')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['domain'], '.example.com')
++        self.assertEqual(cookie['path'], '/sub')
++        self.assertEqual(cookie['samesite'], 'Strict')
++
++class SessionMiddlewareDeleteCookieSamesiteTests(SimpleTestCase):
++    def get_request_with_session_cookie(self):
++        rf = RequestFactory()
++        request = rf.get('/')
++        request.COOKIES[settings.SESSION_COOKIE_NAME] = 'dummy'
++        return request
++
++    @override_settings(SESSION_COOKIE_SAMESITE='None')
++    def test_session_deletion_sets_samesite_and_secure_for_none(self):
++        request = self.get_request_with_session_cookie()
++        mw = SessionMiddleware(lambda req: HttpResponse())
++        mw.process_request(request)
++        response = HttpResponse()
++        response = mw.process_response(request, response)
++        cookie = response.cookies[settings.SESSION_COOKIE_NAME]
++        self.assertEqual(cookie['samesite'], 'None')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='Lax')
++    def test_session_deletion_sets_samesite_and_not_secure_for_lax(self):
++        request = self.get_request_with_session_cookie()
++        mw = SessionMiddleware(lambda req: HttpResponse())
++        mw.process_request(request)
++        response = HttpResponse()
++        response = mw.process_response(request, response)
++        cookie = response.cookies[settings.SESSION_COOKIE_NAME]
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertEqual(cookie['secure'], '')
++
++class MessagesCookieDeleteSamesiteTests(SimpleTestCase):
++    def get_storage(self):
++        rf = RequestFactory()
++        request = rf.get('/')
++        return CookieStorage(request)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='None', SESSION_COOKIE_DOMAIN='.example.com')
++    def test_messages_cookie_deletion_samesite_none_sets_secure(self):
++        storage = self.get_storage()
++        response = HttpResponse()
++        storage.add(constants.INFO, 'hello')
++        for _ in storage:  # consume messages to trigger deletion on update
++            pass
++        storage.update(response)
++        self.assertIn('messages', response.cookies)
++        cookie = response.cookies['messages']
++        self.assertEqual(cookie.value, '')
++        self.assertEqual(cookie['domain'], '.example.com')
++        self.assertEqual(cookie['samesite'], 'None')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='Lax')
++    def test_messages_cookie_deletion_samesite_lax_not_secure(self):
++        storage = self.get_storage()
++        response = HttpResponse()
++        storage.add(constants.INFO, 'hello')
++        for _ in storage:
++            pass
++        storage.update(response)
++        cookie = response.cookies['messages']
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertEqual(cookie['secure'], '')
++class DeleteCookieSecureHostPrefixSamesiteTests(SimpleTestCase):
++    def test_delete_cookie_secure_prefix_preserves_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('__Secure-c', samesite='Lax')
++        cookie = response.cookies['__Secure-c']
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertIs(cookie['secure'], True)
++
++    def test_delete_cookie_host_prefix_preserves_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('__Host-c', samesite='Strict')
++        cookie = response.cookies['__Host-c']
++        self.assertEqual(cookie['samesite'], 'Strict')
++        self.assertIs(cookie['secure'], True)
+diff --git a/tests/custom_tests/test_cookie_extended.py b/tests/custom_tests/test_cookie_extended.py
+new file mode 100644
+index 0000000000..9dca579b3f
+--- /dev/null
++++ b/tests/custom_tests/test_cookie_extended.py
+@@ -0,0 +1,122 @@
++
++from django.conf import settings
++from django.contrib.messages import constants
++from django.contrib.messages.storage.cookie import CookieStorage
++from django.contrib.sessions.middleware import SessionMiddleware
++from django.http import HttpResponse
++from django.test import RequestFactory, SimpleTestCase, override_settings
++
++
++class DeleteCookieExtendedTests(SimpleTestCase):
++    def test_delete_cookie_samesite_none_case_insensitive_secure(self):
++        response = HttpResponse()
++        response.delete_cookie('c', samesite='NoNe')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['samesite'], 'NoNe')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    def test_delete_cookie_samesite_lax_not_secure(self):
++        response = HttpResponse()
++        response.delete_cookie('c', samesite='lax')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['samesite'], 'lax')
++        self.assertEqual(cookie['secure'], '')
++
++    def test_delete_cookie_invalid_samesite_raises(self):
++        msg = 'samesite must be "lax", "none", or "strict".'
++        with self.assertRaisesMessage(ValueError, msg):
++            HttpResponse().delete_cookie('c', samesite='Invalid')
++
++    def test_delete_cookie_preserves_domain_and_path_and_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('c', domain='.example.com', path='/sub', samesite='Strict')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['domain'], '.example.com')
++        self.assertEqual(cookie['path'], '/sub')
++        self.assertEqual(cookie['samesite'], 'Strict')
++
++
++class SessionMiddlewareDeleteCookieSamesiteTests(SimpleTestCase):
++    def get_request_with_session_cookie(self):
++        rf = RequestFactory()
++        request = rf.get('/')
++        request.COOKIES[settings.SESSION_COOKIE_NAME] = 'dummy'
++        return request
++
++    @override_settings(SESSION_COOKIE_SAMESITE='None')
++    def test_session_deletion_sets_samesite_and_secure_for_none(self):
++        request = self.get_request_with_session_cookie()
++        mw = SessionMiddleware(lambda req: HttpResponse())
++        mw.process_request(request)
++        response = HttpResponse()
++        response = mw.process_response(request, response)
++        cookie = response.cookies[settings.SESSION_COOKIE_NAME]
++        self.assertEqual(cookie['samesite'], 'None')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='Lax')
++    def test_session_deletion_sets_samesite_and_not_secure_for_lax(self):
++        request = self.get_request_with_session_cookie()
++        mw = SessionMiddleware(lambda req: HttpResponse())
++        mw.process_request(request)
++        response = HttpResponse()
++        response = mw.process_response(request, response)
++        cookie = response.cookies[settings.SESSION_COOKIE_NAME]
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertEqual(cookie['secure'], '')
++
++
++class MessagesCookieDeleteSamesiteTests(SimpleTestCase):
++    def get_storage(self):
++        rf = RequestFactory()
++        request = rf.get('/')
++        return CookieStorage(request)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='None', SESSION_COOKIE_DOMAIN='.example.com')
++    def test_messages_cookie_deletion_samesite_none_sets_secure(self):
++        storage = self.get_storage()
++        response = HttpResponse()
++        storage.add(constants.INFO, 'hello')
++        for _ in storage:
++            pass
++        storage.update(response)
++        self.assertIn('messages', response.cookies)
++        cookie = response.cookies['messages']
++        self.assertEqual(cookie.value, '')
++        self.assertEqual(cookie['domain'], '.example.com')
++        self.assertEqual(cookie['samesite'], 'None')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='Lax')
++    def test_messages_cookie_deletion_samesite_lax_not_secure(self):
++        storage = self.get_storage()
++        response = HttpResponse()
++        storage.add(constants.INFO, 'hello')
++        for _ in storage:
++            pass
++        storage.update(response)
++        cookie = response.cookies['messages']
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertEqual(cookie['secure'], '')
++
++
++class DeleteCookieSecureHostPrefixSamesiteTests(SimpleTestCase):
++    def test_delete_cookie_secure_prefix_preserves_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('__Secure-c', samesite='Lax')
++        cookie = response.cookies['__Secure-c']
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertIs(cookie['secure'], True)
++
++    def test_delete_cookie_host_prefix_preserves_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('__Host-c', samesite='Strict')
++        cookie = response.cookies['__Host-c']
++        self.assertEqual(cookie['samesite'], 'Strict')
++        self.assertIs(cookie['secure'], True)
+diff --git a/tests/responses/test_cookie_extended.py b/tests/responses/test_cookie_extended.py
+new file mode 100644
+index 0000000000..aef4942758
+--- /dev/null
++++ b/tests/responses/test_cookie_extended.py
+@@ -0,0 +1,128 @@
++
++from django.conf import settings
++from django.contrib.messages import constants
++from django.contrib.messages.storage.cookie import CookieStorage
++from django.contrib.sessions.middleware import SessionMiddleware
++from django.http import HttpResponse
++from django.test import RequestFactory, SimpleTestCase, override_settings
++
++class DeleteCookieExtendedTests(SimpleTestCase):
++    def test_delete_cookie_samesite_none_case_insensitive_secure(self):
++        response = HttpResponse()
++        response.delete_cookie('c', samesite='NoNe')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['samesite'], 'NoNe')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    def test_delete_cookie_samesite_lax_not_secure(self):
++        response = HttpResponse()
++        response.delete_cookie('c', samesite='lax')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['samesite'], 'lax')
++        self.assertEqual(cookie['secure'], '')
++
++    def test_delete_cookie_invalid_samesite_raises(self):
++        msg = 'samesite must be "lax", "none", or "strict".'
++        with self.assertRaisesMessage(ValueError, msg):
++            HttpResponse().delete_cookie('c', samesite='Invalid')
++
++    def test_delete_cookie_preserves_domain_and_path_and_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('c', domain='.example.com', path='/sub', samesite='Strict')
++        cookie = response.cookies['c']
++        self.assertEqual(cookie['domain'], '.example.com')
++        self.assertEqual(cookie['path'], '/sub')
++        self.assertEqual(cookie['samesite'], 'Strict')
++
++class SessionMiddlewareDeleteCookieSamesiteTests(SimpleTestCase):
++    def get_request_with_session_cookie(self):
++        rf = RequestFactory()
++        request = rf.get('/')
++        request.COOKIES[settings.SESSION_COOKIE_NAME] = 'dummy'
++        return request
++
++    @override_settings(SESSION_COOKIE_SAMESITE='None')
++    def test_session_deletion_sets_samesite_and_secure_for_none(self):
++        request = self.get_request_with_session_cookie()
++        mw = SessionMiddleware(lambda req: HttpResponse())
++        mw.process_request(request)
++        response = HttpResponse()
++        response = mw.process_response(request, response)
++        cookie = response.cookies[settings.SESSION_COOKIE_NAME]
++        self.assertEqual(cookie['samesite'], 'None')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='Lax')
++    def test_session_deletion_sets_samesite_and_not_secure_for_lax(self):
++        request = self.get_request_with_session_cookie()
++        mw = SessionMiddleware(lambda req: HttpResponse())
++        mw.process_request(request)
++        response = HttpResponse()
++        response = mw.process_response(request, response)
++        cookie = response.cookies[settings.SESSION_COOKIE_NAME]
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertEqual(cookie['secure'], '')
++
++class MessagesCookieDeleteSamesiteTests(SimpleTestCase):
++    def get_storage(self):
++        rf = RequestFactory()
++        request = rf.get('/')
++        return CookieStorage(request)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='None', SESSION_COOKIE_DOMAIN='.example.com')
++    def test_messages_cookie_deletion_samesite_none_sets_secure(self):
++        storage = self.get_storage()
++        response = HttpResponse()
++        storage.add(constants.INFO, 'hello')
++        for _ in storage:
++            pass
++        storage.update(response)
++        self.assertIn('messages', response.cookies)
++        cookie = response.cookies['messages']
++        self.assertEqual(cookie.value, '')
++        self.assertEqual(cookie['domain'], '.example.com')
++        self.assertEqual(cookie['samesite'], 'None')
++        self.assertIs(cookie['secure'], True)
++        self.assertEqual(cookie['expires'], 'Thu, 01 Jan 1970 00:00:00 GMT')
++        self.assertEqual(cookie['max-age'], 0)
++
++    @override_settings(SESSION_COOKIE_SAMESITE='Lax')
++    def test_messages_cookie_deletion_samesite_lax_not_secure(self):
++        storage = self.get_storage()
++        response = HttpResponse()
++        storage.add(constants.INFO, 'hello')
++        for _ in storage:
++            pass
++        storage.update(response)
++        cookie = response.cookies['messages']
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertEqual(cookie['secure'], '')
++
++class DeleteCookieDefaultNoSamesiteTests(SimpleTestCase):
++    def test_delete_cookie_no_samesite_not_secure(self):
++        response = HttpResponse()
++        response.delete_cookie('plain')
++        cookie = response.cookies['plain']
++        # No __Secure-/__Host- prefix and no samesite => secure not set; samesite empty.
++        self.assertEqual(cookie['secure'], '')
++        self.assertEqual(cookie['samesite'], '')
++
++
++class DeleteCookieSecureHostPrefixSamesiteTests(SimpleTestCase):
++    def test_delete_cookie_secure_prefix_preserves_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('__Secure-c', samesite='Lax')
++        cookie = response.cookies['__Secure-c']
++        self.assertEqual(cookie['samesite'], 'Lax')
++        self.assertIs(cookie['secure'], True)
++
++    def test_delete_cookie_host_prefix_preserves_samesite(self):
++        response = HttpResponse()
++        response.delete_cookie('__Host-c', samesite='Strict')
++        cookie = response.cookies['__Host-c']
++        self.assertEqual(cookie['samesite'], 'Strict')
++        self.assertIs(cookie['secure'], True)

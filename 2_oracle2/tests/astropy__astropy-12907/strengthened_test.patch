@@ -1,0 +1,172 @@
+diff --git a/astropy/modeling/tests/test_separable_nested.py b/astropy/modeling/tests/test_separable_nested.py
+new file mode 100644
+index 000000000..560467135
+--- /dev/null
++++ b/astropy/modeling/tests/test_separable_nested.py
+@@ -0,0 +1,166 @@
++# Licensed under a 3-clause BSD style license - see LICENSE.rst
++"""
++Additional tests for separability with nested CompoundModels to cover corner cases.
++"""
++import numpy as np
++import pytest
++from numpy.testing import assert_allclose
++
++from astropy.modeling import models
++from astropy.modeling.separable import separability_matrix, is_separable, _cstack, _cstack
++
++
++# Small base models
++sh1 = models.Shift(1, name='shift1')
++sh2 = models.Shift(2, name='sh2')
++scl1 = models.Scale(1, name='scl1')
++scl2 = models.Scale(2, name='scl2')
++rot = models.Rotation2D(2, name='rotation')
++
++# Expected results for 4-output combinations: 2 (rot) + 1 (sh1) + 1 (sh2)
++cm_4d_expected = (
++    np.array([False, False, True, True]),
++    np.array([
++        [True,  True,  False, False],
++        [True,  True,  False, False],
++        [False, False, True,  False],
++        [False, False, False, True],
++    ])
++)
++
++
++def assert_sep(model, expected):
++    is_sep_expected, sep_matrix_expected = expected
++    assert_allclose(is_separable(model), is_sep_expected)
++    assert_allclose(separability_matrix(model), sep_matrix_expected)
++
++
++def test_nested_rot_with_shifts_parenthesized():
++    # rot & (sh1 & sh2)
++    model = rot & (sh1 & sh2)
++    assert_sep(model, cm_4d_expected)
++
++
++def test_nested_rot_with_shifts_flat():
++    # rot & sh1 & sh2
++    model = rot & sh1 & sh2
++    assert_sep(model, cm_4d_expected)
++
++
++def test_nested_rot_with_shifts_group_left():
++    # (rot & sh1) & sh2
++    model = (rot & sh1) & sh2
++    assert_sep(model, cm_4d_expected)
++
++
++def test_nested_rot_shifts_scales_on_right():
++    # rot & sh1 & (scl1 & scl2) -> outputs: 2 (rot) + 1 (sh1) + 2 (scales) = 5
++    model = rot & sh1 & (scl1 & scl2)
++    is_sep_expected = np.array([False, False, True, True, True])
++    sep_matrix_expected = np.array([
++        [True,  True,  False, False, False],
++        [True,  True,  False, False, False],
++        [False, False, True,  False, False],
++        [False, False, False, True,  False],
++        [False, False, False, False, True],
++    ])
++    assert_allclose(is_separable(model), is_sep_expected)
++    assert_allclose(separability_matrix(model), sep_matrix_expected)
++
++
++@pytest.mark.skipif(getattr(models, 'Pix2Sky_TAN', None) is None, reason="Pix2Sky_TAN not available in models")
++def test_pix2sky_tan_with_linear_flat_and_nested():
++    # PR-described case: Pix2Sky_TAN combined with two Linear1D models; check both flat and nested
++    cm = models.Linear1D(10) & models.Linear1D(5)
++    pix2sky = models.Pix2Sky_TAN()
++
++    # Flat combination
++    model_flat = pix2sky & models.Linear1D(10) & models.Linear1D(5)
++    is_sep_expected = np.array([False, False, True, True])
++    sep_matrix_expected = np.array([
++        [True,  True,  False, False],
++        [True,  True,  False, False],
++        [False, False, True,  False],
++        [False, False, False, True],
++    ])
++    assert_allclose(is_separable(model_flat), is_sep_expected)
++    assert_allclose(separability_matrix(model_flat), sep_matrix_expected)
++
++    # Nested combination: pix2sky & (linear & linear)
++    model_nested = pix2sky & cm
++    assert_allclose(is_separable(model_nested), is_sep_expected)
++    assert_allclose(separability_matrix(model_nested), sep_matrix_expected)
++
++
++def test_deeper_nesting_equivalence_three_levels():
++    # Validate deeper nesting does not break separability propagation:
++    # ((rot & sh1) & (scl1 & scl2)) & sh2
++    model = ((rot & sh1) & (scl1 & scl2)) & sh2
++    # Outputs: 2 + 1 + 2 + 1 = 6
++    is_sep_expected = np.array([False, False, True, True, True, True])
++    sep_matrix_expected = np.array([
++        [True,  True,  False, False, False, False],
++        [True,  True,  False, False, False, False],
++        [False, False, True,  False, False, False],
++        [False, False, False, True,  False, False],
++        [False, False, False, False, True,  False],
++        [False, False, False, False, False, True],
++    ])
++    assert_allclose(is_separable(model), is_sep_expected)
++    assert_allclose(separability_matrix(model), sep_matrix_expected)
++from astropy.modeling.separable import _cstack, _coord_matrix
++
++def test_cstack_left_array_right_model_branch_right_coord_matrix():
++    # left as ndarray from coord_matrix, right as Model to exercise _cstack's right Model branch
++    left_array = _coord_matrix(sh1, 'left', 3)
++    result = _cstack(left_array, rot)
++    assert_allclose(result, np.array([[1, 0, 0],
++                                      [0, 0, 0],
++                                      [0, 0, 0],
++                                      [0, 1, 1],
++                                      [0, 1, 1]]))
++def test_cstack_right_model_branch_cov():
++    # Ensure _cstack handles right being a Model (exercises _coord_matrix for 'right')
++    from astropy.modeling.separable import _cstack
++    res = _cstack(models.Rotation2D(2), models.Shift(1))
++    expected = np.array([[1, 1, 0],
++                         [1, 1, 0],
++                         [0, 0, 1]])
++    assert_allclose(res, expected)
++def test_cstack_right_is_model_nested_file():
++    result = _cstack(sh1, rot)
++    assert_allclose(result, np.array([
++        [1, 0, 0],
++        [0, 1, 1],
++        [0, 1, 1],
++    ]))
++ 
++
++def test_const1d_separable_behavior():
++    c = models.Const1D(3)
++    mat = separability_matrix(c)
++    assert mat.shape == (1, 1)
++    assert bool(mat[0, 0]) is True
++    is_sep = is_separable(c)
++    assert is_sep.shape == (1,)
++    assert bool(is_sep[0]) is True
++
++def test_is_separable_zero_row_rule(monkeypatch):
++    import numpy as np
++    import astropy.modeling.separable as sep
++
++    class Dummy:
++        n_inputs = 2
++        n_outputs = 2
++
++    dummy = Dummy()
++
++    # Fabricate separability with a zero-dependency row: row sums [0, 1]
++    monkeypatch.setattr(sep, "_separable", lambda t: np.array([[0, 0], [1, 0]]))
++    mat = sep.separability_matrix(dummy)
++    from numpy.testing import assert_allclose
++    assert_allclose(mat.sum(1), np.array([0, 1]))
++    # Enforce decision rule: separable iff row sum == 1
++    is_sep = sep.is_separable(dummy)
++    expected = (mat.sum(1) == 1)
++    assert_allclose(is_sep, expected)

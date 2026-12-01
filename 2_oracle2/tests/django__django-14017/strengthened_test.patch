@@ -1,0 +1,112 @@
+diff --git a/tests/expressions/test_q_exists_commutativity.py b/tests/expressions/test_q_exists_commutativity.py
+new file mode 100644
+index 0000000000..3a83b1a922
+--- /dev/null
++++ b/tests/expressions/test_q_exists_commutativity.py
+@@ -0,0 +1,106 @@
++from django.test import TestCase
++from django.db.models import Q, OuterRef, Value
++from django.db.models.expressions import Exists
++from .models import Company, Employee
++
++class QExistsCommutativityTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Employees
++        cls.ceo1 = Employee.objects.create(firstname='Alice', lastname='One', salary=30)
++        cls.ceo2 = Employee.objects.create(firstname='Bob', lastname='Two', salary=10)
++        cls.other = Employee.objects.create(firstname='Carol', lastname='Other', salary=40)
++        # Companies
++        cls.c1 = Company.objects.create(
++            name='Example Inc', num_employees=10, num_chairs=20, ceo=cls.ceo1, based_in_eu=False
++        )
++        cls.c2 = Company.objects.create(
++            name='Foobar Ltd', num_employees=5, num_chairs=6, ceo=cls.ceo2, based_in_eu=True
++        )
++        # Set point_of_contact for c2 to "other" to allow intersection cases
++        cls.c2.point_of_contact = cls.other
++        cls.c2.save()
++
++    def test_q_and_exists_commute(self):
++        is_ceo = Company.objects.filter(ceo=OuterRef('pk'))
++        # Baselines with Exists on left
++        left_and = Employee.objects.filter(Exists(is_ceo) & Q(salary__gte=30))
++        left_or = Employee.objects.filter(Exists(is_ceo) | Q(salary__lt=15))
++        # Q on left should be equivalent
++        right_and = Employee.objects.filter(Q(salary__gte=30) & Exists(is_ceo))
++        right_or = Employee.objects.filter(Q(salary__lt=15) | Exists(is_ceo))
++        # Evaluate and compare sets
++        self.assertCountEqual(left_and, right_and)
++        self.assertCountEqual(left_or, right_or)
++
++    def test_q_or_exists_and_q_and_exists_multiple_chains(self):
++        is_ceo = Company.objects.filter(ceo=OuterRef('pk'))
++        is_poc = Company.objects.filter(point_of_contact=OuterRef('pk'))
++        # Chain with alternating orders using both & and |
++        cond1 = Q(salary__gte=30) & Exists(is_ceo) & Q(firstname__startswith='A')
++        cond2 = Exists(is_ceo) & Q(salary__gte=30) & Q(firstname__startswith='A')
++        cond3 = Q(salary__lt=50) | Exists(is_poc) | Q(lastname__endswith='er')
++        cond4 = Exists(is_poc) | Q(salary__lt=50) | Q(lastname__endswith='er')
++        self.assertCountEqual(Employee.objects.filter(cond1), Employee.objects.filter(cond2))
++        self.assertCountEqual(Employee.objects.filter(cond3), Employee.objects.filter(cond4))
++
++    def test_negated_exists_combined_with_q(self):
++        is_poc = Company.objects.filter(point_of_contact=OuterRef('pk'))
++        # Negation on Exists then combined with Q, in both orders
++        left = Employee.objects.filter(~Exists(is_poc) & Q(salary__gte=30))
++        right = Employee.objects.filter(Q(salary__gte=30) & ~Exists(is_poc))
++        self.assertCountEqual(left, right)
++
++    def test_combination_with_empty_q(self):
++        is_poc = Company.objects.filter(point_of_contact=OuterRef('pk'))
++        # Focus on combinations where Q() is on the left side, which exercise the
++        # patched Q._combine path that accepts conditional expressions like Exists.
++        conditions = [
++            Q() & Exists(is_poc),
++            Q() | Exists(is_poc),
++            Q() & ~Exists(is_poc),
++            Q() | ~Exists(is_poc),
++        ]
++        # Ensure these conditions are executable and don't raise errors.
++        for cond in conditions:
++            with self.subTest(cond=cond):
++                list(Employee.objects.filter(cond))
++
++    def test_q_combined_with_boolean_value_works(self):
++        # Combining Q with a boolean Value in either order should be allowed and
++        # produce the expected results equivalent to the base Q filter.
++        base = Q(salary__gte=30)
++        expected = list(Employee.objects.filter(base))
++        self.assertCountEqual(Employee.objects.filter(base & Value(True)), expected)
++        self.assertCountEqual(Employee.objects.filter(Value(True) & base), expected)
++        self.assertCountEqual(Employee.objects.filter(base | Value(False)), expected)
++        self.assertCountEqual(Employee.objects.filter(Value(False) | base), expected)
++
++
++
++    def test_combination_with_non_true_conditional_attribute_is_rejected(self):
++        class Dummy:
++            def __init__(self, value):
++                # Present but not True; mutation erroneously allows any hasattr('conditional')
++                self.conditional = value
++            def __bool__(self):
++                # Ensure truthy to avoid "not other" short-circuit paths.
++                return True
++
++        base = Q(salary__gte=30)
++        for value in (False, None, 0, "no"):
++            dummy = Dummy(value)
++            with self.subTest(value=value):
++                # Combining Q with a non-True conditional object must raise TypeError.
++                with self.assertRaises(TypeError):
++                    _ = base & dummy
++                with self.assertRaises(TypeError):
++                    _ = base | dummy
++                # Also ensure empty Q combinations raise TypeError.
++                with self.assertRaises(TypeError):
++                    _ = Q() & dummy
++                with self.assertRaises(TypeError):
++                    _ = Q() | dummy
++if __name__ == "__main__":
++    import django
++    django.setup()

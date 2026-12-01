@@ -1,0 +1,97 @@
+diff --git a/lib/mpl_toolkits/axes_grid1/tests/test_inset_axes_tight_extra.py b/lib/mpl_toolkits/axes_grid1/tests/test_inset_axes_tight_extra.py
+new file mode 100644
+index 0000000000..47c3786978
+--- /dev/null
++++ b/lib/mpl_toolkits/axes_grid1/tests/test_inset_axes_tight_extra.py
+@@ -0,0 +1,91 @@
++import io
++
++import matplotlib.pyplot as plt
++from matplotlib.transforms import TransformedBbox
++
++from mpl_toolkits.axes_grid1.inset_locator import (
++    inset_axes, zoomed_inset_axes, mark_inset
++)
++
++
++def _savefig_tight(fig):
++    # Save to a BytesIO buffer with bbox_inches="tight" and ensure non-empty output.
++    bio = io.BytesIO()
++    fig.savefig(bio, bbox_inches="tight")
++    assert bio.tell() > 0
++
++
++def test_inset_axes_tight_basic():
++    # Basic reproduction of the failure: inset_axes then savefig with bbox_inches="tight".
++    fig, ax = plt.subplots()
++    inset_axes(ax, width=1.3, height=0.9)
++    _savefig_tight(fig)
++
++
++def test_inset_axes_tight_multiple_subplots_and_sizes():
++    # Multiple subplots, multiple insets with different size specifications.
++    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(4, 2))
++    inset_axes(ax1, width=1.0, height=0.8)  # absolute in inches
++    inset_axes(ax2, width="40%", height="30%")  # percentages
++    _savefig_tight(fig)
++
++
++def test_inset_axes_tight_with_bbox_transform():
++    # Use bbox_to_anchor with bbox_transform=ax.transAxes.
++    fig, ax = plt.subplots()
++    inset_axes(ax, width=1.0, height=1.0, bbox_to_anchor=(1, 1),
++               bbox_transform=ax.transAxes)
++    _savefig_tight(fig)
++
++
++def test_inset_axes_tight_constrained_layout():
++    # Constrained layout + inset + tight save.
++    fig, ax = plt.subplots(constrained_layout=True)
++    inset_axes(ax, width=1.2, height=0.8)
++    _savefig_tight(fig)
++
++
++def test_zoomed_inset_axes_tight_mark_inset():
++    # zoomed_inset_axes + mark_inset should also not raise on tight save.
++    fig, ax = plt.subplots()
++    ax.plot([0, 1], [0, 1])
++    axins = zoomed_inset_axes(ax, zoom=2, loc='upper right')
++    axins.plot([0, 1], [1, 0])
++    axins.set_xlim(0, 0.5)
++    axins.set_ylim(0.5, 1.0)
++    mark_inset(ax, axins, loc1=2, loc2=4, fc="none", ec="0.5")
++    _savefig_tight(fig)
++
++
++def test_inset_axes_locator_direct_call_with_none_renderer():
++    # Directly exercise the locator's __call__ with renderer=None to hit the fallback.
++    fig, ax = plt.subplots()
++    ins = inset_axes(ax, width="35%", height="60%")
++    # Ensure a renderer exists or can be created internally.
++    # The fallback path will use ax.figure._get_renderer().
++    locator = ins.get_axes_locator()
++    # It should not raise, and return a TransformedBbox.
++    bb = locator(ins, None)
++    assert isinstance(bb, TransformedBbox)
++    # Sanity check bbox extents are finite and width/height non-negative.
++    x0, y0, x1, y1 = bb.extents
++    assert all(map(lambda v: abs(v) != float("inf"), (x0, y0, x1, y1)))
++    assert (x1 - x0) > 0 and (y1 - y0) > 0
++ 
++
++def test_inset_axes_locator_honors_non_none_renderer():
++    # If a non-None renderer is supplied, the locator must use it and not call fig._get_renderer.
++    import matplotlib.pyplot as plt
++    fig, ax = plt.subplots()
++    ins = inset_axes(ax, width="35%", height="60%")
++    locator = ins.get_axes_locator()
++    # Ensure a real renderer is created (so passing it works).
++    fig.canvas.draw()
++    supplied_renderer = fig.canvas.get_renderer()
++    # Monkeypatch fig._get_renderer to raise if called; mutated code calls it regardless.
++    def boom_renderer():
++        raise RuntimeError("_get_renderer should not be called when a renderer is supplied")
++    fig._get_renderer = boom_renderer
++    bb = locator(ins, supplied_renderer)
++    assert isinstance(bb, TransformedBbox)
++

@@ -1,0 +1,182 @@
+diff --git a/tests/async_middleware/__init__.py b/tests/async_middleware/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/tests/async_middleware/tests.py b/tests/async_middleware/tests.py
+new file mode 100644
+index 0000000000..6ac954db56
+--- /dev/null
++++ b/tests/async_middleware/tests.py
+@@ -0,0 +1,173 @@
++import asyncio
++import inspect
++
++from asgiref.sync import async_to_sync
++from django.http import HttpRequest, HttpResponse
++from django.middleware.cache import (
++    CacheMiddleware, FetchFromCacheMiddleware, UpdateCacheMiddleware,
++)
++from django.middleware.security import SecurityMiddleware
++from django.test import SimpleTestCase
++from django.utils.deprecation import MiddlewareMixin
++from django.contrib.sessions.middleware import SessionMiddleware
++from django.core.cache import caches, DEFAULT_CACHE_ALIAS
++from django.conf import settings
++
++
++class CallableAsyncReturning:
++    """
++    A callable that is NOT marked as a coroutine function but returns a coroutine
++    when called. This simulates a middleware/view that isn't flagged as async-capable
++    yet returns an awaitable under ASGI.
++    """
++    def __call__(self, request):
++        async def _inner():
++            return HttpResponse("ok")
++        # Return the coroutine object without being an async callable.
++        return _inner()
++
++
++class BadInitRecordingMiddleware(MiddlewareMixin):
++    """
++    A middleware intentionally NOT calling super().__init__ to simulate the
++    historical bug: passing a coroutine to process_response when get_response
++    is sync (not marked async) but returns a coroutine.
++    """
++    def __init__(self, get_response=None):
++        # Do not call super().__init__(get_response)
++        self.get_response = get_response
++        self.calls = []
++        self.last_response_class = None
++        self.last_response_is_awaitable = None
++
++    def process_response(self, request, response):
++        self.calls.append(("process_response", request.__class__, response.__class__))
++        self.last_response_class = response.__class__
++        self.last_response_is_awaitable = inspect.isawaitable(response)
++        return response
++
++
++class GoodInitRecordingMiddleware(MiddlewareMixin):
++    """
++    A middleware properly calling super().__init__ so _async_check() is applied.
++    """
++    def __init__(self, get_response=None):
++        super().__init__(get_response)
++        self.calls = []
++        self.last_response_class = None
++        self.last_response_is_awaitable = None
++
++    def process_response(self, request, response):
++        self.calls.append(("process_response", request.__class__, response.__class__))
++        self.last_response_class = response.__class__
++        self.last_response_is_awaitable = inspect.isawaitable(response)
++        return response
++
++
++class AsyncMiddlewareIssueTests(SimpleTestCase):
++    def test_builtin_middlewares_are_coroutines_with_async_get_response(self):
++        async def async_view(request):
++            return HttpResponse("ok")
++
++        middlewares = [
++            SecurityMiddleware,
++            SessionMiddleware,
++            CacheMiddleware,
++            FetchFromCacheMiddleware,
++            UpdateCacheMiddleware,
++        ]
++        for mw in middlewares:
++            with self.subTest(middleware=mw.__qualname__):
++                inst = mw(async_view)
++                # With async get_response, middleware instance should be recognized as coroutine function.
++                self.assertTrue(
++                    asyncio.iscoroutinefunction(inst),
++                    f"{mw.__qualname__} should appear as coroutine when wrapping async get_response",
++                )
++                # Calling it should yield a proper HttpResponse and not propagate coroutine to hooks.
++                req = HttpRequest()
++                resp = async_to_sync(inst)(req)
++                self.assertIsInstance(resp, HttpResponse)
++
++    def test_bad_init_middleware_receives_coroutine_in_process_response_with_sync_callable_returning_coroutine(self):
++        # get_response is a callable object not marked as coroutinefunction, but returns a coroutine.
++        sync_callable_returning_coroutine = CallableAsyncReturning()
++        m = BadInitRecordingMiddleware(sync_callable_returning_coroutine)
++        # Middleware is not coroutinefunction since get_response isn't marked async.
++        self.assertFalse(inspect.iscoroutinefunction(m))
++        req = HttpRequest()
++        # Execute via async_to_sync to emulate ASGI calling into sync middleware.
++        resp = async_to_sync(m)(req)
++        # The middleware returns the result of process_response, which should be the coroutine passed through.
++        # However, since process_response returns the response unmodified, async_to_sync will resolve it to HttpResponse.
++        self.assertIsInstance(resp, HttpResponse)
++        # Critically, inside process_response, the response was an awaitable (not HttpResponse).
++        self.assertIsNotNone(m.last_response_class)
++        self.assertNotEqual(m.last_response_class, HttpResponse)
++        self.assertIs(m.last_response_is_awaitable, True)
++
++    def test_good_init_middleware_receives_httpresponse_in_process_response_with_async_get_response(self):
++        async def async_view(request):
++            return HttpResponse("ok")
++
++        m = GoodInitRecordingMiddleware(async_view)
++        # Proper init leads to coroutine-aware middleware instance.
++        self.assertTrue(asyncio.iscoroutinefunction(m))
++        req = HttpRequest()
++        resp = async_to_sync(m)(req)
++        self.assertIsInstance(resp, HttpResponse)
++        # process_response receives a proper HttpResponse, not an awaitable.
++        self.assertIs(m.last_response_class, HttpResponse)
++        self.assertIs(m.last_response_is_awaitable, False)
++
++    def test_chain_good_middlewares_both_receive_httpresponse(self):
++        async def async_view(request):
++            return HttpResponse("ok")
++
++        inner = GoodInitRecordingMiddleware(async_view)
++        outer = GoodInitRecordingMiddleware(inner)
++        req = HttpRequest()
++        resp = async_to_sync(outer)(req)
++        self.assertIsInstance(resp, HttpResponse)
++        self.assertIs(inner.last_response_class, HttpResponse)
++        self.assertIs(outer.last_response_class, HttpResponse)
++        self.assertIs(inner.last_response_is_awaitable, False)
++        self.assertIs(outer.last_response_is_awaitable, False)
++
++    def test_sync_get_response_path(self):
++        def sync_view(request):
++            return HttpResponse("ok")
++
++        m = GoodInitRecordingMiddleware(sync_view)
++        self.assertFalse(inspect.iscoroutinefunction(m))
++        req = HttpRequest()
++        resp = m(req)
++        self.assertIsInstance(resp, HttpResponse)
++        self.assertIs(m.last_response_class, HttpResponse)
++        self.assertIs(m.last_response_is_awaitable, False)
++
++    def test_cache_middleware_constructor_key_prefix_none_and_cache_alias_none_sets_defaults(self):
++        def sync_view(request):
++            return HttpResponse("ok")
++        # Use None to trigger defaults for key_prefix and cache_alias.
++        middleware = CacheMiddleware(sync_view, key_prefix=None, cache_alias=None)
++        # key_prefix None -> ''.
++        self.assertEqual(middleware.key_prefix, '')
++        # cache_alias None -> DEFAULT_CACHE_ALIAS.
++        self.assertEqual(middleware.cache_alias, DEFAULT_CACHE_ALIAS)
++        # cache is configured based on alias.
++        self.assertIs(middleware.cache, caches[DEFAULT_CACHE_ALIAS])
++        # cache_timeout should remain as settings default when not provided.
++        self.assertEqual(middleware.cache_timeout, settings.CACHE_MIDDLEWARE_SECONDS)
++
++    def test_cache_middleware_constructor_custom_cache_timeout(self):
++        def sync_view(request):
++            return HttpResponse("ok")
++        # Provide a custom cache_timeout to ensure it's set.
++        custom_timeout = settings.CACHE_MIDDLEWARE_SECONDS + 5
++        middleware = CacheMiddleware(sync_view, cache_timeout=custom_timeout)
++        self.assertEqual(middleware.cache_timeout, custom_timeout)
++        # key_prefix and cache_alias remain as settings defaults when not provided.
++        self.assertEqual(middleware.key_prefix, settings.CACHE_MIDDLEWARE_KEY_PREFIX)
++        self.assertEqual(middleware.cache_alias, settings.CACHE_MIDDLEWARE_ALIAS)
++        self.assertIs(middleware.cache, caches[settings.CACHE_MIDDLEWARE_ALIAS])

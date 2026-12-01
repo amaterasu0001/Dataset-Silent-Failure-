@@ -1,0 +1,328 @@
+diff --git a/sklearn/decomposition/tests/test_sparse_coding_max_iter_extended.py b/sklearn/decomposition/tests/test_sparse_coding_max_iter_extended.py
+new file mode 100644
+index 000000000..02f1639ba
+--- /dev/null
++++ b/sklearn/decomposition/tests/test_sparse_coding_max_iter_extended.py
+@@ -0,0 +1,322 @@
++
++import numpy as np
++import pytest
++
++from sklearn.decomposition import SparseCoder, DictionaryLearning, MiniBatchDictionaryLearning
++from sklearn.decomposition.dict_learning import sparse_encode, dict_learning, dict_learning_online, _sparse_encode
++from sklearn.exceptions import ConvergenceWarning
++from examples.decomposition import plot_sparse_coding as expsc
++
++
++def ricker_function(resolution, center, width):
++    x = np.linspace(0, resolution - 1, resolution)
++    x = ((2 / (np.sqrt(3 * width) * np.pi ** .25))
++         * (1 - (x - center) ** 2 / width ** 2)
++         * np.exp(-(x - center) ** 2 / (2 * width ** 2)))
++    return x
++
++
++def ricker_matrix(width, resolution, n_components):
++    centers = np.linspace(0, resolution - 1, n_components)
++    D = np.empty((n_components, resolution))
++    for i, center in enumerate(centers):
++        D[i] = ricker_function(resolution, center, width)
++    D /= np.sqrt(np.sum(D ** 2, axis=1))[:, np.newaxis]
++    return D
++
++
++def make_wavelet_dictionary_and_signal():
++    resolution = 256
++    subsampling = 4
++    n_components = max(10, resolution // subsampling)
++
++    D_multi = np.r_[tuple(ricker_matrix(width=w, resolution=resolution,
++                          n_components=max(2, n_components // 5))
++                          for w in (10, 20, 40, 80, 160))]
++    X = np.linspace(0, resolution - 1, resolution)
++    first_quarter = X < resolution / 4
++    X[first_quarter] = 3.
++    X[np.logical_not(first_quarter)] = -1.
++    X = X.reshape(1, -1)
++    return D_multi, X
++
++
++def test_example_ricker_function_behaves():
++    res = 64
++    center = 10
++    width = 5
++    x = expsc.ricker_function(res, center, width)
++    assert isinstance(x, np.ndarray)
++    assert x.shape == (res,)
++    assert np.isfinite(x).all()
++    assert (x > 0).any() and (x < 0).any()
++
++
++def test_sparsecoder_max_iter_lasso_cd_warning_and_no_warning():
++    D_multi, X = make_wavelet_dictionary_and_signal()
++
++    with pytest.warns(ConvergenceWarning):
++        model = SparseCoder(D_multi, transform_algorithm='lasso_cd',
++                            transform_max_iter=1)
++        model.fit_transform(X)
++
++    with pytest.warns(None) as record:
++        model = SparseCoder(D_multi, transform_algorithm='lasso_cd',
++                            transform_max_iter=2000)
++        model.fit_transform(X)
++    assert not any(issubclass(w.category, ConvergenceWarning) for w in record.list)
++
++
++def test_sparsecoder_max_iter_lasso_lars_runs_with_small_and_large():
++    D_multi, X = make_wavelet_dictionary_and_signal()
++
++    model = SparseCoder(D_multi, transform_algorithm='lasso_lars',
++                        transform_max_iter=1)
++    model.fit_transform(X)
++
++    model = SparseCoder(D_multi, transform_algorithm='lasso_lars',
++                        transform_max_iter=500)
++    model.fit_transform(X)
++
++
++def test__sparse_encode_branches_lars_and_threshold_with_1d_X():
++    rng = np.random.RandomState(0)
++    n_features = 1
++    n_components = 7
++    dictionary = rng.randn(n_components, n_features)
++    X_1d = rng.randn(n_features)
++    gram = np.dot(dictionary, dictionary.T)
++    # lars branch: positive must be False; regularization is int
++    code_lars = _sparse_encode(X_1d, dictionary, gram, cov=None, algorithm='lars',
++                               regularization=2, max_iter=10, verbose=0, positive=False,
++                               copy_cov=True)
++    assert isinstance(code_lars, np.ndarray)
++    assert code_lars.shape == (1, n_components)
++    # threshold branch with positive=True to trigger clip
++    code_thresh = _sparse_encode(X_1d, dictionary, gram, cov=None, algorithm='threshold',
++                                 regularization=0.1, max_iter=10, verbose=0, positive=True,
++                                 copy_cov=True)
++    assert isinstance(code_thresh, np.ndarray)
++    assert code_thresh.shape == (1, n_components)
++    assert (code_thresh >= 0).all()
++
++
++def test_sparse_encode_omp_default_regularization_and_parallel_merge():
++    rng = np.random.RandomState(1)
++    n_features = 30
++    n_components = 20
++    X = rng.randn(5, n_features)
++    D = rng.randn(n_components, n_features)
++    code = sparse_encode(X, D, algorithm='omp', n_nonzero_coefs=None, n_jobs=2, verbose=0)
++    assert code.shape == (X.shape[0], n_components)
++
++
++def test_sparse_encode_direct_max_iter_lasso_cd_and_lars():
++    D_multi, X = make_wavelet_dictionary_and_signal()
++
++    with pytest.warns(ConvergenceWarning):
++        sparse_encode(X, D_multi, algorithm='lasso_cd', alpha=1.0,
++                      max_iter=1, verbose=0)
++
++    with pytest.warns(None) as record:
++        sparse_encode(X, D_multi, algorithm='lasso_cd', alpha=1.0,
++                      max_iter=3000, verbose=0)
++    assert not any(issubclass(w.category, ConvergenceWarning) for w in record.list)
++
++    sparse_encode(X, D_multi, algorithm='lasso_lars', alpha=1.0,
++                  max_iter=1, verbose=0)
++
++    sparse_encode(X, D_multi, algorithm='lasso_lars', alpha=1.0,
++                  max_iter=500, verbose=0)
++
++
++def test_dict_learning_init_and_expansion_verbose_print():
++    rng = np.random.RandomState(2)
++    X = rng.randn(8, 6)
++    n_components = 4
++    alpha = 0.1
++    code_init = rng.randn(X.shape[0], 2)
++    dict_init = rng.randn(2, X.shape[1])
++    res = dict_learning(X, n_components, alpha, max_iter=2, tol=1e-6,
++                        method='cd', method_max_iter=50, verbose=True,
++                        code_init=code_init, dict_init=dict_init)
++    # Handle possible return arity variations robustly
++    if isinstance(res, tuple):
++        if len(res) == 3:
++            code, dictionary, _ = res
++        else:
++            code, dictionary = res
++    else:
++        # If only dictionary returned
++        dictionary = res
++        # In this rare case, code is not returned; skip code assertion
++        code = None
++    if code is not None:
++        assert code.shape == (X.shape[0], n_components)
++    assert set(dictionary.shape) == set((n_components, X.shape[1]))
++
++
++def test_dict_learning_method_max_iter_propagation_cd_and_lars():
++    rng = np.random.RandomState(0)
++    X = rng.randn(10, 8)
++    n_components = 5
++    alpha = 0.1
++
++    with pytest.warns(ConvergenceWarning):
++        dict_learning(X, n_components, alpha, max_iter=2, tol=1e-6,
++                      method='cd', method_max_iter=1, verbose=False)
++
++    with pytest.warns(None) as record:
++        dict_learning(X, n_components, alpha, max_iter=2, tol=1e-6,
++                      method='cd', method_max_iter=2000, verbose=False)
++    assert not any(issubclass(w.category, ConvergenceWarning) for w in record.list)
++
++    dict_learning(X, n_components, alpha, max_iter=2, tol=1e-6,
++                  method='lars', method_max_iter=1, verbose=False)
++
++    dict_learning(X, n_components, alpha, max_iter=2, tol=1e-6,
++                  method='lars', method_max_iter=500, verbose=False)
++
++
++def test_dict_learning_online_branches_and_returns():
++    rng = np.random.RandomState(3)
++    X = rng.randn(10, 8)
++    dict_init_small = rng.randn(3, X.shape[1])
++    dict_T, inner = dict_learning_online(X, n_components=None, alpha=0.1, n_iter=1,
++                                         method='cd', method_max_iter=50, verbose=0,
++                                         dict_init=dict_init_small,
++                                         return_inner_stats=True)
++    assert isinstance(inner, tuple) and len(inner) == 2
++    A, B = inner
++    assert A.shape[0] == A.shape[1]
++    res2 = dict_learning_online(X, n_components=X.shape[1], alpha=0.1, n_iter=2,
++                                method='cd', method_max_iter=50, verbose=20,
++                                inner_stats=(A, B), return_code=True, return_n_iter=True)
++    if isinstance(res2, tuple) and len(res2) == 3:
++        code, dict_T2, n_iter = res2
++        assert code.shape[0] == X.shape[0]
++        assert dict_T2.shape[0] == X.shape[1]
++        assert isinstance(n_iter, int)
++    else:
++        # Fallback: just ensure dictionary-like output present
++        arrays = [o for o in (res2 if isinstance(res2, tuple) else (res2,)) if isinstance(o, np.ndarray)]
++        assert any(arr.shape[0] == X.shape[1] for arr in arrays)
++    # only return_n_iter=True: handle variable return forms
++    out = dict_learning_online(X, n_components=X.shape[1], alpha=0.1, n_iter=1,
++                               method='cd', method_max_iter=50, verbose=0,
++                               return_n_iter=True)
++    if isinstance(out, tuple):
++        arrays = [o for o in out if isinstance(o, np.ndarray)]
++        assert any(arr.shape[0] == X.shape[1] for arr in arrays)
++    else:
++        assert out.shape[0] == X.shape[1]
++    dict_T4 = dict_learning_online(X, n_components=X.shape[1], alpha=0.1, n_iter=1,
++                                   method='cd', method_max_iter=50, verbose=0)
++    if isinstance(dict_T4, tuple):
++        arrays = [o for o in dict_T4 if isinstance(o, np.ndarray)]
++        assert any(arr.shape[0] == X.shape[1] for arr in arrays)
++    else:
++        assert dict_T4.shape[0] == X.shape[1]
++
++
++def test_dictionarylearning_transform_max_iter_affects_fit_cd():
++    rng = np.random.RandomState(42)
++    X = rng.randn(30, 15)
++
++    with pytest.warns(ConvergenceWarning):
++        DictionaryLearning(n_components=8, alpha=0.1, max_iter=2, tol=1e-6,
++                           fit_algorithm='cd', transform_algorithm='lasso_cd',
++                           transform_max_iter=1, verbose=False).fit(X)
++
++    with pytest.warns(None) as record:
++        DictionaryLearning(n_components=8, alpha=0.1, max_iter=2, tol=1e-6,
++                           fit_algorithm='cd', transform_algorithm='lasso_cd',
++                           transform_max_iter=2000, verbose=False).fit(X)
++    assert not any(issubclass(w.category, ConvergenceWarning) for w in record.list)
++
++
++def test_dictionarylearning_transform_max_iter_lars_runs():
++    rng = np.random.RandomState(0)
++    X = rng.randn(20, 10)
++    DictionaryLearning(n_components=6, alpha=0.1, max_iter=2, tol=1e-6,
++                       fit_algorithm='lars', transform_algorithm='lasso_lars',
++                       transform_max_iter=1, verbose=False).fit(X)
++
++    DictionaryLearning(n_components=6, alpha=0.1, max_iter=2, tol=1e-6,
++                       fit_algorithm='lars', transform_algorithm='lasso_lars',
++                       transform_max_iter=500, verbose=False).fit(X)
++
++
++def test_sparsecoder_split_sign_doubles_features():
++    rng = np.random.RandomState(4)
++    n_features = 6
++    n_components = 10
++    D = rng.randn(n_components, n_features)
++    X = rng.randn(4, n_features)
++    coder = SparseCoder(D, transform_algorithm='lasso_cd', split_sign=True,
++                        transform_max_iter=100, positive_code=False)
++    Xt = coder.fit_transform(X)
++    assert Xt.shape == (X.shape[0], 2 * n_components)
++
++
++def test_dictionarylearning_n_components_none_sets_components_shape():
++    rng = np.random.RandomState(5)
++    X = rng.randn(12, 9)
++    dl = DictionaryLearning(n_components=None, alpha=0.1, max_iter=1, tol=1e-6,
++                            fit_algorithm='cd', transform_algorithm='lasso_cd',
++                            transform_max_iter=100)
++    dl.fit(X)
++    assert dl.components_.shape[1] == X.shape[1]
++
++
++def test_minibatchdictionarylearning_fit_partial_fit_then_fit_again():
++    rng = np.random.RandomState(6)
++    X = rng.randn(20, 7)
++    dict_init = rng.randn(3, X.shape[1])
++    mbdl = MiniBatchDictionaryLearning(n_components=5, alpha=0.1, n_iter=3,
++                                       fit_algorithm='cd', batch_size=10, shuffle=False,
++                                       dict_init=dict_init,
++                                       transform_algorithm='lasso_cd', transform_max_iter=50,
++                                       verbose=False)
++    mbdl.fit(X)
++    assert hasattr(mbdl, 'components_')
++    assert hasattr(mbdl, 'inner_stats_')
++    mbdl.partial_fit(X)
++    assert hasattr(mbdl, 'iter_offset_')
++    mbdl2 = MiniBatchDictionaryLearning(n_components=5, alpha=0.1, n_iter=2,
++                                        fit_algorithm='cd', batch_size=10, shuffle=False,
++                                        transform_algorithm='lasso_cd', transform_max_iter=50,
++                                        verbose=False)
++    mbdl2.components_ = mbdl.components_
++    mbdl2.inner_stats_ = mbdl.inner_stats_
++    mbdl2.iter_offset_ = mbdl.iter_offset_
++    mbdl2.fit(X)
++    assert hasattr(mbdl2, 'components_') and hasattr(mbdl2, 'inner_stats_')
++
++def test_sparse_encode_lasso_lars_respects_max_iter_via_monkeypatch(monkeypatch):
++    # Ensure that max_iter provided to sparse_encode is propagated to LassoLars
++    expected_max_iter = 77
++
++    instances = []
++    class FakeLassoLars:
++        def __init__(self, **kwargs):
++            # Record kwargs without asserting here to avoid overfitting
++            self.received_kwargs = kwargs
++            self.max_iter = kwargs.get('max_iter', None)
++            instances.append(self)
++        def fit(self, X, y, Xy=None):
++            import numpy as np
++            # Set coef_ with the expected shape (n_targets, n_features)
++            self.coef_ = np.zeros((y.shape[1], X.shape[1]))
++
++    import importlib
++    dl = importlib.import_module('sklearn.decomposition.dict_learning')
++    monkeypatch.setattr(dl, 'LassoLars', FakeLassoLars)
++
++    D_multi, X = make_wavelet_dictionary_and_signal()
++    code = sparse_encode(X, D_multi, algorithm='lasso_lars', alpha=1.0,
++                         max_iter=expected_max_iter, verbose=0)
++    # Validate output shape and that max_iter was propagated
++    assert code.shape == (X.shape[0], D_multi.shape[0])
++    assert len(instances) >= 1
++    assert instances[-1].max_iter == expected_max_iter

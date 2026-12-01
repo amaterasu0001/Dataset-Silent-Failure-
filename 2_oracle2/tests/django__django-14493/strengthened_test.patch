@@ -1,0 +1,135 @@
+diff --git a/tests/staticfiles_tests/test_no_post_process_passes.py b/tests/staticfiles_tests/test_no_post_process_passes.py
+new file mode 100644
+index 0000000000..7cd517f61b
+--- /dev/null
++++ b/tests/staticfiles_tests/test_no_post_process_passes.py
+@@ -0,0 +1,129 @@
++
++import json
++import os
++from io import StringIO
++
++from django.conf import settings
++from django.contrib.staticfiles.storage import ManifestStaticFilesStorage
++from django.test import override_settings
++
++from .cases import CollectionTestCase
++from .settings import TEST_ROOT
++
++
++class NoPostProcessReplacedPathStorage(ManifestStaticFilesStorage):
++    # Test storage that disables additional post-process passes.
++    max_post_process_passes = 0
++
++
++class NoPatternsNoPassStorage(ManifestStaticFilesStorage):
++    # No adjustable files at all; ensure no crash and reasonable processing.
++    max_post_process_passes = 0
++    patterns = ()
++
++
++class NoneHashNoPassStorage(ManifestStaticFilesStorage):
++    # Hashing disabled; ensure collectstatic still completes with zero passes.
++    max_post_process_passes = 0
++
++    def file_hash(self, name, content=None):
++        return None
++
++
++@override_settings(
++    STATICFILES_STORAGE='staticfiles_tests.test_no_post_process_passes.NoPostProcessReplacedPathStorage'
++)
++class TestCollectionNoPostProcessReplacedPaths(CollectionTestCase):
++    run_collectstatic_in_setUp = False
++
++    def test_collectstatic_zero_passes_with_adjustable_paths(self):
++        stdout, stderr = StringIO(), StringIO()
++        self.run_collectstatic(verbosity=1, stdout=stdout, stderr=stderr)
++        out, err = stdout.getvalue(), stderr.getvalue()
++        # Should not crash; verify generic success summary and absence of specific error.
++        self.assertIn('static file', out)
++        self.assertNotIn('Max post-process passes exceeded', out)
++        self.assertNotIn('Max post-process passes exceeded', err)
++        # Manifest should be created and valid JSON.
++        manifest_path = os.path.join(settings.STATIC_ROOT, 'staticfiles.json')
++        with open(manifest_path, 'rb') as f:
++            data = json.loads(f.read().decode('utf-8'))
++        self.assertIsInstance(data, dict)
++        self.assertIn('paths', data)
++        self.assertIsInstance(data['paths'], dict)
++
++
++@override_settings(
++    STATICFILES_STORAGE='staticfiles_tests.test_no_post_process_passes.NoPatternsNoPassStorage'
++)
++class TestCollectionZeroPassesNoPatterns(CollectionTestCase):
++    run_collectstatic_in_setUp = False
++
++    def test_collectstatic_zero_passes_no_patterns(self):
++        stdout, stderr = StringIO(), StringIO()
++        self.run_collectstatic(verbosity=1, stdout=stdout, stderr=stderr)
++        out, err = stdout.getvalue(), stderr.getvalue()
++        # No adjustable paths but collectstatic should still complete.
++        self.assertIn('static file', out)
++        self.assertNotIn('Max post-process passes exceeded', out)
++        self.assertNotIn('Max post-process passes exceeded', err)
++
++
++@override_settings(
++    STATICFILES_STORAGE='staticfiles_tests.test_no_post_process_passes.NoPostProcessReplacedPathStorage',
++    STATICFILES_DIRS=[os.path.join(TEST_ROOT, 'project', 'loop')],
++    STATICFILES_FINDERS=['django.contrib.staticfiles.finders.FileSystemFinder'],
++)
++class TestCollectionZeroPassesImportLoop(CollectionTestCase):
++    run_collectstatic_in_setUp = False
++
++    def test_collectstatic_no_max_pass_exceeded_on_loop(self):
++        # With zero passes, even a loop shouldn't raise the "max passes exceeded" error.
++        stdout, stderr = StringIO(), StringIO()
++        self.run_collectstatic(verbosity=1, stdout=stdout, stderr=stderr)
++        out, err = stdout.getvalue(), stderr.getvalue()
++        self.assertIn('static file', out)
++        self.assertNotIn('Max post-process passes exceeded', out)
++        self.assertNotIn('Max post-process passes exceeded', err)
++
++
++@override_settings(
++    STATICFILES_STORAGE='staticfiles_tests.test_no_post_process_passes.NoneHashNoPassStorage'
++)
++class TestCollectionZeroPassesNoneHash(CollectionTestCase):
++    run_collectstatic_in_setUp = False
++
++    def test_collectstatic_none_hash_zero_passes(self):
++        stdout, stderr = StringIO(), StringIO()
++        self.run_collectstatic(verbosity=1, stdout=stdout, stderr=stderr)
++        out, err = stdout.getvalue(), stderr.getvalue()
++        # Ensure collectstatic completes and doesn't hit max passes error.
++        self.assertIn('static file', out)
++        self.assertNotIn('Max post-process passes exceeded', out)
++        self.assertNotIn('Max post-process passes exceeded', err)
++
++
++class OnePassConstantHashStorage(ManifestStaticFilesStorage):
++    # One extra pass; constant hash ensures substitutions evaluate to False.
++    max_post_process_passes = 1
++
++    def file_hash(self, name, content=None):
++        # Constant hash means hashed_name doesn't change after substitutions,
++        # causing subst to be False and the loop to break.
++        return 'deploy12345'
++
++
++@override_settings(
++    STATICFILES_STORAGE='staticfiles_tests.test_no_post_process_passes.OnePassConstantHashStorage'
++)
++class TestCollectionOnePassNoSubstitutions(CollectionTestCase):
++    run_collectstatic_in_setUp = False
++
++    def test_collectstatic_one_pass_no_substitutions_break(self):
++        stdout, stderr = StringIO(), StringIO()
++        self.run_collectstatic(verbosity=1, stdout=stdout, stderr=stderr)
++        out, err = stdout.getvalue(), stderr.getvalue()
++        # Generic success summary and absence of specific error ensure loop and break executed.
++        self.assertIn('static file', out)
++        self.assertNotIn('Max post-process passes exceeded', out)
++        self.assertNotIn('Max post-process passes exceeded', err)

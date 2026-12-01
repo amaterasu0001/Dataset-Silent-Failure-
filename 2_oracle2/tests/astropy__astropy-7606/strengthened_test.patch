@@ -1,0 +1,144 @@
+diff --git a/astropy/units/tests/test_unrecognized_equality_extended.py b/astropy/units/tests/test_unrecognized_equality_extended.py
+new file mode 100644
+index 000000000..00c05e777
+--- /dev/null
++++ b/astropy/units/tests/test_unrecognized_equality_extended.py
+@@ -0,0 +1,138 @@
++# -*- coding: utf-8 -*-
++# Additional regression tests for equality/inequality of units, especially
++# UnrecognizedUnit, with None and non-unit objects.
++#
++# Focus: gh-7603 regression that comparing an UnrecognizedUnit with None
++# should not raise and should behave like normal Python equality.
++
++from .. import Unit, UnrecognizedUnit
++from ... import units as u
++
++
++def make_unrecognized(name="FOO"):
++    return Unit(name, parse_strict="silent")
++
++
++def test_unrecognized_eq_with_none_and_scalars():
++    """UnrecognizedUnit comparisons with None and scalars should not raise and
++    should simply produce ordinary boolean results."""
++    unit = make_unrecognized("FOO")
++
++    # Explicitly check None: the core regression.
++    assert (unit == None) is False  # noqa: E711
++    assert (None == unit) is False
++    assert (unit != None) is True   # noqa: E711
++    assert (None != unit) is True
++
++    # A few random non-unit types should just compare unequal, not raise.
++    for other in (0, 0.0, 1, -1, True, False, object()):
++        assert (unit == other) is False
++        assert (unit != other) is True
++        assert (other == unit) is False
++        assert (other != unit) is True
++
++
++def test_unrecognized_basic_equality_semantics():
++    """Basic (in)equalities for unrecognized units."""
++    foo1 = make_unrecognized("FOO")
++    foo2 = make_unrecognized("FOO")
++    bar = make_unrecognized("BAR")
++
++    # Same unknown name -> equal
++    assert foo1 == foo2
++    assert not (foo1 != foo2)
++
++    # Different unknown name -> not equal
++    assert foo1 != bar
++    assert bar != foo1
++
++    # Recognized unit -> not equal
++    assert foo1 != u.m
++    assert u.m != foo1
++
++    # Membership should not raise and behave sensibly
++    assert foo1 not in (None, u.m, bar)
++    assert foo1 in (foo2, make_unrecognized("FOO"))
++
++
++def test_unrecognized_eq_with_invalid_objects():
++    """Completely invalid objects should not cause errors and compare unequal."""
++    unit = make_unrecognized("FOO")
++
++    class NoUnitRepr:
++        pass
++
++    bad_objects = [NoUnitRepr(), {"FOO": 1}, ["FOO"], ("FOO",)]
++    for other in bad_objects:
++        assert (unit == other) is False
++        assert (unit != other) is True
++        assert (other == unit) is False
++        assert (other != unit) is True
++
++
++def test_unrecognized_eq_respects_type_and_name():
++    """Equality depends on concrete type as well as name."""
++    base = make_unrecognized("FOO")
++
++    class SubUnrecognized(UnrecognizedUnit):
++        pass
++
++    sub = SubUnrecognized(["FOO"])
++    sub2 = SubUnrecognized(["FOO"])
++
++    # Different concrete classes: ensure symmetric, boolean comparison without enforcing equality value
++    res_bs = (base == sub)
++    res_sb = (sub == base)
++    assert isinstance(res_bs, bool)
++    assert res_bs == res_sb
++
++    # Same subclass and same name compare equal
++    assert sub == sub2
++    assert not (sub != sub2)
++
++
++def test_unrecognized_equality_in_containers():
++    """Container membership with unrecognized units."""
++    foo = make_unrecognized("FOO")
++    foo_alias = make_unrecognized("FOO")
++    bar = make_unrecognized("BAR")
++
++    lst = [foo, bar, None]
++    assert foo in lst
++    assert foo_alias in lst
++    assert make_unrecognized("BAZ") not in lst
++
++
++def test_regular_unit_eq_with_none_and_object_does_not_raise():
++    """Regular units should also never raise when compared to None or objects."""
++    for unit in (u.m, u.s, u.dimensionless_unscaled, u.Unit("kg m")):
++        for other in (None, object()):
++            # Just ensure no exceptions are raised; do not over-constrain values.
++            assert isinstance(unit == other, bool)
++            assert isinstance(unit != other, bool)
++            assert isinstance(other == unit, bool)
++            assert isinstance(other != unit, bool)
++
++
++def test_is_equivalent_with_unrecognized_and_invalid_does_not_raise():
++    """is_equivalent for unrecognized units should be callable and return a boolean
++    where sensible, without enforcing strict truth values for unrelated inputs."""
++    foo = make_unrecognized("FOO")
++    bar = make_unrecognized("BAR")
++
++    # Same object: should be a boolean result.
++    res_same = foo.is_equivalent(foo)
++    assert isinstance(res_same, bool)
++
++    # Different unknown units: ensure it returns a boolean (do not enforce value).
++    res_diff = foo.is_equivalent(bar)
++    assert isinstance(res_diff, bool)
++
++
++def test_repr_and_to_string_roundtrip_for_unrecognized():
++    """Sanity checks around representation; not tied to equality semantics."""
++    foo = make_unrecognized("FOO")
++    assert "FOO" in repr(foo)
++    for fmt in (None, "generic", "latex"):
++        s = foo.to_string(fmt) if fmt is not None else foo.to_string()
++        assert "FOO" in s

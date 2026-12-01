@@ -1,0 +1,212 @@
+diff --git a/tests/forms_tests/widget_tests/test_selectdatewidget_overflow.py b/tests/forms_tests/widget_tests/test_selectdatewidget_overflow.py
+new file mode 100644
+index 0000000000..6f7b6b0ecf
+--- /dev/null
++++ b/tests/forms_tests/widget_tests/test_selectdatewidget_overflow.py
+@@ -0,0 +1,206 @@
++import sys
++from datetime import date
++
++from django.core.exceptions import ValidationError
++from django.forms import DateField, Form, SelectDateWidget
++from django.test import SimpleTestCase
++
++
++class OverflowSelectDateWidgetTests(SimpleTestCase):
++    def test_value_from_datadict_large_year_does_not_crash(self):
++        widget = SelectDateWidget()
++        data = {
++            "mydate_year": str(sys.maxsize + 1),
++            "mydate_month": "1",
++            "mydate_day": "1",
++        }
++        # Should not raise OverflowError and should return some string value.
++        value = widget.value_from_datadict(data, {}, "mydate")
++        self.assertIsInstance(value, str)
++        # Whatever the widget returns, DateField.clean() must treat it as invalid.
++        with self.assertRaises(ValidationError):
++            DateField().clean(value)
++
++    def test_value_from_datadict_large_month_does_not_crash(self):
++        widget = SelectDateWidget()
++        data = {
++            "mydate_year": "2010",
++            "mydate_month": str(sys.maxsize + 1),
++            "mydate_day": "31",
++        }
++        value = widget.value_from_datadict(data, {}, "mydate")
++        self.assertIsInstance(value, str)
++        with self.assertRaises(ValidationError):
++            DateField().clean(value)
++
++    def test_value_from_datadict_large_day_does_not_crash(self):
++        widget = SelectDateWidget()
++        data = {
++            "mydate_year": "2010",
++            "mydate_month": "12",
++            "mydate_day": str(sys.maxsize + 1),
++        }
++        value = widget.value_from_datadict(data, {}, "mydate")
++        self.assertIsInstance(value, str)
++        with self.assertRaises(ValidationError):
++            DateField().clean(value)
++
++    def test_value_from_datadict_large_components_with_missing_parts(self):
++        widget = SelectDateWidget()
++        tests = [
++            # Overflowing year, missing month/day.
++            {
++                "mydate_year": str(sys.maxsize + 1),
++                "mydate_month": "",
++                "mydate_day": "",
++            },
++            # Overflowing month, missing year/day.
++            {
++                "mydate_year": "",
++                "mydate_month": str(sys.maxsize + 1),
++                "mydate_day": "",
++            },
++            # Overflowing day, missing year/month.
++            {
++                "mydate_year": "",
++                "mydate_month": "",
++                "mydate_day": str(sys.maxsize + 1),
++            },
++        ]
++        for data in tests:
++            with self.subTest(data=data):
++                value = widget.value_from_datadict(data, {}, "mydate")
++                # Either None (treated as empty) or a string that DateField cannot parse.
++                if value is None:
++                    self.assertIsNone(value)
++                else:
++                    self.assertIsInstance(value, str)
++                    with self.assertRaises(ValidationError):
++                        DateField().clean(value)
++
++    def test_value_from_datadict_extreme_negative_and_zero_values(self):
++        widget = SelectDateWidget()
++        # These do not raise OverflowError at the datetime layer but should still
++        # result in invalid dates when cleaned by DateField.
++        tests = [
++            {"mydate_year": "0", "mydate_month": "1", "mydate_day": "1"},
++            {"mydate_year": "-1", "mydate_month": "1", "mydate_day": "1"},
++            {"mydate_year": "2010", "mydate_month": "0", "mydate_day": "1"},
++            {"mydate_year": "2010", "mydate_month": "-1", "mydate_day": "1"},
++            {"mydate_year": "2010", "mydate_month": "1", "mydate_day": "0"},
++            {"mydate_year": "2010", "mydate_month": "1", "mydate_day": "-1"},
++        ]
++        for data in tests:
++            with self.subTest(data=data):
++                value = widget.value_from_datadict(data, {}, "mydate")
++                # value_from_datadict may return a date-like string; the important
++                # part is that cleaning via DateField raises a ValidationError.
++                self.assertIsInstance(value, str)
++                with self.assertRaises(ValidationError):
++                    DateField().clean(value)
++
++
++class OverflowSelectDateWidgetFormTests(SimpleTestCase):
++    class ReproForm(Form):
++        mydate = DateField(widget=SelectDateWidget())
++
++    def test_form_with_overflow_year_does_not_crash_and_is_invalid(self):
++        data = {
++            "mydate_year": str(sys.maxsize + 1),
++            "mydate_month": "1",
++            "mydate_day": "1",
++        }
++        form = self.ReproForm(data)
++        self.assertIs(form.is_valid(), False)
++        self.assertIn("mydate", form.errors)
++        # Standard DateField error message.
++        self.assertIn("Enter a valid date.", form.errors["mydate"])
++
++    def test_form_with_overflow_month_does_not_crash_and_is_invalid(self):
++        data = {
++            "mydate_year": "2010",
++            "mydate_month": str(sys.maxsize + 1),
++            "mydate_day": "31",
++        }
++        form = self.ReproForm(data)
++        self.assertIs(form.is_valid(), False)
++        self.assertIn("mydate", form.errors)
++        self.assertIn("Enter a valid date.", form.errors["mydate"])
++
++    def test_form_with_overflow_day_does_not_crash_and_is_invalid(self):
++        data = {
++            "mydate_year": "2010",
++            "mydate_month": "12",
++            "mydate_day": str(sys.maxsize + 1),
++        }
++        form = self.ReproForm(data)
++        self.assertIs(form.is_valid(), False)
++        self.assertIn("mydate", form.errors)
++        self.assertIn("Enter a valid date.", form.errors["mydate"])
++
++    def test_form_with_large_combined_components(self):
++        data = {
++            "mydate_year": str(sys.maxsize + 1),
++            "mydate_month": str(sys.maxsize + 1),
++            "mydate_day": str(sys.maxsize + 1),
++        }
++        form = self.ReproForm(data)
++        self.assertIs(form.is_valid(), False)
++        self.assertIn("mydate", form.errors)
++        self.assertIn("Enter a valid date.", form.errors["mydate"])
++
++    def test_form_with_reproduction_case_from_description(self):
++        # This mirrors the reproduction URL:
++        # ?my_date_day=1&my_date_month=1&my_date_year=1234567821345678
++        data = {
++            "mydate_day": "1",
++            "mydate_month": "1",
++            "mydate_year": "1234567821345678",
++        }
++        form = self.ReproForm(data)
++        self.assertIs(form.is_valid(), False)
++        self.assertIn("mydate", form.errors)
++        self.assertIn("Enter a valid date.", form.errors["mydate"])
++
++    def test_form_treats_widget_sentinel_value_as_invalid(self):
++        # Simulate the widget producing a sentinel string like "0-0-0" and ensure
++        # DateField.clean() doesn't accept it as a valid date.
++        f = DateField()
++        with self.assertRaises(ValidationError):
++            f.clean("0-0-0")
++
++    def test_hidden_input_with_sentinel_value_is_invalid(self):
++        # When SelectDateWidget renders as_hidden, the submitted value must not
++        # be accepted if it encodes an invalid date (e.g. sentinel "0-0-0").
++        class HiddenForm(Form):
++            mydate = DateField(widget=SelectDateWidget)
++
++        form = HiddenForm({"mydate": "0-0-0"})
++        self.assertIs(form.is_valid(), False)
++        self.assertIn("mydate", form.errors)
++        self.assertIn("Enter a valid date.", form.errors["mydate"])
++
++    def test_valid_date_still_works_through_widget(self):
++        data = {
++            "mydate_year": "2008",
++            "mydate_month": "4",
++            "mydate_day": "1",
++        }
++        form = self.ReproForm(data)
++        self.assertIs(form.is_valid(), True)
++        self.assertEqual(form.cleaned_data["mydate"], date(2008, 4, 1))
++class NegativeInputPreservationTests(SimpleTestCase):
++    def test_value_from_datadict_preserves_negative_year(self):
++        widget = SelectDateWidget()
++        data = {
++            "mydate_year": "-1",
++            "mydate_month": "12",
++            "mydate_day": "10",
++        }
++        value = widget.value_from_datadict(data, {}, "mydate")
++        # The widget should preserve the user-supplied negative input rather than
++        # coercing it to "0-0-0".
++        self.assertEqual(value, "-1-12-10")
++        # Ensure that DateField still treats this as invalid.
++        with self.assertRaises(ValidationError):
++            DateField().clean(value)

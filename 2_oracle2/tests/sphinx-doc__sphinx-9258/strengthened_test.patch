@@ -1,0 +1,197 @@
+diff --git a/tests/test_domain_py_union_types.py b/tests/test_domain_py_union_types.py
+new file mode 100644
+index 000000000..d045a87b2
+--- /dev/null
++++ b/tests/test_domain_py_union_types.py
+@@ -0,0 +1,191 @@
++import pytest
++from docutils import nodes
++
++from sphinx.addnodes import (desc, desc_addname, desc_annotation, desc_content, desc_name,
++                             desc_signature, pending_xref, literal_strong)
++from sphinx.testing import restructuredtext
++from sphinx.testing.util import assert_node
++
++
++def get_param_para(doctree, name):
++    """Find the nodes.paragraph for a given parameter/ivar name by locating the
++    literal_strong node with that name and returning its paragraph ancestor."""
++    for n in doctree.traverse(literal_strong):
++        if n.astext() == name:
++            parent = n.parent
++            while parent and parent.__class__.__name__ != 'paragraph':
++                parent = parent.parent
++            if parent is not None and parent.__class__.__name__ == 'paragraph':
++                return parent
++    return None
++
++
++
++def get_param_paragraphs(doctree):
++    """Locate parameter paragraphs under the 'Parameters' field."""
++    paras = []
++    for field_list in doctree.traverse(nodes.field_list):
++        for field in field_list:
++            field_name, field_body = field
++            if isinstance(field_name, nodes.field_name) and field_name.astext() == "Parameters":
++                for item in field_body.traverse(nodes.list_item, descend=True):
++                    for para in item.traverse(nodes.paragraph, descend=False):
++                        paras.append(para)
++    return paras
++
++
++@pytest.mark.sphinx(freshenv=True)
++def test_piped_type_simple(app):
++    text = (".. py:module:: example\n"
++            ".. py:class:: Class\n"
++            "\n"
++            "   :param age: blah blah\n"
++            "   :type age: int | str\n")
++    doctree = restructuredtext.parse(app, text)
++
++    # Ensure class desc exists
++    assert doctree.traverse(desc)
++
++    para = get_param_para(doctree, "age")
++    assert para is not None
++    assert "age" in para.astext()
++    assert "blah blah" in para.astext()
++
++    # Expect two xrefs and a pipe literal between them
++    xrefs = [c for c in para if isinstance(c, pending_xref)]
++    pipe_nodes = [c for c in para
++                  if isinstance(c, nodes.emphasis) and "|" in c.astext()]
++    assert [x.astext() for x in xrefs] == ["int", "str"]
++    assert len(pipe_nodes) == 1
++    assert pipe_nodes[0].astext().strip() == "|"
++
++    # Ensure the xrefs are proper python-class references
++    for target, x in zip(["int", "str"], xrefs):
++        assert_node(x, pending_xref,
++                    refdomain="py", reftype="class", reftarget=target,
++                    **{"py:module": "example", "py:class": "Class"})
++
++
++@pytest.mark.sphinx(freshenv=True)
++def test_piped_type_no_spaces_and_extra_spaces(app):
++    text = (".. py:module:: example\n"
++            ".. py:class:: Class\n"
++            "\n"
++            "   :param a: blah\n"
++            "   :type a: int|str\n"
++            "   :param b: blah\n"
++            "   :type b: int  |   bytes\n")
++    doctree = restructuredtext.parse(app, text)
++
++    para_a = get_param_para(doctree, "a")
++    assert para_a is not None
++    para_b = get_param_para(doctree, "b")
++    assert para_b is not None
++
++    # First param: int|str (no spaces)
++    xrefs_a = [c for c in para_a if isinstance(c, pending_xref)]
++    pipes_a = [c for c in para_a
++               if isinstance(c, nodes.emphasis) and c.astext().strip() == "|"]
++    assert [x.astext() for x in xrefs_a] == ["int", "str"]
++    assert len(pipes_a) == 1
++
++    # Second param: int  |   bytes (extra spaces)
++    xrefs_b = [c for c in para_b if isinstance(c, pending_xref)]
++    pipes_b = [c for c in para_b
++               if isinstance(c, nodes.emphasis) and c.astext().strip() == "|"]
++    assert [x.astext() for x in xrefs_b] == ["int", "bytes"]
++    assert len(pipes_b) == 1
++
++
++@pytest.mark.sphinx(freshenv=True)
++def test_piped_type_multiple_members_and_generics(app):
++    text = (".. py:module:: example\n"
++            ".. py:class:: Class\n"
++            "\n"
++            "   :param value: blah\n"
++            "   :type value: int | str | bytes\n"
++            "   :param items: blah\n"
++            "   :type items: List[int | str]\n")
++    doctree = restructuredtext.parse(app, text)
++
++    para_value = get_param_para(doctree, "value")
++    assert para_value is not None
++    para_items = get_param_para(doctree, "items")
++    assert para_items is not None
++
++    # value: int | str | bytes
++    xrefs_value = [c for c in para_value if isinstance(c, pending_xref)]
++    pipes_value = [c for c in para_value
++                   if isinstance(c, nodes.emphasis) and "|" in c.astext()]
++    assert [x.astext() for x in xrefs_value] == ["int", "str", "bytes"]
++    assert len(pipes_value) == 2
++
++    # items: List[int | str]
++    # We expect List, int, str to be xrefs and one pipe between int and str
++    xrefs_items = [c for c in para_items if isinstance(c, pending_xref)]
++    assert [x.astext() for x in xrefs_items] == ["List", "int", "str"]
++    pipes_items = [c for c in para_items
++                   if isinstance(c, nodes.emphasis) and "|" in c.astext()]
++    assert len(pipes_items) == 1
++    assert pipes_items[0].astext().strip() == "|"
++
++
++@pytest.mark.sphinx(freshenv=True)
++def test_piped_type_with_or_keyword(app):
++    # Ensure that 'or' delimiter still works when combined with '|'
++    text = (".. py:module:: example\n"
++            ".. py:function:: func(x)\n"
++            "\n"
++            "   :param x: blah\n"
++            "   :type x: int or str | bytes\n")
++    doctree = restructuredtext.parse(app, text)
++
++    para = get_param_para(doctree, "x")
++    assert para is not None
++
++    # We require three xrefs: int, str, bytes (order preserved)
++    xrefs = [c for c in para if isinstance(c, pending_xref)]
++    assert [x.astext() for x in xrefs] == ["int", "str", "bytes"]
++
++
++@pytest.mark.sphinx(freshenv=True)
++def test_piped_type_in_var_and_rtype(app):
++    text = (".. py:class:: Class\n"
++            "\n"
++            "   :var attr: blah\n"
++            "   :vartype attr: int | str\n"
++            "   :ivar other: blah2\n"
++            "   :vartype other: bytes | None\n"
++            "   :meth: foo\n"
++            "   :rtype: int | str\n")
++    doctree = restructuredtext.parse(app, text)
++
++    # Find paragraphs whose first child is a strong variable name
++    var_paras = {}
++    for p in doctree.traverse(nodes.paragraph):
++        if p and isinstance(p[0], literal_strong):
++            var_paras[p[0].astext()] = p
++
++    # attr: int | str
++    assert "attr" in var_paras
++    para_attr = var_paras["attr"]
++    xrefs_attr = [c for c in para_attr if isinstance(c, pending_xref)]
++    pipes_attr = [c for c in para_attr
++                  if isinstance(c, nodes.emphasis) and "|" in c.astext()]
++    assert [x.astext() for x in xrefs_attr] == ["int", "str"]
++    assert len(pipes_attr) == 1
++
++    # other: bytes | None
++    assert "other" in var_paras
++    para_other = var_paras["other"]
++    xrefs_other = [c for c in para_other if isinstance(c, pending_xref)]
++    pipes_other = [c for c in para_other
++                   if isinstance(c, nodes.emphasis) and "|" in c.astext()]
++    assert [x.astext() for x in xrefs_other] == ["bytes", "None"]
++    assert len(pipes_other) == 1
++
++    # rtype: int | str should also be split into xrefs somewhere in the doctree
++    rtype_xrefs = [n for n in doctree.traverse(pending_xref)
++                   if n.astext() in {"int", "str"}]
++    texts = {n.astext() for n in rtype_xrefs}
++    assert {"int", "str"}.issubset(texts)

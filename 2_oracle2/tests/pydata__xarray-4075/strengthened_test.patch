@@ -1,0 +1,190 @@
+diff --git a/xarray/tests/test_weighted_bool.py b/xarray/tests/test_weighted_bool.py
+new file mode 100644
+index 00000000..3cb605e9
+--- /dev/null
++++ b/xarray/tests/test_weighted_bool.py
+@@ -0,0 +1,184 @@
++import numpy as np
++import xarray as xr
++from xarray import DataArray
++from xarray.tests import assert_equal, assert_allclose
++
++
++def expected_weighted_bool(da, weights, dim, skipna, operation):
++    """
++    Expected result helper specialized for boolean weights:
++    - weighted sum: (da * weights).sum
++    - sum_of_weights: sum of weights (as ints) masked by da.notnull(); zeros -> NaN
++    - mean: weighted_sum / sum_of_weights with zero-weights -> NaN
++    """
++    # weighted sum uses numeric multiplication where bool weights cast to da dtype
++    weighted_sum = (da * weights).sum(dim=dim, skipna=skipna)
++
++    if operation == "sum":
++        return weighted_sum
++
++    # sum of weights should count True as 1 over non-null data only
++    masked_weights = weights.astype(int).where(da.notnull())
++    sum_of_weights = masked_weights.sum(dim=dim, skipna=True)
++
++    # zero weights are invalid -> NaN
++    valid_weights = sum_of_weights != 0
++    sum_of_weights = sum_of_weights.where(valid_weights)
++
++    if operation == "sum_of_weights":
++        return sum_of_weights
++
++    weighted_mean = weighted_sum / sum_of_weights
++
++    if operation == "mean":
++        return weighted_mean
++
++
++def test_weighted_sum_of_weights_bool():
++    # https://github.com/pydata/xarray/issues/4074
++    da = DataArray([1, 2])
++    weights = DataArray([True, True])
++    result = da.weighted(weights).sum_of_weights()
++    expected = DataArray(2)
++    assert_equal(expected, result)
++
++
++def test_weighted_mean_bool():
++    # https://github.com/pydata/xarray/issues/4074
++    da = DataArray([1, 1])
++    weights = DataArray([True, True])
++    expected = DataArray(1)
++    result = da.weighted(weights).mean()
++    assert_equal(expected, result)
++
++
++def test_weighted_sum_of_weights_bool_all_false_no_nan():
++    da = DataArray([3.0, 4.0])
++    weights = DataArray([False, False])
++    result = da.weighted(weights).sum_of_weights()
++    # zero sum_of_weights -> NaN
++    expected = DataArray(np.nan)
++    assert_equal(expected, result)
++
++
++def test_weighted_mean_bool_all_false():
++    da = DataArray([3.0, 4.0])
++    weights = DataArray([False, False])
++    result = da.weighted(weights).mean()
++    expected = DataArray(np.nan)
++    assert_equal(expected, result)
++
++
++def test_weighted_sum_of_weights_bool_with_nan():
++    da = DataArray([np.nan, 2.0, 3.0])
++    weights = DataArray([True, False, True])
++    # Only positions where da is not NaN contribute
++    result = da.weighted(weights).sum_of_weights()
++    expected = DataArray(1)  # mask=[False,True,True], weights=[1,0,1] -> sum=1
++    assert_equal(expected, result)
++
++
++def test_weighted_mean_bool_with_nan_skipna_true():
++    da = DataArray([np.nan, 2.0, 3.0])
++    weights = DataArray([True, False, True])
++    # weighted sum = 3, sum_of_weights = 1 -> mean = 3
++    result = da.weighted(weights).mean(skipna=True)
++    expected = DataArray(3.0)
++    assert_equal(expected, result)
++
++
++def test_weighted_mean_bool_with_nan_skipna_false():
++    da = DataArray([np.nan, 2.0, 3.0])
++    weights = DataArray([True, False, True])
++    # skipna=False propagates NaN through weighted sum
++    result = da.weighted(weights).mean(skipna=False)
++    expected = DataArray(np.nan)
++    assert_equal(expected, result)
++
++
++def test_weighted_operations_bool_as_dataset():
++    da = DataArray([1.0, 2.0, np.nan], dims=("a",))
++    ds = da.to_dataset(name="data")
++    weights = DataArray([True, False, True], dims=("a",))
++
++    # sum_of_weights on Dataset
++    sow_ds = ds.weighted(weights).sum_of_weights(dim="a")
++    expected_sow = expected_weighted_bool(ds, weights, dim="a", skipna=None, operation="sum_of_weights")
++    assert_allclose(expected_sow, sow_ds)
++
++    # mean on Dataset
++    mean_ds = ds.weighted(weights).mean(dim="a")
++    expected_mean = expected_weighted_bool(ds, weights, dim="a", skipna=None, operation="mean")
++    assert_allclose(expected_mean, mean_ds)
++
++
++def test_weighted_operations_bool_nonequal_coords():
++    # weights and data share dim name but have non-equal coords; alignment should occur
++    weights = DataArray([True, False, True, False], dims=("a",), coords=dict(a=[0, 1, 2, 3]))
++    data = DataArray([1.0, 2.0, 3.0, 4.0], dims=("a",), coords=dict(a=[1, 2, 3, 4]))
++
++    for operation in ("sum_of_weights", "sum", "mean"):
++        expected = expected_weighted_bool(data, weights, dim="a", skipna=None, operation=operation)
++        result = getattr(data.weighted(weights), operation)(dim="a")
++        assert_allclose(expected, result)
++
++
++def test_weighted_sum_bool_no_nan_matches_direct():
++    da = DataArray([5.0, 7.0])
++    weights = DataArray([True, False])
++    # Weighted sum should be equivalent to direct masking
++    result = da.weighted(weights).sum()
++    expected = DataArray(5.0)
++    assert_equal(expected, result)
++
++
++def test_weighted_mean_bool_partial_true():
++    da = DataArray([5.0, 7.0])
++    weights = DataArray(np.array([True, False], dtype=np.bool_))
++    result = da.weighted(weights).mean()
++    expected = DataArray(5.0)  # only first element counts
++    assert_equal(expected, result)
++
++def test_weighted_operations_bool_2D_dim_none_and_specific():
++    # 2D case with mixed NaNs and boolean weights
++    da = DataArray([[1.0, np.nan, 3.0], [4.0, 5.0, np.nan]], dims=("x", "y"))
++    weights = DataArray(
++        [[True, True, False], [False, True, True]], dims=("x", "y")
++    )
++
++    # dim=None (reduce all dims)
++    for operation in ("sum_of_weights", "sum", "mean"):
++        func = getattr(da.weighted(weights), operation)
++        if operation == "sum_of_weights":
++            result = func(dim=None)
++        else:
++            result = func(dim=None, skipna=None)
++        expected = expected_weighted_bool(da, weights, dim=None, skipna=None, operation=operation)
++        assert_allclose(expected, result)
++
++    # reduce along a single dim
++    for dim in ("x", "y"):
++        for operation in ("sum_of_weights", "sum", "mean"):
++            func = getattr(da.weighted(weights), operation)
++            if operation == "sum_of_weights":
++                result = func(dim=dim)
++            else:
++                result = func(dim=dim, skipna=None)
++            expected = expected_weighted_bool(da, weights, dim=dim, skipna=None, operation=operation)
++            assert_allclose(expected, result)
++
++def test_weighted_sum_of_weights_non_bool_dtype_paths():
++    # Cover the non-boolean branch in _sum_of_weights: weights.dtype != bool
++    da = DataArray([np.nan, 2.0, 1.0])
++
++    # float weights
++    float_w = DataArray([0.5, 1.25, 0.25])
++    result_f = da.weighted(float_w).sum_of_weights()
++    expected_f = DataArray(1.5)  # mask=[False, True, True]; sum=1.25+0.25
++    assert_equal(expected_f, result_f)
++
++    # int weights
++    int_w = DataArray([1, 2, 0])
++    result_i = da.weighted(int_w).sum_of_weights()
++    expected_i = DataArray(2)  # mask=[False, True, True]; sum=2+0
++    assert_equal(expected_i, result_i)

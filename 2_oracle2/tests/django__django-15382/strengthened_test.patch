@@ -1,0 +1,234 @@
+diff --git a/tests/expressions/test_exists_negation.py b/tests/expressions/test_exists_negation.py
+new file mode 100644
+index 0000000000..78e9e257fa
+--- /dev/null
++++ b/tests/expressions/test_exists_negation.py
+@@ -0,0 +1,228 @@
++import datetime
++
++from django.db import connection
++from django.db.models import (
++    Exists, OuterRef, Q, F, Value, IntegerField, Sum, Window,
++    ExpressionWrapper, DurationField, Case, When
++)
++from django.db.models.functions import Coalesce
++from django.test import TestCase
++from django.test.utils import CaptureQueriesContext
++
++from .models import Experiment, Manager
++
++
++class ExistsNegationTests(TestCase):
++    def test_original_negated_empty_exists_with_q_and(self):
++        manager = Manager.objects.create()
++        qs = Manager.objects.filter(
++            ~Exists(Manager.objects.none()) & Q(pk=manager.pk)
++        )
++        self.assertSequenceEqual(qs, [manager])
++
++    def test_negated_empty_exists_simple_filter_returns_all(self):
++        m1 = Manager.objects.create()
++        m2 = Manager.objects.create()
++        qs = Manager.objects.filter(~Exists(Manager.objects.none())).order_by("pk")
++        self.assertSequenceEqual(qs, [m1, m2])
++
++    def test_negated_empty_exists_with_q_and_multiple_rows(self):
++        m1 = Manager.objects.create()
++        m2 = Manager.objects.create()
++        qs = Manager.objects.filter(
++            ~Exists(Manager.objects.none()) & Q(pk=m1.pk),
++        )
++        self.assertSequenceEqual(qs, [m1])
++        qs_other = Manager.objects.filter(
++            ~Exists(Manager.objects.none()) & Q(pk=m2.pk),
++        )
++        self.assertSequenceEqual(qs_other, [m2])
++
++    def test_negated_empty_exists_with_q_or(self):
++        m1 = Manager.objects.create()
++        m2 = Manager.objects.create()
++        qs = Manager.objects.filter(
++            Q(pk=m1.pk) | ~Exists(Manager.objects.none())
++        ).order_by("pk")
++        self.assertSequenceEqual(qs, [m1, m2])
++
++    def test_double_negated_empty_exists(self):
++        Manager.objects.create()
++        qs = Manager.objects.filter(~~Exists(Manager.objects.none()))
++        self.assertSequenceEqual(list(qs), [])
++
++    def test_exists_non_empty_subquery(self):
++        m1 = Manager.objects.create()
++        m2 = Manager.objects.create()
++        sub = Manager.objects.filter(pk=OuterRef("pk"))
++        qs = Manager.objects.filter(Exists(sub)).order_by("pk")
++        self.assertSequenceEqual(qs, [m1, m2])
++
++    def test_negated_exists_non_empty_subquery(self):
++        Manager.objects.create()
++        sub = Manager.objects.filter(pk=OuterRef("pk"))
++        qs = Manager.objects.filter(~Exists(sub))
++        self.assertSequenceEqual(list(qs), [])
++
++    def test_exists_empty_subquery_annotation(self):
++        Manager.objects.create()
++        qs = Manager.objects.annotate(
++            always_false=Exists(Manager.objects.none()),
++        ).values_list("always_false", flat=True)
++        # For an empty subquery, the EXISTS expression may evaluate to
++        # NULL/None at the database level; the important part is that it
++        # does not raise or collapse the query.
++        vals = list(qs)
++        self.assertEqual(len(vals), 1)
++        self.assertFalse(bool(vals[0]))
++
++    def test_negated_empty_exists_with_additional_filter(self):
++        m1 = Manager.objects.create()
++        m2 = Manager.objects.create()
++        qs = Manager.objects.filter(
++            ~Exists(Manager.objects.none()),
++            pk=m1.pk,
++        )
++        self.assertSequenceEqual(qs, [m1])
++        qs2 = Manager.objects.filter(
++            ~Exists(Manager.objects.none()),
++            pk=m2.pk,
++        )
++        self.assertSequenceEqual(qs2, [m2])
++
++    def test_empty_exists_inside_q_object(self):
++        m1 = Manager.objects.create()
++        m2 = Manager.objects.create()
++        condition = Q(~Exists(Manager.objects.none())) & Q(pk=m1.pk)
++        qs = Manager.objects.filter(condition)
++        self.assertSequenceEqual(qs, [m1])
++        qs_none = Manager.objects.filter(condition & Q(pk=m2.pk))
++        self.assertSequenceEqual(list(qs_none), [])
++
++    def test_negated_empty_exists_used_with_other_model_conditions(self):
++        sday = datetime.date(2010, 6, 25)
++        stime = datetime.datetime(2010, 6, 25, 12, 15, 30)
++        e1 = Experiment.objects.create(
++            name="Experiment A",
++            assigned=sday,
++            completed=sday,
++            estimated_time=datetime.timedelta(1),
++            start=stime,
++            end=stime + datetime.timedelta(1),
++        )
++        e2 = Experiment.objects.create(
++            name="Experiment B",
++            assigned=sday,
++            completed=sday,
++            estimated_time=datetime.timedelta(1),
++            start=stime,
++            end=stime + datetime.timedelta(1),
++        )
++        qs = Experiment.objects.filter(
++            ~Exists(Experiment.objects.none()),
++            name="Experiment A",
++        )
++        self.assertSequenceEqual(qs, [e1])
++        qs_all = Experiment.objects.filter(
++            ~Exists(Experiment.objects.none())
++        ).order_by("name")
++        self.assertSequenceEqual(qs_all, [e1, e2])
++
++    def test_negated_empty_exists_does_not_remove_other_where_clauses_sql(self):
++        m1 = Manager.objects.create()
++        Manager.objects.create()
++        with CaptureQueriesContext(connection) as ctx:
++            list(
++                Manager.objects.filter(
++                    ~Exists(Manager.objects.none()),
++                    pk=m1.pk,
++                )
++            )
++        self.assertEqual(len(ctx.captured_queries), 1)
++        sql = ctx.captured_queries[0]["sql"]
++        self.assertIn("WHERE", sql.upper())
++
++
++class AdditionalExpressionsCoverageTests(TestCase):
++    def test_combined_expression_as_sql(self):
++        # Cover CombinedExpression.as_sql param accumulation and expression wrapping.
++        Manager.objects.create()
++        Manager.objects.create()
++        qs = Manager.objects.annotate(
++            inc=F("id") + Value(1)
++        ).values_list("inc", flat=True).order_by("id")
++        vals = list(qs)
++        self.assertEqual(len(vals), 2)
++        for v in vals:
++            self.assertIsInstance(v, int)
++
++    def test_duration_expression_as_sql(self):
++        # Exercise DurationExpression.as_sql by annotating a duration expression
++        # that mixes DurationField and IntegerField, and using it in a WHERE
++        # filter without selecting the DurationField value.
++        sday = datetime.date(2020, 1, 1)
++        stime = datetime.datetime(2020, 1, 1, 0, 0, 0)
++        e = Experiment.objects.create(
++            name="Dur",
++            assigned=sday,
++            completed=sday,
++            estimated_time=datetime.timedelta(days=1),
++            start=stime,
++            end=stime + datetime.timedelta(days=1),
++            scalar=2,
++        )
++        qs = Experiment.objects.annotate(
++            sumexpr=ExpressionWrapper(F('estimated_time') + F('scalar'), output_field=DurationField()),
++        ).filter(sumexpr__gt=datetime.timedelta(0), pk=e.pk).values_list('pk', flat=True)
++        self.assertSequenceEqual(list(qs), [e.pk])
++
++    def test_func_as_sql_params_extension_and_template(self):
++        # Cover Func.as_sql params.extend(arg_params) and template return.
++        Manager.objects.create()
++        Manager.objects.create()
++        qs = Manager.objects.annotate(
++            val=Coalesce(Value(None), Value("x"))
++        ).values_list("val", flat=True).order_by("id")
++        vals = list(qs)
++        self.assertTrue(all(v == "x" for v in vals))
++
++    def test_case_as_sql_unification_cast(self):
++        # Cover Case.as_sql unification_cast_sql path when output_field is set.
++        m = Manager.objects.create()
++        qs = Manager.objects.filter(pk=m.pk).annotate(
++            c=Case(
++                When(pk=-1, then=Value(1)),
++                default=Value(2),
++                output_field=IntegerField(),
++            )
++        ).values_list("c", flat=True)
++        vals = list(qs)
++        self.assertEqual(vals, [2])
++        self.assertIsInstance(vals[0], int)
++
++    def test_window_as_sql_params_extension(self):
++        # Cover Window.as_sql params.extend(window_params) by using a parameterized partition_by.
++        Manager.objects.create()
++        Manager.objects.create()
++        qs = Manager.objects.annotate(
++            total=Window(
++                expression=Sum("id"),
++                partition_by=[Value(1)],  # introduces SQL params in window clause
++            )
++        ).values_list("total", flat=True).order_by("id")
++        vals = list(qs)
++        self.assertEqual(len(vals), 2)
++        # Both rows should have the same window total.
++        self.assertEqual(vals[0], vals[1])
++
++
++class SQLTautologyCheckTests(TestCase):
++    def test_negated_empty_exists_does_not_inject_tautology_in_sql(self):
++        m = Manager.objects.create()
++        with CaptureQueriesContext(connection) as ctx:
++            list(Manager.objects.filter(~Exists(Manager.objects.none()), pk=m.pk))
++        assert len(ctx.captured_queries) == 1
++        sql = ctx.captured_queries[0]["sql"]
++        # WHERE should remain present and must not contain a tautology injected by negated empty EXISTS.
++        assert "WHERE" in sql.upper()
++        

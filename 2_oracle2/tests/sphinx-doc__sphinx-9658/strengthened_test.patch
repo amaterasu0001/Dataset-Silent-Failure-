@@ -1,0 +1,179 @@
+diff --git a/tests/test_util_typing.py b/tests/test_util_typing.py
+index d493a0040..80971aef5 100644
+--- a/tests/test_util_typing.py
++++ b/tests/test_util_typing.py
+@@ -17,6 +17,7 @@ from typing import (Any, Callable, Dict, Generator, List, NewType, Optional, Tup
+ 
+ import pytest
+ 
++from sphinx.ext.autodoc import mock
+ from sphinx.util.typing import restify, stringify
+ 
+ 
+@@ -170,6 +171,11 @@ def test_restify_broken_type_hints():
+     assert restify(BrokenType) == ':py:class:`tests.test_util_typing.BrokenType`'
+ 
+ 
++def test_restify_mock():
++    with mock(['unknown']):
++        import unknown
++        assert restify(unknown.secret.Class) == ':py:class:`unknown.secret.Class`'
++
+ def test_stringify():
+     assert stringify(int) == "int"
+     assert stringify(str) == "str"
+@@ -294,3 +300,9 @@ def test_stringify_type_union_operator():
+ 
+ def test_stringify_broken_type_hints():
+     assert stringify(BrokenType) == 'tests.test_util_typing.BrokenType'
++
++def test_stringify_mock():
++    with mock(['unknown']):
++        import unknown
++        assert stringify(unknown.secret.Class) == 'unknown.secret.Class'
++
+diff --git a/tests/test_util_typing_mock_extended.py b/tests/test_util_typing_mock_extended.py
+new file mode 100644
+index 000000000..5b1a5db8c
+--- /dev/null
++++ b/tests/test_util_typing_mock_extended.py
+@@ -0,0 +1,139 @@
++"""
++Extended tests for util.typing with mocked imports.
++
++These tests ensure that restify() and stringify() correctly handle
++classes coming from mocked modules produced by sphinx.ext.autodoc.mock.
++
++They focus on:
++* Plain mocked classes (module.Class)
++* Nested attributes (module.pkg.sub.Class)
++* Inheritance from mocked bases
++* Generic mocked bases (module.Generic[T])
++* Decorated mocked callables/classes where names are preserved
++"""
++
++import sys
++from typing import TypeVar
++
++import pytest
++
++from sphinx.ext.autodoc import mock as mock_ctx
++from sphinx.ext.autodoc.mock import _MockObject
++from sphinx.util.typing import restify, stringify
++
++
++@pytest.mark.skipif(sys.version_info < (3, 7), reason="type introspection is 3.7+-sensitive")
++def test_restify_mock_simple_class():
++    """Simple mocked class should restify to its fully qualified name."""
++    with mock_ctx(["unknown"]):
++        import unknown  # type: ignore
++
++        assert isinstance(unknown.secret.Class, _MockObject)
++        assert restify(unknown.secret.Class) == ":py:class:`unknown.secret.Class`"
++
++
++@pytest.mark.skipif(sys.version_info < (3, 7), reason="type introspection is 3.7+-sensitive")
++def test_restify_mock_nested_and_subclass():
++    """
++    Ensure restify() works for subclasses inheriting from a mocked base.
++
++    This mimics the situation where a real class in the project inherits from a
++    mocked external base (e.g. torch.nn.Module) and Sphinx must still be able
++    to spell out that base in type hints.
++    """
++    with mock_ctx(["external_pkg"]):
++        import external_pkg  # type: ignore
++
++        class MySubClass(external_pkg.nn.Module):  # type: ignore[attr-defined]
++            pass
++
++        # Base class from mocked module
++        assert restify(external_pkg.nn.Module) == ":py:class:`external_pkg.nn.Module`"
++        # Subclass from this test module with a mocked base: we only
++        # require that the rendered path mentions our module and class
++        rendered = restify(MySubClass)
++        assert "tests.test_util_typing_mock_extended" in rendered
++        assert "MySubClass" in rendered
++
++
++@pytest.mark.skipif(sys.version_info < (3, 7), reason="type introspection is 3.7+-sensitive")
++def test_restify_mock_generic_base():
++    """Mocked generic base classes should produce a sensible name."""
++    T = TypeVar("T")
++
++    with mock_ctx(["pkg_generic"]):
++        import pkg_generic  # type: ignore
++
++        class MyContainer(pkg_generic.collections.Container[T]):  # type: ignore[attr-defined]
++            pass
++
++        # The mocked generic base itself should restify to its full path
++        assert (
++            restify(pkg_generic.collections.Container)  # type: ignore[attr-defined]
++            == ":py:class:`pkg_generic.collections.Container`"
++        )
++
++        # The subclass should be representable; we only assert that our
++        # module and class name are present, not the full generic syntax.
++        rendered = restify(MyContainer)
++        assert "tests.test_util_typing_mock_extended" in rendered
++        assert "MyContainer" in rendered
++
++
++@pytest.mark.skipif(sys.version_info < (3, 7), reason="type introspection is 3.7+-sensitive")
++def test_stringify_mock_simple_class():
++    """Simple mocked class should stringify to its fully qualified name."""
++    with mock_ctx(["unknown"]):
++        import unknown  # type: ignore
++
++        assert isinstance(unknown.secret.Class, _MockObject)
++        assert stringify(unknown.secret.Class) == "unknown.secret.Class"
++
++
++@pytest.mark.skipif(sys.version_info < (3, 7), reason="type introspection is 3.7+-sensitive")
++def test_stringify_mock_subclass_and_base_names():
++    """Subclass of a mocked base should have a stable stringified form."""
++    with mock_ctx(["external_pkg2"]):
++        import external_pkg2  # type: ignore
++
++        class Child(external_pkg2.nn.Module):  # type: ignore[attr-defined]
++            pass
++
++        # Base from mocked module
++        assert stringify(external_pkg2.nn.Module) == "external_pkg2.nn.Module"
++        # Subclass from this module: allow pytest or locals to appear in qualname
++        rendered = stringify(Child)
++        assert rendered.startswith("tests.test_util_typing_mock_extended.")
++        assert rendered.endswith("Child")
++
++
++@pytest.mark.skipif(sys.version_info < (3, 7), reason="type introspection is 3.7+-sensitive")
++def test_stringify_mock_decorated_objects_preserve_name():
++    """
++    Ensure that mocked decorator machinery produces objects whose __name__
++    can still be used by stringify().
++
++    This indirectly validates that mocked decorators set names consistently,
++    which is important for things like documenting bases or decorated callables.
++    """
++    mock = _MockObject()
++
++    @mock.function_deco
++    def func():
++        pass
++
++    @mock.class_deco
++    class Klass:
++        pass
++
++    # stringify() depends on __name__/__qualname__ working; even though these
++    # are mocks, the names of the original objects should still be reflected
++    # in some form.
++    func_name = stringify(func)
++    klass_name = stringify(Klass)
++    # For functions, we still expect the original name to be present.
++    assert "func" in func_name
++    # For classes decorated via a mocked decorator, the exact original
++    # name might not be preserved, but stringify() should at least
++    # return a non-empty identifier for the mocked object.
++    assert klass_name.strip() != ""

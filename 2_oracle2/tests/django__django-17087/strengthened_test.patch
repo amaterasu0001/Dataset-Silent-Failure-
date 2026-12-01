@@ -1,0 +1,180 @@
+diff --git a/tests/migrations/test_nested_class_methods.py b/tests/migrations/test_nested_class_methods.py
+new file mode 100644
+index 0000000000..d1bc1ecc3b
+--- /dev/null
++++ b/tests/migrations/test_nested_class_methods.py
+@@ -0,0 +1,174 @@
++from django.db import models
++from django.db.migrations.writer import MigrationWriter
++from django.test import SimpleTestCase
++import enum
++
++
++def module_func():
++    return 'mf'
++
++
++class NestedMethodTests(SimpleTestCase):
++    class Dunder:
++        class Inside:
++            @classmethod
++            def __dunder__(cls):
++                return "dunder"
++    class Outer:
++        class Inner:
++            @classmethod
++            def cm(cls):
++                return "x"
++
++            @staticmethod
++            def sm():
++                return "y"
++
++    class ModelLike(models.Model):
++        class Capability(models.TextChoices):
++            BASIC = ("BASIC", "Basic")
++            PROFESSIONAL = ("PROFESSIONAL", "Professional")
++
++            @classmethod
++            def default(cls):
++                return "BASIC"
++
++        class Meta:
++            abstract = True
++    class Flag(enum.IntFlag):
++        A = 1
++        B = 2
++
++
++    class Deep:
++        class A:
++            class B:
++                @classmethod
++                def cm(cls):
++                    return "z"
++
++                @staticmethod
++                def sm():
++                    return "w"
++
++    def test_serialize_nested_class_method(self):
++        # Classmethod on a nested class should serialize with full qualname.
++        value = self.ModelLike.Capability.default
++        expected_string = (
++            "migrations.test_nested_class_methods.NestedMethodTests."
++            "ModelLike.Capability.default"
++        )
++        self.assertEqual(
++            MigrationWriter.serialize(value),
++            (expected_string, {"import migrations.test_nested_class_methods"}),
++        )
++
++    def test_serialize_nested_dunder_classmethod(self):
++        value = self.Dunder.Inside.__dunder__
++        expected_string = (
++            "migrations.test_nested_class_methods.NestedMethodTests.Dunder.Inside.__dunder__"
++        )
++        self.assertEqual(
++            MigrationWriter.serialize(value),
++            (expected_string, {"import migrations.test_nested_class_methods"}),
++        )
++    def test_serialize_nested_static_method(self):
++        # Staticmethod on a nested class should serialize with full qualname.
++        value = self.Outer.Inner.sm
++        expected_string = (
++            "migrations.test_nested_class_methods.NestedMethodTests.Outer.Inner.sm"
++        )
++        self.assertEqual(
++            MigrationWriter.serialize(value),
++            (expected_string, {"import migrations.test_nested_class_methods"}),
++        )
++
++    def test_field_default_uses_nested_class_method(self):
++        # Using a nested classmethod as a field default should include full qualname.
++        field = models.CharField(
++            max_length=10, default=self.ModelLike.Capability.default
++        )
++        string = MigrationWriter.serialize(field)[0]
++        self.assertIn("models.CharField(", string)
++        self.assertIn("max_length=10", string)
++        self.assertIn(
++            "default=migrations.test_nested_class_methods.NestedMethodTests.ModelLike.Capability.default",
++            string,
++        )
++
++    def test_field_default_with_choices_from_nested_class(self):
++        # When choices are provided from a nested TextChoices, default should still reference full qualname.
++        field = models.CharField(
++            max_length=30,
++            choices=self.ModelLike.Capability,
++            default=self.ModelLike.Capability.default,
++        )
++        string = MigrationWriter.serialize(field)[0]
++        # Choices enumerated inline.
++        self.assertIn("choices=[('BASIC', 'Basic'), ('PROFESSIONAL', 'Professional')]", string)
++        # Default references nested classmethod with full qualname.
++        self.assertIn(
++            "default=migrations.test_nested_class_methods.NestedMethodTests.ModelLike.Capability.default",
++            string,
++        )
++
++    def test_serialize_deeply_nested_methods(self):
++        # Deeply nested classmethod.
++        cm_string, cm_imports = MigrationWriter.serialize(self.Deep.A.B.cm)
++        self.assertEqual(
++            cm_string,
++            "migrations.test_nested_class_methods.NestedMethodTests.Deep.A.B.cm",
++        )
++        self.assertEqual(cm_imports, {"import migrations.test_nested_class_methods"})
++        # Deeply nested staticmethod.
++        sm_string, sm_imports = MigrationWriter.serialize(self.Deep.A.B.sm)
++        self.assertEqual(
++            sm_string,
++            "migrations.test_nested_class_methods.NestedMethodTests.Deep.A.B.sm",
++        )
++        self.assertEqual(sm_imports, {"import migrations.test_nested_class_methods"})
++
++    def test_serialize_local_nested_class_method_qualname(self):
++        # Nested class defined in a local function will include <locals> in qualname.
++        def make_local():
++            class LocalOuter:
++                class Inner:
++                    @classmethod
++                    def cm(cls):
++                        return "local"
++            return LocalOuter.Inner.cm
++
++        local_cm = make_local()
++        string, imports = MigrationWriter.serialize(local_cm)
++        self.assertEqual(imports, {"import migrations.test_nested_class_methods"})
++        self.assertIn(".<locals>.", string)
++        self.assertTrue(string.endswith(".LocalOuter.Inner.cm"))
++        self.assertTrue(
++            string.startswith("migrations.test_nested_class_methods.NestedMethodTests.")
++        )
++    def test_serialize_nested_enum_member(self):
++        string, imports = MigrationWriter.serialize(self.Flag.A)
++        self.assertEqual(imports, {"import migrations.test_nested_class_methods"})
++        self.assertEqual(
++            string,
++            "migrations.test_nested_class_methods.NestedMethodTests.Flag['A']",
++        )
++
++    def test_serialize_nested_intflag_or(self):
++        string, imports = MigrationWriter.serialize(self.Flag.A | self.Flag.B)
++        self.assertEqual(imports, {"import migrations.test_nested_class_methods"})
++        # Avoid strict ordering, just ensure both members and the OR operator are present.
++        self.assertIn(
++            "migrations.test_nested_class_methods.NestedMethodTests.Flag['A']",
++            string,
++        )
++        self.assertIn(
++            "migrations.test_nested_class_methods.NestedMethodTests.Flag['B']",
++            string,
++        )
++        self.assertIn(" | ", string)
++
++    def test_serialize_module_function(self):
++        string, imports = MigrationWriter.serialize(module_func)
++        self.assertEqual(imports, {"import migrations.test_nested_class_methods"})
++        self.assertEqual(string, "migrations.test_nested_class_methods.module_func")

@@ -1,0 +1,180 @@
+diff --git a/tests/roots/test-ext-autodoc/target/issue9575_fields.py b/tests/roots/test-ext-autodoc/target/issue9575_fields.py
+new file mode 100644
+index 000000000..1b8fec388
+--- /dev/null
++++ b/tests/roots/test-ext-autodoc/target/issue9575_fields.py
+@@ -0,0 +1,9 @@
++def mix(a: int, y: int, z: int) -> int:
++    """Docstring to test field list parsing variants.
++
++    :param y: the second parameter with separate type field below
++    :type y: int
++    :param int z: the third parameter with type included in param field
++    :rtype: int
++    """
++    return a + y + z
+diff --git a/tests/roots/test-ext-autodoc/target/issue9575_types.py b/tests/roots/test-ext-autodoc/target/issue9575_types.py
+new file mode 100644
+index 000000000..9a09df5b4
+--- /dev/null
++++ b/tests/roots/test-ext-autodoc/target/issue9575_types.py
+@@ -0,0 +1,43 @@
++class Square:
++    """A class representing a square figure."""
++
++    def __init__(self, width: int, height: int) -> None:
++        self.width = width
++        self.height = height
++
++
++class NewOnly:
++    """Class with __new__ returning instance type to test rtype inclusion."""
++
++    def __new__(cls, x: int) -> "NewOnly":
++        return super().__new__(cls)
++
++
++def noop() -> None:
++    """A function with no return."""
++    pass
++
++
++class DocSquare:
++    """A class representing a square figure with documented __init__."""
++
++    def __init__(self, width: int, height: int) -> None:
++        """Init docstring.
++
++        :param width: The width
++        :param height: The height
++        """
++        self.width = width
++        self.height = height
++
++
++def mixed_doc(a: int, b: str, c: float) -> int:
++    """Docstring with mixed param/type/rtype fields.
++
++    :param int a: parameter a with inline type
++    :param b: parameter b doc
++    :type b: str
++    :param c: parameter c doc
++    :rtype: int
++    """
++    return 1
+diff --git a/tests/test_issue_9575_typehints_class_rtype.py b/tests/test_issue_9575_typehints_class_rtype.py
+new file mode 100644
+index 000000000..4797a0227
+--- /dev/null
++++ b/tests/test_issue_9575_typehints_class_rtype.py
+@@ -0,0 +1,110 @@
++import pytest
++
++@pytest.mark.sphinx('text', testroot='ext-autodoc',
++                    confoverrides={'autodoc_typehints': "description",
++                                   'autodoc_typehints_description_target': "all", 'autoclass_content': 'both'})
++def test_class_description_all_suppresses_none_rtype(app):
++    # When documenting a class whose __init__ returns None, ensure rtype is not shown
++    (app.srcdir / 'square.rst').write_text('.. autoclass:: target.issue9575_types.Square', encoding='utf8')
++    app.build()
++    context = (app.outdir / 'square.txt').read_text(encoding='utf8')
++    assert 'Parameters:' in context
++    assert '**width** (*int*)' in context
++    assert '**height** (*int*)' in context
++    assert 'Return type:' not in context
++
++
++@pytest.mark.sphinx('text', testroot='ext-autodoc',
++                    confoverrides={'autodoc_typehints': "description",
++                                   'autodoc_typehints_description_target': "all"})
++def test_class_description_all_keeps_non_none_rtype_from_new(app):
++    # For a class defined only with __new__ returning a non-None type, ensure rtype is shown
++    (app.srcdir / 'newonly.rst').write_text('.. autoclass:: target.issue9575_types.NewOnly', encoding='utf8')
++    app.build()
++    context = (app.outdir / 'newonly.txt').read_text(encoding='utf8')
++    assert 'Parameters:' in context
++    assert '**x** (*int*)' in context
++    assert 'Return type:' in context
++    assert 'NewOnly' in context
++
++
++@pytest.mark.sphinx('text', testroot='ext-autodoc',
++                    confoverrides={'autodoc_typehints': "description",
++                                   'autodoc_typehints_description_target': "all"})
++def test_function_description_all_includes_none_rtype(app):
++    # Non-class objects should still include Return type: None under "all"
++    (app.srcdir / 'noop.rst').write_text('.. autofunction:: target.issue9575_types.noop', encoding='utf8')
++    app.build()
++    context = (app.outdir / 'noop.txt').read_text(encoding='utf8')
++    assert 'Return type:' in context
++    assert 'None' in context
++
++
++@pytest.mark.sphinx('text', testroot='ext-autodoc',
++                    confoverrides={'autodoc_typehints': "description",
++                                   'autodoc_typehints_description_target': "documented_params", 'autoclass_content': 'both'})
++def test_class_description_documented_params_includes_none_rtype(app):
++    # Under "documented_params", ensure parameter types are augmented but rtype is not included for classes when __init__ returns None
++    (app.srcdir / 'square_docparams.rst').write_text('.. autoclass:: target.issue9575_types.DocSquare', encoding='utf8')
++    app.build()
++    context = (app.outdir / 'square_docparams.txt').read_text(encoding='utf8')
++    assert 'Parameters:' in context
++    assert '**width** (*int*)' in context
++    assert '**height** (*int*)' in context
++    assert 'Return type:' not in context
++    
++
++import pytest
++
++@pytest.mark.sphinx('text', testroot='ext-autodoc',
++                    confoverrides={'autodoc_typehints': "description",
++                                   'autodoc_typehints_description_target': "all"})
++def test_modify_field_list_param_type_rtype_parsing(app):
++    (app.srcdir / 'mixed.rst').write_text('.. autofunction:: target.issue9575_types.mixed_doc', encoding='utf8')
++    app.build()
++    context = (app.outdir / 'mixed.txt').read_text(encoding='utf8')
++    assert 'Parameters:' in context
++    assert '**a** (*int*)' in context
++    assert '**b** (*str*)' in context
++    assert '**c** (*float*)' in context
++    assert 'Return type:' in context
++    assert 'int' in context
++
++
++@pytest.mark.sphinx('text', testroot='ext-autodoc',
++                    confoverrides={'autodoc_typehints': "description",
++                                   'autodoc_typehints_description_target': "documented_params",
++                                   'autoclass_content': 'both'})
++def test_currentmodule_merges_typehints_with_fullname_no_module(app):
++    # Use currentmodule to omit module in signature so merge_typehints uses fullname directly.
++    rst = '.. currentmodule:: target.issue9575_types\n\n.. autoclass:: DocSquare'
++    (app.srcdir / 'square_currentmodule.rst').write_text(rst, encoding='utf8')
++    app.build()
++    context = (app.outdir / 'square_currentmodule.txt').read_text(encoding='utf8')
++    assert 'Parameters:' in context
++    assert '**width** (*int*)' in context
++    assert '**height** (*int*)' in context
++    assert 'Return type:' not in context
++
++
++import pytest
++
++@pytest.mark.sphinx('text', testroot='ext-autodoc',
++                    confoverrides={'autodoc_typehints': "description",
++                                   'autodoc_typehints_description_target': "all"})
++def test_field_list_parsing_variants(app):
++    # Build docs for a function whose docstring contains:
++    # - ":param y:" (len(parts) == 2 branch)
++    # - ":type y: int" (type field)
++    # - ":param int z:" (len(parts) > 2 branch)
++    # - ":rtype: int" (rtype field existing)
++    (app.srcdir / 'fields.rst').write_text('.. autofunction:: target.issue9575_fields.mix', encoding='utf8')
++    app.build()
++    context = (app.outdir / 'fields.txt').read_text(encoding='utf8')
++    assert 'Parameters:' in context
++    # Ensure all parameters include types in the description
++    for frag in ('**a** (*int*)', '**y** (*int*)', '**z** (*int*)'):
++        assert frag in context
++    # Ensure return type exists (provided by the docstring rtype or augmentation)
++    assert 'Return type:' in context
++    assert 'int' in context

@@ -1,0 +1,306 @@
+diff --git a/tests/model_fields/test_jsonfield_numeric_keys.py b/tests/model_fields/test_jsonfield_numeric_keys.py
+new file mode 100644
+index 0000000000..b4e911280f
+--- /dev/null
++++ b/tests/model_fields/test_jsonfield_numeric_keys.py
+@@ -0,0 +1,300 @@
++from django.db.models import Q
++from django.test import TestCase, skipUnlessDBFeature
++
++from .models import NullableJSONModel
++
++
++@skipUnlessDBFeature("supports_json_field")
++class JSONFieldNumericKeyLookupsTests(TestCase):
++    def setUp(self):
++        # Object with various numeric-like string keys at different nesting levels.
++        self.obj = NullableJSONModel.objects.create(
++            value={
++                "123": "value",
++                "nested": {"456": "bar", "lorem": "abc", "999": True, "00": "lz"},
++                "array": [{"789": "baz", "777": "def", "ipsum": 200}, {"000": "x"}],
++                "000": "val",
++                "non_numeric": {"foo": "bar"},
++            }
++        )
++        # Object for testing negative numeric string keys and leading zeros keys.
++        self.obj2 = NullableJSONModel.objects.create(
++            value={
++                "nested": {"-1": "neg", "01": "lead"},
++                "array": [{"-1": "neg-in-array"}],
++            }
++        )
++        # Object to test array vs object behavior with numeric-like final keys.
++        self.obj3 = NullableJSONModel.objects.create(
++            value={
++                "obj": {"0": "zero", "1": "one"},
++                "arr": [{"0": "zero-key"}, {"1": "one-key"}],
++            }
++        )
++
++    def assertMatchesOnly(self, condition, expected):
++        got_ids = set(
++            NullableJSONModel.objects.filter(condition).values_list("id", flat=True)
++        )
++        exp_ids = set(obj.id for obj in expected)
++        self.assertEqual(got_ids, exp_ids)
++
++    def assertIncludes(self, condition, include_objs):
++        got_ids = set(
++            NullableJSONModel.objects.filter(condition).values_list("id", flat=True)
++        )
++        for obj in include_objs:
++            self.assertIn(obj.id, got_ids)
++
++    def test_has_key_numeric_strings(self):
++        tests = [
++            (Q(value__has_key="123"), [self.obj]),
++            (Q(value__has_key="000"), [self.obj]),
++            (Q(value__nested__has_key="456"), [self.obj]),
++            (Q(value__nested__has_key="00"), [self.obj]),
++            (Q(value__array__0__has_key="789"), [self.obj]),
++            (Q(value__array__0__has_key="777"), [self.obj]),
++            (Q(value__array__1__has_key="000"), [self.obj]),
++            # Negative cases: keys that do not exist.
++            (Q(value__has_key="nonexistent"), []),
++            (Q(value__nested__has_key="nonexistent"), []),
++            # Array path should not match has_key with numeric string unless explicitly indexed.
++            (Q(value__array__has_key="0"), []),
++        ]
++        for condition, expected in tests:
++            with self.subTest(condition=condition):
++                self.assertMatchesOnly(condition, expected)
++
++    def test_has_keys_multiple_numeric_strings(self):
++        tests = [
++            (Q(value__has_keys=["nested", "123", "array", "000"]), [self.obj]),
++            (Q(value__nested__has_keys=["lorem", "999", "456"]), [self.obj]),
++            (Q(value__array__0__has_keys=["789", "ipsum", "777"]), [self.obj]),
++            # Mixed existing and non-existing should fail for has_keys.
++            (Q(value__nested__has_keys=["456", "nonexistent"]), []),
++        ]
++        for condition, expected in tests:
++            with self.subTest(condition=condition):
++                self.assertMatchesOnly(condition, expected)
++
++    def test_has_any_keys_with_numeric_strings(self):
++        tests = [
++            (Q(value__has_any_keys=["000", "nonexistent"]), [self.obj]),
++            (Q(value__nested__has_any_keys=["999", "nonexistent"]), [self.obj]),
++            (Q(value__array__0__has_any_keys=["777", "nonexistent"]), [self.obj]),
++            # When none of the provided keys exist, result should be empty.
++            (Q(value__nested__has_any_keys=["nonexistent", "nope"]), []),
++        ]
++        for condition, expected in tests:
++            with self.subTest(condition=condition):
++                self.assertMatchesOnly(condition, expected)
++
++    def test_negative_and_leading_zero_numeric_string_keys(self):
++        tests = [
++            (Q(value__nested__has_key="-1"), [self.obj2]),
++            (Q(value__nested__has_key="01"), [self.obj2]),
++            (Q(value__nested__has_keys=["-1", "01"]), [self.obj2]),
++            (Q(value__array__0__has_key="-1"), [self.obj2]),
++            # Ensure non-existing variants don't match.
++            (Q(value__nested__has_key="1"), []),
++            (Q(value__array__0__has_key="01"), []),
++        ]
++        for condition, expected in tests:
++            with self.subTest(condition=condition):
++                self.assertMatchesOnly(condition, expected)
++
++    def test_array_vs_object_behavior_with_numeric_like_keys(self):
++        # has_key with numeric-like final key should not be treated as array index unless explicitly indexed.
++        tests = [
++            (Q(value__obj__has_key="0"), [self.obj3]),
++            (Q(value__obj__has_key="1"), [self.obj3]),
++            # On array path without index, numeric string shouldn't match (no object key).
++            (Q(value__arr__has_key="0"), []),
++            (Q(value__arr__has_key="1"), []),
++            # When array is explicitly indexed, numeric string keys inside the object should match.
++            (Q(value__arr__0__has_key="0"), [self.obj3]),
++            (Q(value__arr__1__has_key="1"), [self.obj3]),
++            # Mixed has_keys on indexed array elements.
++            (Q(value__arr__0__has_keys=["0"]), [self.obj3]),
++            (Q(value__arr__1__has_keys=["1"]), [self.obj3]),
++            # has_any_keys on indexed array elements with non-existent alternatives.
++            (Q(value__arr__0__has_any_keys=["nonexistent", "0"]), [self.obj3]),
++            (Q(value__arr__1__has_any_keys=["nonexistent", "1"]), [self.obj3]),
++        ]
++        for condition, expected in tests:
++            with self.subTest(condition=condition):
++                self.assertMatchesOnly(condition, expected)
++
++    @skipUnlessDBFeature("supports_json_field_contains")
++    def test_contains_and_contained_by_with_numeric_string_keys(self):
++        # Covers DataContains/ContainedBy as_sql paths on backends supporting JSON_CONTAINS.
++        obj = NullableJSONModel.objects.create(
++            value={"123": "x", "nested": {"456": "y"}, "array": [{"789": 1}]}
++        )
++        tests = [
++            # value contains dicts/arrays with numeric-string keys.
++            (Q(value__contains={"123": "x"}), [obj]),
++            (Q(value__contains={"nested": {"456": "y"}}), [obj]),
++            (Q(value__contains={"array": [{"789": 1}]}), [obj]),
++            # contained_by: object is contained by a superset.
++            (
++                Q(
++                    value__contained_by={
++                        "123": "x",
++                        "nested": {"456": "y"},
++                        "array": [{"789": 1}],
++                        "extra": 1,
++                    }
++                ),
++                [obj],
++            ),
++        ]
++        for condition, expected in tests:
++            with self.subTest(condition=condition):
++                self.assertMatchesOnly(condition, expected)
++
++    def test_isnull_with_numeric_string_keys_and_arrays_sqlite(self):
++        # Exercises KeyTransformIsNull.as_sqlite using HasKeyOrArrayIndex for numeric-like keys.
++        # Numeric final segments are treated as array indices, non-numeric as object keys.
++        base = NullableJSONModel.objects.create(
++            value={
++                "nullkey": None,
++                "123": None,
++                "nested": {"lorem": "bar"},
++                "array": [{"x": 1}, {"y": 2}],
++            }
++        )
++        # key__isnull=False is the same as has_key='key' (matches even if value is JSON null).
++        tests_false = [
++            (Q(**{"value__nullkey__isnull": False}), [base]),
++            (Q(**{"value__nested__lorem__isnull": False}), [base]),
++            # Array index 0 and 1 exist where present.
++            (Q(**{"value__array__0__isnull": False}), [self.obj, self.obj2, base]),
++            (Q(**{"value__array__1__isnull": False}), [base]),
++        ]
++        for condition, expected in tests_false:
++            with self.subTest(condition=("isnull_false", condition)):
++                self.assertIncludes(condition, expected)
++
++        # Numeric final key at root is treated as array index; since root is an object,
++        # JSON_TYPE(..., '$[123]') is NULL, so isnull=True includes all objects.
++        all_objs = list(NullableJSONModel.objects.all())
++        tests_true_numeric_final = [
++            (Q(**{"value__123__isnull": True}), all_objs),
++        ]
++        for condition, expected in tests_true_numeric_final:
++            with self.subTest(condition=("isnull_true_numeric_final", condition)):
++                self.assertIncludes(condition, expected)
++
++        # Missing higher array index -> isnull=True includes all objects (path missing).
++        tests_true_missing_index = [
++            (Q(**{"value__array__2__isnull": True}), all_objs),
++        ]
++        for condition, expected in tests_true_missing_index:
++            with self.subTest(condition=("isnull_true_missing_index", condition)):
++                self.assertIncludes(condition, expected)
++
++        # Non-numeric key exists but has JSON null -> JSON_TYPE(...) is 'null' (not SQL NULL),
++        # so isnull=True should NOT necessarily match across the board; ensure 'base' is not excluded from isnull=False checks.
++        self.assertIncludes(Q(**{"value__nullkey__isnull": False}), [base])
++    def test_has_key_with_special_character_final_segments(self):
++        obj = NullableJSONModel.objects.create(
++            value={
++                "a.b": "dot",
++                "a-b": "dash",
++                "a b": "space",
++                "nested": {"c.d": "dot2", "c-d": "dash2", "c d": "space2"},
++                "array": [{"e.f": "dot3", "e-f": "dash3", "e f": "space3"}],
++            }
++        )
++        tests = [
++            (Q(value__has_key="a.b"), [obj]),
++            (Q(value__has_key="a-b"), [obj]),
++            (Q(value__has_key="a b"), [obj]),
++            (Q(value__nested__has_key="c.d"), [obj]),
++            (Q(value__nested__has_key="c-d"), [obj]),
++            (Q(value__nested__has_key="c d"), [obj]),
++            (Q(value__array__0__has_key="e.f"), [obj]),
++            (Q(value__array__0__has_key="e-f"), [obj]),
++            (Q(value__array__0__has_key="e f"), [obj]),
++        ]
++        for condition, expected in tests:
++            with self.subTest(condition=condition):
++                self.assertMatchesOnly(condition, expected)
++
++    def test_has_keys_and_any_keys_with_special_char_final_segments(self):
++        obj = NullableJSONModel.objects.create(
++            value={
++                "a.b": 1,
++                "a-b": 2,
++                "a b": 3,
++                "nested": {"c.d": 4},
++                "array": [{"e.f": 5}],
++            }
++        )
++        tests = [
++            (Q(value__has_keys=["a.b", "a-b", "a b"]), [obj]),
++            (Q(value__nested__has_keys=["c.d"]), [obj]),
++            (Q(value__array__0__has_any_keys=["e.f", "missing"]), [obj]),
++            (Q(value__has_any_keys=["missing", "a.b"]), [obj]),
++        ]
++        for condition, expected in tests:
++            with self.subTest(condition=condition):
++                self.assertMatchesOnly(condition, expected)
++    def test_oracle_json_path_final_key_is_quoted_for_numeric_strings(self):
++        """
++        Ensure HasKeyLookup.as_oracle compiles the final JSON path segment
++        as an object key (quoted) even if it's a numeric string.
++        This targets backend-specific path construction without requiring
++        an Oracle database by compiling the SQL with a fake Oracle connection.
++        """
++        from django.db.models.expressions import Col
++        from django.db.models.sql.query import Query
++        from django.db.models.sql import compiler
++        from django.db import connection as default_connection
++        from django.db.models.fields.json import HasKey, KeyTransform
++
++        # Prepare a real Query and SQLCompiler for the model.
++        query = Query(NullableJSONModel)
++        alias = query.get_initial_alias()
++        # Column reference to JSON field.
++        value_field = NullableJSONModel._meta.get_field("value")
++        col = Col(alias, value_field)
++
++        # Real compiler bound to default connection; only used for compile(previous).
++        sql_compiler = compiler.SQLCompiler(query, default_connection, None)
++
++        # Minimal fake Oracle connection with required attributes.
++        class FakeOps:
++            def quote_name(self, name):
++                return f'"{name}"'
++            def field_cast_sql(self, db_type, internal_type):
++                return "%s"
++            def lookup_cast(self, lookup, internal_type):
++                return "%s"
++
++        class FakeFeatures:
++            supports_json_field = True
++            supports_json_field_contains = True
++            supports_boolean_expr_in_select_clause = True
++
++        class FakeConnection:
++            vendor = "oracle"
++            ops = FakeOps()
++            features = FakeFeatures()
++            display_name = "Oracle"
++
++        fake_oracle = FakeConnection()
++
++        # Build HasKey lookup for nested numeric-string key.
++        # lhs: key transform "nested" on the JSON column, rhs: "456" final key.
++        key_nested = KeyTransform("nested", col)
++        lookup = HasKey(key_nested, "456")
++        
++
++        # Compile SQL for Oracle path.
++        sql, params = lookup.as_oracle(sql_compiler, fake_oracle)
++        # Assert final path treats "456" as object key: $."nested"."456"
++        self.assertIn('$."nested"."456"', sql)
++        # And not as array index: $."nested"[456]
++        self.assertNotIn('$."nested"[456]', sql)

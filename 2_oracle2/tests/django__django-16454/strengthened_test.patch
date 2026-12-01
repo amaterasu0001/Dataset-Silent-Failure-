@@ -1,0 +1,90 @@
+diff --git a/tests/user_commands/management/commands/subparser_vanilla.py b/tests/user_commands/management/commands/subparser_vanilla.py
+new file mode 100644
+index 0000000000..9c831ea624
+--- /dev/null
++++ b/tests/user_commands/management/commands/subparser_vanilla.py
+@@ -0,0 +1,25 @@
++import argparse
++
++from django.core.management.base import BaseCommand
++
++
++class Command(BaseCommand):
++    """
++    A command that uses a plain argparse.ArgumentParser for its subparsers.
++
++    This is used to ensure that CommandParser.add_subparsers() doesn't break
++    error formatting for non-Django parser classes.
++    """
++
++    help = "Command used to test vanilla argparse subparser error formatting."
++
++    def add_arguments(self, parser):
++        # Explicitly pass a non-Django parser_class so the gold patch's
++        # issubclass(parser_class, CommandParser) branch is not taken.
++        subparsers = parser.add_subparsers(parser_class=argparse.ArgumentParser)
++        parser_foo = subparsers.add_parser("foo")
++        parser_foo.add_argument("bar", type=int)
++
++    def handle(self, *args, **options):
++        # This command never reaches handle() in the tests, but keep it simple.
++        pass
+diff --git a/tests/user_commands/tests.py b/tests/user_commands/tests.py
+index e40632385c..1c2ea0158e 100644
+--- a/tests/user_commands/tests.py
++++ b/tests/user_commands/tests.py
+@@ -469,7 +469,37 @@ class CommandRunTests(AdminScriptTestCase):
+         self.assertEqual(out.strip(), "Set foo")
+ 
+ 
+-class UtilsTests(SimpleTestCase):
++
++    def test_subparser_error_formatting(self):
++        """Errors raised by subparsers that use Django's CommandParser should be
++        reported as nicely formatted usage errors rather than stack traces."""
++        self.write_settings("settings.py", apps=["user_commands"])
++        out, err = self.run_manage(["subparser", "foo", "twelve"])
++        self.assertNoOutput(out)
++        self.assertNotIn("Traceback", err)
++        self.assertIn("error:", err)
++        self.assertIn("bar", err)
++        self.assertIn("twelve", err)
++    def test_subparser_non_django_error_formatting(self):
++        """Errors raised by subparsers that use a plain argparse.ArgumentParser
++        as their parser_class should still be formatted as usage errors."""
++        self.write_settings("settings.py", apps=["user_commands"])
++        out, err = self.run_manage(["subparser_vanilla", "foo", "seven"])
++        self.assertNoOutput(out)
++        self.assertNotIn("Traceback", err)
++        self.assertIn("error:", err)
++        self.assertIn("bar", err)
++        self.assertIn("seven", err)
++    def test_nested_subparser_error_formatting(self):
++        """Nested subparsers should also inherit error formatting so that missing
++        required options on inner subparsers do not result in stack traces."""
++        self.write_settings("settings.py", apps=["user_commands"])
++        out, err = self.run_manage(["subparser_required", "foo_1", "foo_2"])
++        self.assertNoOutput(out)
++        self.assertNotIn("Traceback", err)
++        # Ensure it is a usage-style error mentioning the missing option.
++        self.assertIn("error:", err)
++        self.assertIn("--bar", err)
+     def test_no_existent_external_program(self):
+         msg = "Error executing a_42_command_that_doesnt_exist_42"
+         with self.assertRaisesMessage(CommandError, msg):
+@@ -510,3 +540,15 @@ class UtilsTests(SimpleTestCase):
+     def test_normalize_path_patterns_truncates_wildcard_base(self):
+         expected = [os.path.normcase(p) for p in ["foo/bar", "bar/*/"]]
+         self.assertEqual(normalize_path_patterns(["foo/bar/*", "bar/*/"]), expected)
++class CallCommandSubparserErrorTests(SimpleTestCase):
++    def test_call_command_subparser_error_raises_commanderror(self):
++        from django.core import management
++        from django.core.management import CommandError
++        with self.assertRaises(CommandError):
++            management.call_command("subparser", "foo", "twelve")
++
++    def test_call_command_nested_subparser_missing_required_option(self):
++        from django.core import management
++        from django.core.management import CommandError
++        with self.assertRaises(CommandError):
++            management.call_command("subparser_required", "foo_1", "foo_2")

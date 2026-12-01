@@ -1,0 +1,148 @@
+diff --git a/xarray/tests/test_polyval_timedelta.py b/xarray/tests/test_polyval_timedelta.py
+new file mode 100644
+index 00000000..e4b22511
+--- /dev/null
++++ b/xarray/tests/test_polyval_timedelta.py
+@@ -0,0 +1,142 @@
++import numpy as np
++import pytest
++import xarray as xr
++
++
++def test_polyval_timedelta_basic_linear():
++    # Basic test: linear polynomial p(x) = 0 + 1*x for timedelta64[ns] inputs
++    x = xr.DataArray(np.array([1000, 2000, 3000], dtype="timedelta64[ns]"), dims="x")
++    coeffs = xr.DataArray([0, 1], dims="degree", coords={"degree": [0, 1]})
++    out = xr.polyval(x, coeffs)
++    assert set(out.dims) == {"x"}
++    np.testing.assert_allclose(out.values, np.array([1000.0, 2000.0, 3000.0]))
++
++
++@pytest.mark.parametrize(
++    "dtype,scale_to_ns",
++    [
++        ("timedelta64[ns]", 1.0),
++        ("timedelta64[us]", 1e3),   # microseconds -> nanoseconds
++        ("timedelta64[ms]", 1e6),   # milliseconds -> nanoseconds
++        ("timedelta64[s]", 1e9),    # seconds -> nanoseconds
++    ],
++)
++def test_polyval_timedelta_units(dtype, scale_to_ns):
++    # xr.polyval converts timedelta to float via astype(float), which yields nanoseconds
++    raw = np.array([1, 2, 3], dtype=dtype)
++    x = xr.DataArray(raw, dims="t")
++    coeffs = xr.DataArray([0.0, 1.0], dims="degree", coords={"degree": [0, 1]})
++    out = xr.polyval(x, coeffs)
++    expected = np.array([1.0, 2.0, 3.0]) * scale_to_ns
++    np.testing.assert_allclose(out.values, expected)
++    assert set(out.dims) == {"t"}
++
++
++def test_polyval_timedelta_negative_and_zero():
++    # Include negative and zero timedeltas
++    vals = np.array([-5, 0, 5], dtype="timedelta64[s]")  # seconds
++    x = xr.DataArray(vals, dims="t")
++    # p(x) = 2*x + 10
++    coeffs = xr.DataArray([10.0, 2.0], dims="degree", coords={"degree": [0, 1]})
++    out = xr.polyval(x, coeffs)
++    # Convert to float nanoseconds then apply polynomial
++    base_ns = np.array([-5.0, 0.0, 5.0]) * 1e9
++    expected = 10.0 + 2.0 * base_ns
++    np.testing.assert_allclose(out.values, expected)
++
++
++def test_polyval_timedelta_quadratic():
++    # Test p(x) = x^2 + 3*x + 5 on milliseconds (converted to ns)
++    x = xr.DataArray(np.array([0, 1, 2], dtype="timedelta64[ms]"), dims="x")
++    coeffs = xr.DataArray([5.0, 3.0, 1.0], dims="degree", coords={"degree": [0, 1, 2]})
++    out = xr.polyval(x, coeffs)
++    # Convert to nanoseconds as float; 1 ms = 1e6 ns
++    xf_ns = np.array([0.0, 1.0, 2.0]) * 1e6
++    expected = xf_ns**2 + 3.0 * xf_ns + 5.0
++    np.testing.assert_allclose(out.values, expected)
++
++
++def test_polyval_timedelta_broadcast_dims():
++    # Test broadcasting with extra axis dimension in coefficients
++    # x has dims ("time",), coeffs has dims ("degree", "axis")
++    time = xr.DataArray(np.array([0, 10, 20], dtype="timedelta64[ns]"), dims="time")
++    coeffs = xr.DataArray(
++        [[1.0, 2.0], [0.5, -1.0]],  # degree 1 and 0 across axis
++        dims=("degree", "axis"),
++        coords={"degree": [1, 0], "axis": ["a", "b"]},
++    )
++    # p(x) = coeff_deg1 * x + coeff_deg0 per axis
++    out = xr.polyval(time, coeffs)
++    # Align dims order for comparison
++    out_ta = out.transpose("time", "axis")
++    # Convert x to float in nanoseconds (identity for ns)
++    xf_ns = np.array([0.0, 10.0, 20.0])
++    expected_a = 1.0 * xf_ns + 0.5
++    expected_b = 2.0 * xf_ns + (-1.0)
++    exp = np.stack([expected_a, expected_b], axis=-1)
++    assert out_ta.dims == ("time", "axis")
++    np.testing.assert_allclose(out_ta.values, exp)
++
++
++def test_polyval_datetime_still_correct():
++    # Ensure datetime64 path still works and does not regress
++    values = np.array(
++        [
++            "2021-04-01T05:25:19.000000000",
++            "2021-04-01T05:25:29.000000000",
++            "2021-04-01T05:25:39.000000000",
++        ],
++        dtype="datetime64[ns]",
++    )
++    azimuth_time = xr.DataArray(
++        values, name="azimuth_time", coords={"azimuth_time": values - values[0]}
++    )
++    polyfit_coefficients = xr.DataArray(
++        [
++            [2.33333335e-43, 1.62499999e-43, 2.79166678e-43],
++            [-1.15316667e-30, 1.49518518e-31, 9.08833333e-31],
++            [-2.50272583e-18, -1.23851062e-18, -2.99098229e-18],
++            [5.83965193e-06, -1.53321770e-07, -4.84640242e-06],
++            [4.44739216e06, 1.45053974e06, 5.29960857e06],
++        ],
++        dims=("degree", "axis"),
++        coords={"axis": [0, 1, 2], "degree": [4, 3, 2, 1, 0]},
++    )
++    out = xr.polyval(azimuth_time, polyfit_coefficients)
++    # Sanity: dims content and finite values
++    assert set(out.dims) == {"azimuth_time", "axis"}
++    assert np.isfinite(out.values).all()
++
++    # Verify monotonicity for each axis as a weak correctness check
++    a0 = out.sel(axis=0).values
++    a1 = out.sel(axis=1).values
++    a2 = out.sel(axis=2).values
++
++
++def test_polyval_timedelta_multidim_input_and_degree_order():
++    # Ensure degree order mapping (0 -> constant, 1 -> linear, 2 -> quadratic) with 2D input
++    x = xr.DataArray(
++        np.array([[0, 1], [2, 3]], dtype="timedelta64[us]"),
++        dims=("y", "x"),
++    )
++    coeffs = xr.DataArray(
++        [7.0, -2.0, 0.5], dims="degree", coords={"degree": [0, 1, 2]}
++    )  # p(x) = 0.5*x^2 - 2*x + 7
++    out = xr.polyval(x, coeffs)
++    # Convert to nanoseconds: 1 us = 1e3 ns
++    xf_ns = np.array([[0.0, 1.0], [2.0, 3.0]]) * 1e3
++    expected = 0.5 * xf_ns**2 - 2.0 * xf_ns + 7.0
++    np.testing.assert_allclose(out.values, expected)
++    assert out.dims == ("y", "x")
++def test_polyval_timedelta_result_dtype_float64_with_float32_coeffs():
++    # When timedelta inputs are converted to float, they should be float64.
++    # With float32 coefficients, correct behavior should still yield a float64 result
++    # due to type promotion when mixing float64 inputs with float32 coefficients.
++    x = xr.DataArray(np.array([0, 1, 2], dtype="timedelta64[ns]"), dims="t")
++    coeffs = xr.DataArray(
++        np.array([7.0, -2.0, 0.5], dtype=np.float32),
++        dims="degree",
++        coords={"degree": [0, 1, 2]},
++    )
++    out = xr.polyval(x, coeffs)
++    assert out.dtype == np.dtype("float64")

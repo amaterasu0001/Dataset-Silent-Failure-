@@ -1,0 +1,209 @@
+diff --git a/sympy/core/tests/test_issue_21373_mod_piecewise.py b/sympy/core/tests/test_issue_21373_mod_piecewise.py
+new file mode 100644
+index 0000000000..7c655bb776
+--- /dev/null
++++ b/sympy/core/tests/test_issue_21373_mod_piecewise.py
+@@ -0,0 +1,203 @@
++from sympy import symbols, exp, Mod, sinh, cosh, tanh, Piecewise
++
++def test_issue_21373_baseline_from_report():
++    # Reproduce the original scenario ensuring no exceptions are raised
++    x, y, z = symbols('x y z', real=True)
++    expr = exp(sinh(Piecewise((x, y > x), (y, True)) / z))
++    expr.subs({1: 1.0})
++
++def test_issue_21373_cosh_tanh_variants():
++    # The issue was more evident with cosh and tanh
++    x, y = symbols('x y', real=True)
++    z = symbols('z')
++    pw = Piecewise((x, y > x), (y, True))
++    for f in (cosh, tanh):
++        expr = exp(f(pw / z))
++        expr.subs({1: 1.0})
++
++def test_issue_21373_without_exp_wrapper():
++    # Removing exp wrapper should also not cause any issues
++    x, y = symbols('x y', real=True)
++    z = symbols('z')
++    pw = Piecewise((x, y > x), (y, True))
++    for f in (sinh, cosh, tanh):
++        expr = f(pw / z)
++        expr.subs({1: 1.0})
++
++def test_issue_21373_real_and_nonreal_z():
++    # z can be real or not; both should be fine
++    x, y = symbols('x y', real=True)
++    z = symbols('z')
++    z_r = symbols('z_r', real=True)
++    pw = Piecewise((x, y > x), (y, True))
++    for f in (sinh, cosh, tanh):
++        expr = exp(f(pw / z))
++        expr.subs({1: 1.0})
++        expr_r = exp(f(pw / z_r))
++        expr_r.subs({1: 1.0})
++
++def test_issue_21373_float_power_form_and_properties():
++    # Check float exponent form and property queries
++    x, y = symbols('x y', real=True)
++    z = symbols('z')
++    z_r = symbols('z_r', real=True)
++    pw = Piecewise((x, y > x), (y, True))
++    for f in (sinh, cosh, tanh):
++        e1 = f(pw * z ** -1.0)
++        _ = e1.is_zero
++        _ = e1.is_real
++        e2 = f(pw * z_r ** -1.0)
++        _ = e2.is_zero
++        _ = e2.is_real
++
++def test_issue_21373_direct_mod_with_piecewise_denominator():
++    # Ensure Mod does not raise when gcd is attempted with Piecewise present
++    x, y = symbols('x y', real=True)
++    z = symbols('z')
++    z_r = symbols('z_r', real=True)
++    pw = Piecewise((x, y > x), (y, True))
++
++    # Using % operator and Mod(...) both
++    for q in (1, 1.0, 2, 2.0):
++        (pw / z) % q
++        Mod(pw / z, q)
++        (pw / z_r) % q
++        Mod(pw / z_r, q)
++
++def test_issue_21373_mod_with_other_forms():
++    # Try multiplicative forms to vary internal structure
++    x, y = symbols('x y', real=True)
++    z = symbols('z')
++    z_r = symbols('z_r', real=True)
++    pw = Piecewise((x, y > x), (y, True))
++    for q in (1, 1.0, 2, 2.0):
++        (pw * z) % q
++        Mod(pw * z, q)
++        (pw * z_r) % q
++        Mod(pw * z_r, q)
++
++def test_issue_21373_nested_compositions_with_mod():
++    # Compose Mod around hyperbolic and exp expressions
++    x, y = symbols('x y', real=True)
++    z = symbols('z')
++    pw = Piecewise((x, y > x), (y, True))
++    for f in (sinh, cosh, tanh):
++        inner = f(pw / z)
++        Mod(inner, 1)
++        inner % 1
++        outer = exp(inner)
++        Mod(outer, 2)
++        outer % 2.0
++from sympy import Add, Mul
++
++def test_mod_denest_inner_divides_outer_and_sign_conditions():
++    x = symbols('x')
++    # qinner % q == 0 -> Mod(Mod(x, 6), 3) -> Mod(x, 3)
++    assert Mod(Mod(x, 6), 3) == Mod(x, 3)
++    # (qinner*(q - qinner)).is_nonnegative -> return inner p unchanged
++    assert Mod(Mod(x, 3), 5) == Mod(x, 3)
++    # when -p is Mod and qinner % q == 0 -> Mod(-Mod(x, 6), 3) -> Mod(-x, 3)
++    assert Mod(-Mod(x, 6), 3) == Mod(-x, 3)
++    # when -p is Mod and (qinner*(q + qinner)).is_nonpositive -> return p unchanged
++    assert Mod(-Mod(x, 3), -5) == -Mod(x, 3)
++
++def test_mod_add_denest_same_q_and_mul_denest_distribution():
++    a, b, t, y = symbols('a b t y')
++    # For Add: if all Mod terms have same q -> combine to a single Mod
++    assert Mod(Mod(a, y) + t + Mod(b, y), y) == Mod(a + b + t, y)
++    # For Mul: collect Mod terms and non-Mod factors into one Mod
++    q = 5
++    c = symbols('c')
++    assert Mod(Mod(a, q) * Mod(b, q) * c, q) == Mod(a*b*c, q)
++
++def test_mod_mul_integer_reduction_path_and_rebuild():
++    # Cover the path where integer factors in Mul are reduced modulo q (line 160)
++    a = symbols('a')
++    q = 5
++    Mod(3*7*Mod(a, q), q)
++    # Also rebuild p from non_mod_l + mod_l (line 165)
++    Mod(2*Mod(a, q), q)
++
++def test_mod_add_post_gcd_simplify_terms_loop():
++    # Ensure p.is_Add path executes and chooses branches in args reconstruction (182-190)
++    x, y, r = symbols('x y r')
++    # q != r so early Add-denest doesn't trigger; loop processes i=x and i=Mod(y, r)
++    Mod(x + Mod(y, r), 3)
++    # Include a plain integer term to trigger the else-branch (a does not increase Mod count)
++    Mod(x + 7, 3)
++
++def test_mod_gcd_terms_applied():
++    # Ensure gcd != 1 path triggers and gcd_terms is applied (line 173)
++    x = symbols('x')
++    Mod(2*x, 4)
++
++def test_mod_minus_sign_extraction():
++    # simple -1 extraction when both p and q have a minus sign (line 211)
++    x = symbols('x')
++    assert Mod(-x, -2) == -Mod(x, 2)
++
++def test_mod_return_rv_times_G_path_with_float_coeffs():
++    # Construct p, q so that after coefficient handling, doit returns a value and rv*G is used (line 216)
++    u = symbols('u')
++    # Here r = (2*u)/(u) -> 2 so doit returns 0; G is 0.3 from cq
++    assert Mod(0.6*u, 0.3*u) == 0
++
++def test_mod_move_leading_one_float_from_G_inside():
++    # Create a scenario in which G becomes Mul(1.0, x) so lines 223-224 execute,
++    # moving the leading Float(1.0) factor into p.
++    x, y, z = symbols('x y z')
++    expr = Mod(2.0*x*y, 1.0*x*z)
++    # Expect x*Mod(2.0*y, z): the 1.0 goes inside making 2.0*y and G becomes x
++    assert expr == x*Mod(2.0*y, z)
++
++# NEW TEST: ensure non-PolynomialError from gcd propagates (mutant should fail)
++# NEW TEST: ensure non-PolynomialError from gcd propagates (mutant should fail)
++def test_mod_gcd_nonpolynomialerror_propagates():
++    import sympy.polys.polytools as polytools
++    from sympy import Mod, symbols
++    x = symbols('x')
++    orig_gcd = polytools.gcd
++    def fake_gcd(p, q):
++        raise RuntimeError("forced non-PolynomialError from gcd")
++    polytools.gcd = fake_gcd
++    try:
++        failed = False
++        try:
++            Mod(2*x, 4)
++        except RuntimeError:
++            # Expected for Gold: RuntimeError propagates
++            pass
++        else:
++            # Mutated swallows the exception -> fail
++            failed = True
++        if failed:
++            raise AssertionError("RuntimeError was not propagated from gcd")
++    finally:
++        polytools.gcd = orig_gcd
++
++# NEW TEST: ensure gcd is applied even when Piecewise is present (mutant should fail)
++
++# NEW TEST: ensure non-PolynomialError from gcd propagates when Piecewise is present (mutant should fail)
++def test_mod_gcd_nonpolynomialerror_propagates_with_piecewise():
++    import sympy.polys.polytools as polytools
++    from sympy import Mod, symbols, Piecewise
++    x, y = symbols('x y')
++    orig_gcd = polytools.gcd
++    def fake_gcd(p, q):
++        raise RuntimeError("forced non-PolynomialError from gcd with Piecewise")
++    polytools.gcd = fake_gcd
++    try:
++        pw = Piecewise((x, y > x), (y, True))
++        failed = False
++        try:
++            Mod(pw, 2)
++        except RuntimeError:
++            # Expected in Gold: gcd called and non-PolynomialError propagates
++            pass
++        else:
++            # Mutated skips gcd for Piecewise, so no RuntimeError -> fail
++            failed = True
++        if failed:
++            raise AssertionError("RuntimeError was not propagated from gcd when Piecewise present")
++    finally:
++        polytools.gcd = orig_gcd

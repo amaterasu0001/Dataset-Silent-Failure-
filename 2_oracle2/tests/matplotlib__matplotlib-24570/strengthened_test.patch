@@ -1,0 +1,214 @@
+diff --git a/lib/matplotlib/tests/test_offsetbox_packers_align.py b/lib/matplotlib/tests/test_offsetbox_packers_align.py
+new file mode 100644
+index 0000000000..343afebe07
+--- /dev/null
++++ b/lib/matplotlib/tests/test_offsetbox_packers_align.py
+@@ -0,0 +1,208 @@
++import pytest
++import matplotlib.pyplot as plt
++from numpy.testing import assert_allclose
++
++from matplotlib.offsetbox import DrawingArea, HPacker, VPacker, TextArea
++
++
++@pytest.mark.parametrize("align", ["baseline", "bottom", "top", "left", "right", "center"])
++def test_packers_two_children_align(align):
++    # set the DPI to match points to pixels (simplifies expectations)
++    fig = plt.figure(dpi=72)
++
++    # two children with different sizes
++    x1, y1 = 10, 30
++    x2, y2 = 20, 60
++    r1 = DrawingArea(x1, y1)
++    r2 = DrawingArea(x2, y2)
++
++    # HPacker: vertical alignment controlled by align
++    hpacker = HPacker(children=[r1, r2], pad=0, sep=0, align=align)
++    renderer = fig.canvas.get_renderer()
++    *extents, offset_pairs = hpacker.get_extent_offsets(renderer)
++    # width, height, xdescent, ydescent
++    assert_allclose((x1 + x2, max(y1, y2), 0, 0), extents)
++    # internal element placement (y offsets)
++    if align in ("baseline", "left", "bottom"):
++        y_offset_r1 = 0
++    elif align in ("right", "top"):
++        y_offset_r1 = y2 - y1  # align to top of the taller r2
++    elif align == "center":
++        y_offset_r1 = (y2 - y1) / 2
++    # x-offsets, y-offsets
++    assert_allclose([(0, y_offset_r1), (x1, 0)], offset_pairs)
++
++    # VPacker: horizontal alignment controlled by align
++    vpacker = VPacker(children=[r1, r2], pad=0, sep=0, align=align)
++    *extents, offset_pairs = vpacker.get_extent_offsets(renderer)
++    # width, height, xdescent, ydescent
++    assert_allclose([max(x1, x2), y1 + y2, 0, max(y1, y2)], extents)
++    # internal element placement (x offsets)
++    if align in ("baseline", "left", "bottom"):
++        x_offset_r1 = 0
++    elif align in ("right", "top"):
++        x_offset_r1 = x2 - x1
++    elif align == "center":
++        x_offset_r1 = (x2 - x1) / 2
++    # x-offsets, y-offsets
++    assert_allclose([(x_offset_r1, 0), (0, -y2)], offset_pairs)
++
++
++@pytest.mark.parametrize("align, y_expected_first", [
++    ("baseline", 0),
++    ("left", 0),
++    ("bottom", 0),
++    ("right", 0 + (30 - 30)),  # for first child (h=30), top-aligned with maxh=40 -> 10 for 3rd child only
++    ("top", 0 + (30 - 30)),
++    ("center", (40 - 30) / 2),
++])
++def test_hpacker_fixed_three_children_sep_pad(align, y_expected_first):
++    # Three children, non-zero sep and pad, mode=fixed
++    fig = plt.figure(dpi=72)
++    # widths and heights
++    w = [10, 20, 30]
++    h = [30, 40, 20]
++    r = [DrawingArea(w[i], h[i]) for i in range(3)]
++
++    pad = 2
++    sep = 5
++    hpacker = HPacker(children=r, pad=pad, sep=sep, align=align, mode="fixed")
++    renderer = fig.canvas.get_renderer()
++    width, height, xdesc, ydesc, offsets = hpacker.get_extent_offsets(renderer)
++
++    inner_width = w[0] + sep + w[1] + sep + w[2]
++    inner_height = max(h)
++    assert_allclose(width, inner_width + 2 * pad)
++    assert_allclose(height, inner_height + 2 * pad)
++    # DrawingArea xdescent is 0; returned xdescent includes pad
++    assert_allclose(xdesc, pad)
++    # ydescent from aligned offsets, plus pad: DrawingArea has 0 descent, so pad only
++    assert_allclose(ydesc, pad)
++
++    # x offsets in fixed mode
++    expected_x_offsets = [0, w[0] + sep, w[0] + sep + w[1] + sep]
++    # y offsets depend on align; compute for each child w.r.t. max height
++    if align in ("baseline", "left", "bottom"):
++        expected_y_offsets = [0, 0, 0]
++    elif align in ("right", "top"):
++        # top align -> offset = maxh - h_i
++        maxh = max(h)
++        expected_y_offsets = [maxh - h_i for h_i in h]
++    elif align == "center":
++        maxh = max(h)
++        expected_y_offsets = [(maxh - h_i) / 2 for h_i in h]
++    assert_allclose([(expected_x_offsets[i], expected_y_offsets[i])
++                     for i in range(3)], offsets)
++
++
++def test_hpacker_expand_two_children_total_width():
++    fig = plt.figure(dpi=72)
++    # two children with widths that sum to 30
++    x1, y1 = 10, 10
++    x2, y2 = 20, 10
++    total_width = 40  # so sep computed by expand is (40 - 30)/(2-1) = 10
++    r1 = DrawingArea(x1, y1)
++    r2 = DrawingArea(x2, y2)
++    hpacker = HPacker(children=[r1, r2], pad=0, sep=0, align="bottom",
++                      mode="expand", width=total_width)
++    renderer = fig.canvas.get_renderer()
++    width, height, xdesc, ydesc, offsets = hpacker.get_extent_offsets(renderer)
++
++    assert_allclose(width, total_width)
++    assert_allclose(height, max(y1, y2))
++    assert_allclose(xdesc, 0)
++    assert_allclose(ydesc, 0)
++
++    # expected offsets in expand: [0, x1 + sep]
++    sep = (total_width - (x1 + x2)) / 1.0
++    assert_allclose(offsets, [(0, 0), (x1 + sep, 0)])
++
++
++def test_vpacker_equal_same_heights_sep_pad():
++    # equal mode with identical heights -> total height = N * (h + sep)
++    fig = plt.figure(dpi=72)
++    h = 20
++    w = [10, 15, 12]
++    children = [DrawingArea(wi, h) for wi in w]
++    pad = 3
++    sep = 5
++    vpacker = VPacker(children=children, pad=pad, sep=sep, align="center",
++                      mode="equal", height=None)
++    renderer = fig.canvas.get_renderer()
++    width, height, xdesc, ydesc, offsets = vpacker.get_extent_offsets(renderer)
++
++    expected_inner_height = len(children) * (h + sep)
++    expected_inner_width = max(w)
++
++    assert_allclose(width, expected_inner_width + 2 * pad)
++    assert_allclose(height, expected_inner_height + 2 * pad)
++    # xdescent includes pad; DrawingArea xdescent is 0
++    assert_allclose(xdesc, pad)
++    # ydescent equals max child height + pad (from VPacker computation)
++    assert_allclose(ydesc, expected_inner_height - h + pad)
++
++
++def test_hpacker_empty_children():
++    fig = plt.figure(dpi=72)
++    pad = 4
++    hpacker = HPacker(children=[], pad=pad, sep=0, align="bottom")
++    renderer = fig.canvas.get_renderer()
++    width, height, xdesc, ydesc, offsets = hpacker.get_extent_offsets(renderer)
++    assert_allclose(width, 2 * pad)
++    assert_allclose(height, 2 * pad)
++    assert_allclose(xdesc, pad)
++    assert_allclose(ydesc, pad)
++    assert offsets == []
++
++
++def test_vpacker_width_propagates_to_expand_child():
++    # VPacker should set width on expand-mode child packers if its own width is set
++    fig = plt.figure(dpi=72)
++    # inner HPacker (expand) with two children
++    r1 = DrawingArea(10, 10)
++    r2 = DrawingArea(20, 10)
++    inner = HPacker(children=[r1, r2], pad=0, sep=0, align="bottom", mode="expand")
++    # outer VPacker with explicit width -> should propagate to inner
++    outer_width = 80
++    vpacker = VPacker(children=[inner], pad=0, sep=0, align="left", width=outer_width)
++    renderer = fig.canvas.get_renderer()
++
++    width, height, xdesc, ydesc, offsets = vpacker.get_extent_offsets(renderer)
++    # Width should equal the explicitly set value (no pad), height equals inner height
++    assert_allclose(width, outer_width)
++    assert_allclose(height, max(10, 10))  # single row height of inner
++    # Offsets should be a single child at origin
++    assert_allclose(offsets, [(0, 0)])
++
++
++def test_vpacker_zero_width_alignment_preserved():
++    # Explicit zero width should not force alignment to center; "right" must be honored.
++    fig = plt.figure(dpi=72)
++    # Two children with positive widths/heights to make offsets observable.
++    r1 = DrawingArea(10, 5)
++    r2 = DrawingArea(20, 5)
++    # Set width=0 explicitly; horizontal alignment is controlled by align.
++    vpacker = VPacker(children=[r1, r2], pad=0, sep=0, align="right", width=0)
++    renderer = fig.canvas.get_renderer()
++    width, height, xdesc, ydesc, offsets = vpacker.get_extent_offsets(renderer)
++
++    # Total width should reflect the explicit setting; height is sum of child heights.
++    assert_allclose(width, 0)
++    assert_allclose(height, 5 + 5)
++    # Right alignment with zero width -> x offsets are negative child widths.
++    # Second child is stacked below the first, so its y-offset is -height_of_first.
++    assert_allclose(offsets, [(-10, 0), (-20, -5)])
++def test_hpacker_baseline_textarea_zero_yoffsets():
++    fig = plt.figure(dpi=72)
++    t1 = TextArea("gjpqy", textprops={"size": 12})
++    t2 = TextArea("gjpqy", textprops={"size": 24})
++    # Ensure Text objects know the figure for font metrics
++    t1._text.set_figure(fig)
++    t2._text.set_figure(fig)
++    hpacker = HPacker(children=[t1, t2], pad=0, sep=0, align="baseline")
++    renderer = fig.canvas.get_renderer()
++
++    # Get offsets and verify vertical offsets are zero for baseline alignment.
++    *_, offset_pairs = hpacker.get_extent_offsets(renderer)
++    y_offsets = [p[1] for p in offset_pairs]
++    assert_allclose(y_offsets, [0, 0])

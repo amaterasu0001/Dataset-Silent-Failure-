@@ -1,0 +1,120 @@
+diff --git a/xarray/tests/test_merge_override_attrs_ext.py b/xarray/tests/test_merge_override_attrs_ext.py
+new file mode 100644
+index 00000000..641e77fb
+--- /dev/null
++++ b/xarray/tests/test_merge_override_attrs_ext.py
+@@ -0,0 +1,114 @@
++import xarray as xr
++
++
++def test_merge_attrs_override_copy_basic_two_sources():
++    ds1 = xr.Dataset(attrs={"x": 0, "y": 1})
++    ds2 = xr.Dataset(attrs={"x": 1, "z": 2})
++    ds3 = xr.merge([ds1, ds2], combine_attrs="override")
++
++    # override should take attrs from the first dataset
++    assert ds3.attrs == ds1.attrs
++    # but it should be a different dict object (copy, not reference)
++    assert ds3.attrs is not ds1.attrs
++
++    # modifying result attrs should not affect sources
++    ds3.attrs["x"] = 2
++    ds3.attrs["new_key"] = "val"
++    assert ds1.attrs["x"] == 0
++    assert "new_key" not in ds1.attrs
++    assert ds2.attrs["x"] == 1
++    assert "new_key" not in ds2.attrs
++
++
++def test_merge_attrs_override_copy_three_sources_first_wins():
++    ds1 = xr.Dataset(attrs={"a": "first", "common": 1})
++    ds2 = xr.Dataset(attrs={"a": "second", "b": "second", "common": 2})
++    ds3 = xr.Dataset(attrs={"a": "third", "c": "third", "common": 3})
++    ds_merged = xr.merge([ds1, ds2, ds3], combine_attrs="override")
++
++    # should select attrs from the first dataset only
++    assert ds_merged.attrs == ds1.attrs
++    assert ds_merged.attrs is not ds1.attrs  # copy, not same object
++
++    # changing merged attrs doesn't affect ds1
++    ds_merged.attrs["a"] = "modified"
++    assert ds1.attrs["a"] == "first"
++
++
++def test_merge_attrs_override_copy_nested_top_level_independence():
++    nested = {"k": {"inner": 1}}
++    ds1 = xr.Dataset(attrs={"nested": nested, "top": 0})
++    ds2 = xr.Dataset(attrs={"nested": {"k": {"inner": 999}}, "top": 1})
++
++    ds3 = xr.merge([ds1, ds2], combine_attrs="override")
++
++    # top-level dict is a copy (no shared reference)
++    assert ds3.attrs is not ds1.attrs
++
++    # replacing the nested reference in the result should not affect the source
++    ds3.attrs["nested"] = {"k": {"inner": -1}}
++    assert ds1.attrs["nested"] is nested
++    assert ds1.attrs["nested"]["k"]["inner"] == 1
++
++
++def test_merge_attrs_override_empty_first_attrs():
++    ds1 = xr.Dataset(attrs={})
++    ds2 = xr.Dataset(attrs={"x": 1, "y": 2})
++    ds3 = xr.merge([ds1, ds2], combine_attrs="override")
++
++    # should copy empty dict from first
++    assert ds3.attrs == {}
++    assert ds3.attrs is not ds1.attrs
++
++    ds3.attrs["x"] = 99
++    assert ds1.attrs == {}
++
++
++def test_merge_attrs_override_only_first_attrs_used():
++    ds1 = xr.Dataset(attrs={"a": 1})
++    ds2 = xr.Dataset(attrs={"a": 2, "extra": "value"})
++    ds3 = xr.merge([ds1, ds2], combine_attrs="override")
++
++    # ds3 should match ds1's attrs and not include ds2-only keys
++    assert ds3.attrs == {"a": 1}
++    assert "extra" not in ds3.attrs
++
++
++def test_merge_attrs_override_source_mutation_no_effect_on_result_top_level():
++    ds1 = xr.Dataset(attrs={"x": 0, "nested": {"k": 1}})
++    ds2 = xr.Dataset(attrs={"x": 1})
++    ds3 = xr.merge([ds1, ds2], combine_attrs="override")
++
++    # mutate top-level in source after merge; result should be independent at top-level
++    ds1.attrs["x"] = 999
++    assert ds3.attrs["x"] == 0
++
++    # reassign nested in source should not affect result (top-level copy)
++    ds1.attrs["nested"] = {"k": 3}
++    assert ds3.attrs["nested"] == {"k": 1}
++def test_merge_attrs_override_independent_across_multiple_merges():
++    import xarray as xr
++
++    # First merge
++    ds1 = xr.Dataset(attrs={"a": 1})
++    ds2 = xr.Dataset(attrs={"a": 2})
++    merged1 = xr.merge([ds1, ds2], combine_attrs="override")
++    assert merged1.attrs == {"a": 1}
++    assert merged1.attrs is not ds1.attrs  # copy, not reference to source
++
++    # Second merge with different first dataset attrs
++    ds3 = xr.Dataset(attrs={"a": 100, "b": 1})
++    ds4 = xr.Dataset(attrs={"a": 200, "c": 2})
++    merged2 = xr.merge([ds3, ds4], combine_attrs="override")
++    assert merged2.attrs == {"a": 100, "b": 1}
++    assert merged2.attrs is not ds3.attrs  # copy, not reference to source
++
++    # The attrs dicts from separate merges should not be the same object
++    assert merged1.attrs is not merged2.attrs
++
++    # Mutating one merged attrs must not affect the other
++    merged1.attrs["new_key"] = "new"
++    assert "new_key" not in merged2.attrs
++
++    # Ensure the contents of the first merged attrs remain as expected after second merge
++    assert merged1.attrs == {"a": 1, "new_key": "new"}

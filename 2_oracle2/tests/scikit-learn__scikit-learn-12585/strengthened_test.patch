@@ -1,0 +1,121 @@
+diff --git a/sklearn/tests/test_clone_estimator_types_ext.py b/sklearn/tests/test_clone_estimator_types_ext.py
+new file mode 100644
+index 000000000..a4b1b4784
+--- /dev/null
++++ b/sklearn/tests/test_clone_estimator_types_ext.py
+@@ -0,0 +1,115 @@
++import numpy as np
++import pytest
++from sklearn.base import BaseEstimator, clone
++from sklearn.preprocessing import StandardScaler
++
++
++class DummyEstimator(BaseEstimator):
++    def __init__(self, empty=None, param=None):
++        self.empty = empty
++        self.param = param
++
++
++class PlainClass:
++    pass
++
++
++def test_clone_estimator_types_self_class():
++    # Original-style test: parameter is the estimator's own class (type)
++    clf = DummyEstimator(empty=DummyEstimator)
++    clf2 = clone(clf)
++    assert clf.empty is clf2.empty
++
++
++def test_clone_estimator_types_baseestimator_class_param():
++    # Parameter is a BaseEstimator subclass type (e.g. StandardScaler)
++    clf = DummyEstimator(empty=StandardScaler)
++    clf2 = clone(clf)
++    assert clf.empty is clf2.empty
++
++
++def test_clone_estimator_types_plain_class_param():
++    # Parameter is a plain user-defined class type
++    clf = DummyEstimator(empty=PlainClass)
++    clf2 = clone(clf)
++    assert clf.empty is clf2.empty
++
++
++def test_clone_estimator_types_in_containers():
++    # Parameter contains estimator types inside various containers
++    classes = [DummyEstimator, StandardScaler, PlainClass]
++    clf_list = DummyEstimator(param=list(classes))
++    clf_tuple = DummyEstimator(param=tuple(classes))
++    clf_set = DummyEstimator(param=set(classes))
++    clf_fset = DummyEstimator(param=frozenset(classes))
++
++    cloned_list = clone(clf_list).param
++    cloned_tuple = clone(clf_tuple).param
++    cloned_set = clone(clf_set).param
++    cloned_fset = clone(clf_fset).param
++
++    # List: preserve order and identity
++    assert len(cloned_list) == len(classes)
++    for orig, cloned in zip(classes, cloned_list):
++        assert orig is cloned
++
++    # Tuple: preserve order and identity
++    assert len(cloned_tuple) == len(classes)
++    for orig, cloned in zip(classes, cloned_tuple):
++        assert orig is cloned
++
++    # Set and frozenset: equality implies identical element identities for types
++    assert cloned_set == set(classes)
++    assert cloned_fset == frozenset(classes)
++
++
++def test_clone_estimator_types_nested_containers():
++    # Nested containers with estimator types
++    nested = [
++        DummyEstimator,
++        [StandardScaler, PlainClass],
++        (DummyEstimator, (StandardScaler,)),
++        {PlainClass, DummyEstimator},
++        frozenset([StandardScaler, PlainClass]),
++    ]
++    clf = DummyEstimator(param=nested)
++    cloned = clone(clf).param
++
++    # Check top-level list length
++    assert len(cloned) == len(nested)
++    # Check identities across nested structures
++    assert cloned[0] is DummyEstimator
++    assert isinstance(cloned[1], list) and cloned[1][0] is StandardScaler and cloned[1][1] is PlainClass
++    assert isinstance(cloned[2], tuple) and cloned[2][0] is DummyEstimator and isinstance(cloned[2][1], tuple) and cloned[2][1][0] is StandardScaler
++    assert isinstance(cloned[3], set) and cloned[3] == {PlainClass, DummyEstimator}
++    assert isinstance(cloned[4], frozenset) and cloned[4] == frozenset([StandardScaler, PlainClass])
++
++
++def test_clone_on_class_safe_false_returns_same():
++    # Cloning a class directly with safe=False should return the same class
++    assert clone(StandardScaler, safe=False) is StandardScaler
++    assert clone(DummyEstimator, safe=False) is DummyEstimator
++    assert clone(PlainClass, safe=False) is PlainClass
++
++
++def test_clone_on_class_safe_true_raises_typeerror():
++    # Cloning a class directly with safe=True should raise TypeError
++    with pytest.raises(TypeError):
++        clone(StandardScaler, safe=True)
++    with pytest.raises(TypeError):
++        clone(DummyEstimator, safe=True)
++    with pytest.raises(TypeError):
++        clone(PlainClass, safe=True)
++
++def test_clone_deepcopies_non_estimator_params_array():
++    # Non-estimator parameter (numpy array) should be deep-copied during cloning
++    arr = np.array([1, 2, 3])
++    clf = DummyEstimator(empty=arr)
++    clf2 = clone(clf)
++
++    # Identity should differ due to deep copy
++    assert clf2.empty is not clf.empty
++
++    # Mutating original should not affect the clone
++    clf.empty[0] = 999
++    assert np.array_equal(clf2.empty, np.array([1, 2, 3]))

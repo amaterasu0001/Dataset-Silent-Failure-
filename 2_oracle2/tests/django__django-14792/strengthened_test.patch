@@ -1,0 +1,165 @@
+diff --git a/tests/utils_tests/test_timezone_get_tzname_extended.py b/tests/utils_tests/test_timezone_get_tzname_extended.py
+new file mode 100644
+index 0000000000..d26c7105a1
+--- /dev/null
++++ b/tests/utils_tests/test_timezone_get_tzname_extended.py
+@@ -0,0 +1,159 @@
++import datetime
++import unittest
++
++import pytz
++
++try:
++    import zoneinfo
++except ImportError:
++    try:
++        from backports import zoneinfo
++    except ImportError:
++        zoneinfo = None
++
++from django.test import SimpleTestCase
++from django.utils import timezone
++
++
++HAS_ZONEINFO = zoneinfo is not None
++
++
++class GetTimezoneNameTests(SimpleTestCase):
++    def test_datetime_timezone_fixed_offsets(self):
++        """
++        datetime.timezone instances: when no explicit name is given, the helper
++        should return tz.tzname(None). When a name is given, that name should
++        be preserved.
++        """
++        tests = [
++            # No explicit name: use whatever tzname(None) returns.
++            datetime.timezone(datetime.timedelta(hours=0)),
++            datetime.timezone(datetime.timedelta(hours=5, minutes=30)),
++            datetime.timezone(datetime.timedelta(hours=-3)),
++            # Explicit names should be preserved.
++            datetime.timezone(datetime.timedelta(hours=10), name="Etc/GMT-10"),
++            datetime.timezone(datetime.timedelta(hours=-4), name="CustomTZ"),
++        ]
++        for tz in tests:
++            with self.subTest(tz=tz):
++                expected = tz.tzname(None)
++                self.assertEqual(timezone._get_timezone_name(tz), expected)
++
++    def test_django_fixed_timezone(self):
++        """
++        Django's get_fixed_timezone produces fixed offset tzinfo objects.
++        _get_timezone_name() should be consistent with tz.tzname(None) so that
++        whatever representation is chosen for offsets is propagated to database
++        functions.
++        """
++        tests = [
++            timezone.get_fixed_timezone(0),
++            timezone.get_fixed_timezone(60),
++            timezone.get_fixed_timezone(-120),
++            timezone.get_fixed_timezone(330),
++        ]
++        for tz in tests:
++            with self.subTest(tz=tz):
++                self.assertEqual(timezone._get_timezone_name(tz), tz.tzname(None))
++
++    def test_pytz_named_and_etc_gmt(self):
++        """
++        For pytz time zones, _get_timezone_name() should use tz.tzname(None)
++        where available, both for named zones and for Etc/GMT fixed offset
++        zones which encode the offset direction in tzname().
++        """
++        tests = [
++            # Named zone: preserve name (via tzname(None)).
++            pytz.timezone("Europe/Madrid"),
++            # Etc/GMT fixed offsets: tzname(None) returns the reversed sign
++            # representation (e.g. "+10" for "Etc/GMT-10"); this value should
++            # be used as-is by the helper.
++            pytz.timezone("Etc/GMT-10"),
++            pytz.timezone("Etc/GMT-1"),
++            pytz.timezone("Etc/GMT+3"),
++        ]
++        for tz in tests:
++            with self.subTest(tz=tz):
++                expected = tz.tzname(None)
++                self.assertEqual(timezone._get_timezone_name(tz), expected)
++
++    @unittest.skipUnless(HAS_ZONEINFO, "zoneinfo not available")
++    def test_zoneinfo_named_and_etc_gmt(self):
++        """
++        For zoneinfo time zones (or backports), _get_timezone_name() should
++        behave like for pytz: prefer tz.tzname(None) when it is truthy, and
++        fall back to str(tz) otherwise (e.g. when tzname(None) is None for a
++        generic datetime).
++        """
++        tests = [
++            zoneinfo.ZoneInfo("Europe/Madrid"),
++            # For Etc/GMT fixed offsets, tzname(None) may return an offset-like
++            # string such as "+10"; whatever it returns when truthy must be
++            # propagated by the helper.
++            zoneinfo.ZoneInfo("Etc/GMT-10"),
++            zoneinfo.ZoneInfo("Etc/GMT-1"),
++            zoneinfo.ZoneInfo("Etc/GMT+3"),
++        ]
++        for tz in tests:
++            with self.subTest(tz=tz):
++                raw_name = tz.tzname(None)
++                expected = raw_name or str(tz)
++                self.assertEqual(timezone._get_timezone_name(tz), expected)
++
++    def test_custom_tzinfo_tzname_and_str_fallback(self):
++        class NameOnlyTz(datetime.tzinfo):
++            def tzname(self, dt):
++                return "NAME_ONLY"
++
++            def utcoffset(self, dt):
++                return datetime.timedelta(hours=1)
++
++        class NoneNameTz(datetime.tzinfo):
++            def tzname(self, dt):
++                return None
++
++            def utcoffset(self, dt):
++                return datetime.timedelta(hours=2)
++
++            def __str__(self):
++                return "NONE_NAME_STR"
++
++        name_only = NameOnlyTz()
++        none_name = NoneNameTz()
++        # When tzname() returns a non-empty string, that should be preferred.
++        self.assertEqual(timezone._get_timezone_name(name_only), "NAME_ONLY")
++        # When tzname() returns None, _get_timezone_name should fall back to
++        # a sensible string representation of the tz object.
++        self.assertEqual(timezone._get_timezone_name(none_name), "NONE_NAME_STR")
++
++    def test_consistency_with_tzname_behavior(self):
++        """
++        For a variety of time zones, _get_timezone_name() should return
++        tz.tzname(None) when that is truthy, otherwise fall back to str(tz).
++        This guards against regressions without over-specifying formatting.
++        """
++
++        class EmptyNameTz(datetime.tzinfo):
++            def tzname(self, dt):
++                return ""
++
++            def utcoffset(self, dt):
++                return datetime.timedelta(0)
++
++            def __str__(self):
++                return "EMPTY_NAME_STR"
++
++        tzs = [
++            datetime.timezone(datetime.timedelta(hours=2)),
++            pytz.timezone("Europe/Madrid"),
++            pytz.timezone("Etc/GMT-10"),
++            EmptyNameTz(),
++        ]
++        for tz in tzs:
++            with self.subTest(tz=tz):
++                name_via_helper = timezone._get_timezone_name(tz)
++                raw_name = tz.tzname(None)
++                if raw_name:
++                    self.assertEqual(name_via_helper, raw_name)
++                else:
++                    self.assertEqual(name_via_helper, str(tz))

@@ -1,0 +1,108 @@
+diff --git a/tests/test_none_headers_and_params.py b/tests/test_none_headers_and_params.py
+new file mode 100644
+index 0000000..335c4bf
+--- /dev/null
++++ b/tests/test_none_headers_and_params.py
+@@ -0,0 +1,102 @@
++import os
++import sys
++from urllib.parse import urlparse, parse_qs
++
++# Ensure we import the local repository's requests package, not site-packages
++REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
++if 'requests' in sys.modules:
++    del sys.modules['requests']
++sys.path.insert(0, REPO_ROOT)
++import requests  # noqa: E402
++
++BASE_URL = "http://example.com/"
++
++def get_query(prep):
++    return parse_qs(urlparse(prep.url).query, keep_blank_values=True)
++
++def test_session_header_none_is_not_sent_accept_encoding():
++    s = requests.Session()
++    # Ensure default would include Accept-Encoding, then set to None to remove
++    s.headers['Accept-Encoding'] = None
++    req = requests.Request('GET', BASE_URL)
++    prep = s.prepare_request(req)
++    assert 'Accept-Encoding' not in prep.headers
++
++def test_session_header_none_is_not_sent_case_insensitive_key():
++    s = requests.Session()
++    # Lowercase key should behave the same in CaseInsensitiveDict
++    s.headers['accept-encoding'] = None
++    req = requests.Request('GET', BASE_URL)
++    prep = s.prepare_request(req)
++    assert 'Accept-Encoding' not in prep.headers
++    assert 'accept-encoding' not in prep.headers
++
++def test_request_header_none_removes_existing_session_header():
++    s = requests.Session()
++    s.headers['X-Foo'] = 'bar'
++    req = requests.Request('GET', BASE_URL, headers={'X-Foo': None})
++    prep = s.prepare_request(req)
++    assert 'X-Foo' not in prep.headers
++
++def test_request_header_value_overrides_session_none():
++    s = requests.Session()
++    s.headers['X-Foo'] = None
++    req = requests.Request('GET', BASE_URL, headers={'X-Foo': 'baz'})
++    prep = s.prepare_request(req)
++    assert prep.headers.get('X-Foo') == 'baz'
++
++def test_mixed_headers_none_in_both_session_and_request():
++    s = requests.Session()
++    s.headers['X-A'] = None
++    s.headers['X-B'] = '1'
++    req = requests.Request('GET', BASE_URL, headers={'X-B': None, 'X-C': '3'})
++    prep = s.prepare_request(req)
++    # X-A from session is None -> removed
++    assert 'X-A' not in prep.headers
++    # X-B set to None in request should remove it even if session had a value
++    assert 'X-B' not in prep.headers
++    # X-C from request remains
++    assert prep.headers.get('X-C') == '3'
++
++def test_session_param_none_is_not_in_query():
++    s = requests.Session()
++    s.params = {'a': None, 'b': '2'}
++    req = requests.Request('GET', BASE_URL)
++    prep = s.prepare_request(req)
++    q = get_query(prep)
++    assert 'a' not in q
++    assert q.get('b') == ['2']
++
++def test_request_param_none_removes_session_param_value():
++    s = requests.Session()
++    s.params = {'a': '1', 'b': '2'}
++    req = requests.Request('GET', BASE_URL, params={'a': None})
++    prep = s.prepare_request(req)
++    q = get_query(prep)
++    # 'a' removed by request-level None
++    assert 'a' not in q
++    # 'b' remains from session
++    assert q.get('b') == ['2']
++
++def test_request_param_value_overrides_session_none():
++    s = requests.Session()
++    s.params = {'a': None}
++    req = requests.Request('GET', BASE_URL, params={'a': '3'})
++    prep = s.prepare_request(req)
++    q = get_query(prep)
++    assert q.get('a') == ['3']
++
++def test_mixed_params_none_in_both_session_and_request():
++    s = requests.Session()
++    s.params = {'x': None, 'y': 'yval', 'z': 'zval'}
++    req = requests.Request('GET', BASE_URL, params={'y': None, 'w': 'wval'})
++    prep = s.prepare_request(req)
++    q = get_query(prep)
++    # x from session is None -> removed
++    assert 'x' not in q
++    # y removed by request-level None
++    assert 'y' not in q
++    # z remains from session
++    assert q.get('z') == ['zval']
++    # w from request present
++    assert q.get('w') == ['wval']

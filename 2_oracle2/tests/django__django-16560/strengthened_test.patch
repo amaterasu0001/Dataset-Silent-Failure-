@@ -1,0 +1,243 @@
+diff --git a/tests/constraints/test_violation_error_code_extra.py b/tests/constraints/test_violation_error_code_extra.py
+new file mode 100644
+index 0000000000..1c349c13a2
+--- /dev/null
++++ b/tests/constraints/test_violation_error_code_extra.py
+@@ -0,0 +1,237 @@
++from django.core.exceptions import ValidationError
++from django.db import models
++from django.db.models import Q, F
++from django.db.models.constraints import BaseConstraint
++from django.test import SimpleTestCase, TestCase
++from django.test.utils import ignore_warnings
++from django.utils.deprecation import RemovedInDjango60Warning
++
++from .models import Product, UniqueConstraintProduct
++
++
++class SimpleConstraint(BaseConstraint):
++    """
++    A minimal concrete BaseConstraint subclass that always fails validate().
++    Used to test BaseConstraint-level behavior around violation_error_code.
++    """
++
++    def constraint_sql(self, model, schema_editor):
++        return None
++
++    def create_sql(self, model, schema_editor):
++        return None
++
++    def remove_sql(self, model, schema_editor):
++        return None
++
++    def validate(self, model, instance, exclude=None, using=None):
++        raise ValidationError(
++            self.get_violation_error_message(), code=self.violation_error_code
++        )
++
++
++class BaseConstraintViolationCodeTests(SimpleTestCase):
++    def test_default_violation_error_code_is_none(self):
++        constraint = SimpleConstraint(name="c1")
++        self.assertIsNone(constraint.violation_error_code)
++        with self.assertRaises(ValidationError) as cm:
++            constraint.validate(None, object())
++        self.assertEqual(cm.exception.code, None)
++
++    def test_custom_violation_error_code_on_init(self):
++        constraint = SimpleConstraint(name="c1", violation_error_code="my_code")
++        self.assertEqual(constraint.violation_error_code, "my_code")
++        with self.assertRaises(ValidationError) as cm:
++            constraint.validate(None, object())
++        self.assertEqual(cm.exception.code, "my_code")
++
++    def test_violation_error_code_clone_and_deconstruct_roundtrip(self):
++        constraint = SimpleConstraint(
++            name="c1",
++            violation_error_code="my_code",
++            violation_error_message="custom %(name)s msg",
++        )
++        clone = constraint.clone()
++        self.assertEqual(clone.violation_error_code, "my_code")
++        self.assertEqual(
++            clone.get_violation_error_message(), "custom c1 msg"
++        )
++
++        path, args, kwargs = constraint.deconstruct()
++        self.assertTrue(path.endswith(".SimpleConstraint"))
++        self.assertEqual(args, ())
++        self.assertEqual(
++            kwargs,
++            {
++                "name": "c1",
++                "violation_error_code": "my_code",
++                "violation_error_message": "custom %(name)s msg",
++            },
++        )
++
++    @ignore_warnings(category=RemovedInDjango60Warning)
++    def test_positional_name_with_keyword_violation_error_code(self):
++        constraint = SimpleConstraint("c1", violation_error_code="my_code")
++        self.assertEqual(constraint.name, "c1")
++        self.assertEqual(constraint.violation_error_code, "my_code")
++
++    def test_overriding_class_level_default_code(self):
++        class DefaultCodeConstraint(SimpleConstraint):
++            violation_error_code = "class_default"
++
++        c1 = DefaultCodeConstraint(name="c1")
++        self.assertEqual(c1.violation_error_code, "class_default")
++        with self.assertRaises(ValidationError) as cm:
++            c1.validate(None, object())
++        self.assertEqual(cm.exception.code, "class_default")
++
++        # Instance-level override via __init__.
++        c2 = DefaultCodeConstraint(name="c2", violation_error_code="instance_override")
++        self.assertEqual(c2.violation_error_code, "instance_override")
++        with self.assertRaises(ValidationError) as cm2:
++            c2.validate(None, object())
++        self.assertEqual(cm2.exception.code, "instance_override")
++
++
++class CheckConstraintViolationCodeTests(TestCase):
++    def test_repr_includes_violation_error_code(self):
++        check = models.Q(price__gt=models.F("discounted_price"))
++        constraint = models.CheckConstraint(
++            check=check, name="price", violation_error_code="code123"
++        )
++        self.assertIn("violation_error_code='code123'", repr(constraint))
++
++    def test_default_code_is_none_on_validation_error(self):
++        check = models.Q(price__gt=models.F("discounted_price"))
++        constraint = models.CheckConstraint(check=check, name="price")
++        invalid = Product(price=10, discounted_price=20)
++        with self.assertRaises(ValidationError) as cm:
++            constraint.validate(Product, invalid)
++        self.assertIsNone(cm.exception.code)
++
++    def test_mutating_violation_error_code_affects_validation(self):
++        check = models.Q(price__gt=models.F("discounted_price"))
++        constraint = models.CheckConstraint(check=check, name="price")
++        constraint.violation_error_code = "changed_code"
++        invalid = Product(price=10, discounted_price=20)
++        with self.assertRaises(ValidationError) as cm:
++            constraint.validate(Product, invalid)
++        self.assertEqual(cm.exception.code, "changed_code")
++
++    def test_custom_violation_error_code_without_custom_message_uses_default_message(self):
++        check = models.Q(price__gt=models.F("discounted_price"))
++        constraint = models.CheckConstraint(
++            check=check,
++            name="price",
++            violation_error_code="only_code",
++        )
++        invalid = Product(price=10, discounted_price=20)
++        with self.assertRaises(ValidationError) as cm:
++            constraint.validate(Product, invalid)
++        # Default, name-based message should still be used.
++        self.assertIn("Constraint", str(cm.exception))
++        self.assertEqual(cm.exception.code, "only_code")
++
++
++class UniqueConstraintViolationCodeTests(TestCase):
++    def test_repr_includes_violation_error_code(self):
++        c = models.UniqueConstraint(
++            fields=["price"], name="uniq_price", violation_error_code="ucode"
++        )
++        self.assertIn("violation_error_code='ucode'", repr(c))
++
++    def test_validate_expressions_no_condition_uses_violation_code(self):
++        # Create an existing product to collide on expression F('price').
++        Product.objects.create(price=7, discounted_price=1)
++        c = models.UniqueConstraint(F("price"), name="uniq_price_expr", violation_error_code="expr_code")
++        with self.assertRaises(ValidationError) as cm:
++            c.validate(Product, Product(price=7, discounted_price=2))
++        self.assertEqual(cm.exception.code, "expr_code")
++
++    def test_validate_expressions_with_condition_uses_violation_code(self):
++        Product.objects.create(price=8, discounted_price=1)
++        c = models.UniqueConstraint(
++            F("price"),
++            name="uniq_price_expr_cond",
++            condition=Q(price__gt=0),
++            violation_error_code="expr_cond_code",
++        )
++        with self.assertRaises(ValidationError) as cm:
++            c.validate(Product, Product(price=8, discounted_price=3))
++        self.assertEqual(cm.exception.code, "expr_cond_code")
++
++    def test_validate_fields_branch_raises(self):
++        # Use model-defined constraint on fields to trigger the fields branch.
++        constraint = UniqueConstraintProduct._meta.constraints[0]
++        # Create an initial row.
++        p1 = UniqueConstraintProduct.objects.create(name="n1", color="red")
++        # New instance with the same (name, color) violates constraint.
++        with self.assertRaises(ValidationError) as cm:
++            constraint.validate(
++                UniqueConstraintProduct,
++                UniqueConstraintProduct(name=p1.name, color=p1.color),
++            )
++        # The code comes from unique_together path.
++        self.assertEqual(cm.exception.code, "unique_together")
++
++
++class ExclusionConstraintSmokeTests(SimpleTestCase):
++    def test_exclusion_constraint_repr_with_violation_error_code(self):
++        # Import here to avoid coupling to postgres_tests.
++        from django.contrib.postgres.constraints import ExclusionConstraint
++        # Use a simple placeholder expression/operator pair to avoid backend usage.
++        c = ExclusionConstraint(
++            name="exclude_placeholder",
++            expressions=[("field", "OP")],
++            violation_error_code="exc_code",
++        )
++        r = repr(c)
++        self.assertIn("violation_error_code='exc_code'", r)
++        # Ensure basic fields appear in repr without asserting full formatting.
++        self.assertIn("exclude_placeholder", r)
++
++    def test_exclusion_constraint_validate_no_condition_raises_with_code(self):
++        from django.contrib.postgres.constraints import ExclusionConstraint
++
++        class FakeQS:
++            def using(self, alias):
++                return self
++            def filter(self, *lookups):
++                return self
++            def exclude(self, **kwargs):
++                return self
++            def exists(self):
++                return True
++
++        class FakeModel:
++            _default_manager = FakeQS()
++            _meta = object()
++
++        class State:
++            adding = True
++
++        class FakeInstance:
++            _state = State()
++            def _get_field_value_map(self, meta=None, exclude=None):
++                return {}
++            def _get_pk_val(self, meta=None):
++                return None
++
++        c = ExclusionConstraint(
++            name="exclude_placeholder",
++            expressions=[("field", "OP")],
++            violation_error_code="exc_code",
++        )
++        # Avoid backend-specific lookups by skipping expressions during validate.
++        c.expressions = ()
++        from django.core.exceptions import ValidationError
++        with self.assertRaises(ValidationError) as cm:
++            c.validate(FakeModel, FakeInstance())
++        self.assertEqual(cm.exception.code, "exc_code")
++
++class BaseConstraintDeconstructEmptyCodeTests(SimpleTestCase):
++    def test_deconstruct_preserves_empty_violation_error_code(self):
++        constraint = SimpleConstraint(name="c1", violation_error_code="")
++        path, args, kwargs = constraint.deconstruct()
++        self.assertIn("violation_error_code", kwargs)
++        self.assertEqual(kwargs["violation_error_code"], "")

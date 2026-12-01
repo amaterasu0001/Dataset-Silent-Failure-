@@ -1,0 +1,301 @@
+diff --git a/tests/model_forms/test_radioselect_blank_behavior.py b/tests/model_forms/test_radioselect_blank_behavior.py
+new file mode 100644
+index 0000000000..3ded3d26a7
+--- /dev/null
++++ b/tests/model_forms/test_radioselect_blank_behavior.py
+@@ -0,0 +1,295 @@
++import datetime
++
++from django import forms
++from django.test import TestCase
++
++from .models import Category, Writer, Book, Character, Award
++
++
++def normalize_choices(choices):
++    """
++    Normalize choices so values are hashable primitives for comparison:
++    - Replace ModelChoiceIteratorValue with its .value
++    - Keep other values as-is
++    """
++    normalized = []
++    for value, label in choices:
++        if hasattr(value, 'value'):
++            value = value.value
++        normalized.append((value, label))
++    return normalized
++
++
++class RadioSelectBlankBehaviorTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Categories for ModelChoiceField tests.
++        cls.c1 = Category.objects.create(name='Entertainment', slug='ent', url='ent')
++        cls.c2 = Category.objects.create(name='A test', slug='test', url='test')
++        cls.c3 = Category.objects.create(name='Third', slug='third', url='third')
++        # Writers and Characters for ModelForm FK tests.
++        cls.writer = Writer.objects.create(name='Joe Doe')
++        cls.character = Character.objects.create(
++            username='user',
++            last_action=datetime.datetime.today(),
++        )
++
++    def test_modelchoicefield_radio_blank_true_vs_false_and_widget_variants(self):
++        """
++        ModelChoiceField with RadioSelect should include an empty choice only
++        when blank=True is passed to the field. Do not rely on ordering.
++        """
++        categories = Category.objects.all().order_by('pk')
++        expected_non_empty = {(obj.pk, str(obj)) for obj in categories}
++
++        for widget in (forms.RadioSelect, forms.RadioSelect()):
++            for blank in (True, False):
++                with self.subTest(widget=widget, blank=blank):
++                    f = forms.ModelChoiceField(
++                        categories,
++                        widget=widget,
++                        blank=blank,
++                    )
++                    got = list(f.choices)
++                    got_norm = normalize_choices(got)
++                    got_set = set(got_norm)
++                    expected_set = set(expected_non_empty)
++                    if blank:
++                        self.assertIn(('', '---------'), got_norm)
++                        expected_set.add(('', '---------'))
++                    else:
++                        self.assertNotIn(('', '---------'), got_norm)
++                    self.assertEqual(got_set, expected_set)
++
++    def test_modelchoicefield_select_blank_false_includes_empty_choice(self):
++        """
++        Select widget behavior should remain unchanged: for required fields,
++        an empty choice is included even when blank=False. Do not rely on
++        empty choice position or overall ordering.
++        """
++        categories = Category.objects.all().order_by('pk')
++        expected_non_empty = {(obj.pk, str(obj)) for obj in categories}
++        for widget in (forms.Select, forms.Select()):
++            with self.subTest(widget=widget):
++                f = forms.ModelChoiceField(
++                    categories,
++                    widget=widget,
++                    blank=False,
++                )
++                got = list(f.choices)
++                got_norm = normalize_choices(got)
++                self.assertIn(('', '---------'), got_norm)
++                non_empty = {(value, label) for (value, label) in got_norm if value != ''}
++                self.assertEqual(non_empty, expected_non_empty)
++
++    def test_modelchoicefield_radio_blank_true_with_initial_excludes_empty_choice(self):
++        """
++        If initial is provided (and required=True by default), empty_label should
++        be None regardless of blank=True, so the empty choice is excluded.
++        """
++        categories = Category.objects.all().order_by('pk')
++        expected_non_empty = {(obj.pk, str(obj)) for obj in categories}
++        f = forms.ModelChoiceField(
++            categories,
++            widget=forms.RadioSelect(),
++            blank=True,
++            initial=self.c1.pk,
++        )
++        got_norm = normalize_choices(list(f.choices))
++        self.assertNotIn(('', '---------'), got_norm)
++        self.assertEqual(set(got_norm), expected_non_empty)
++
++    def test_modelform_fk_blank_true_with_radio_includes_empty_choice(self):
++        """
++        A ForeignKey with blank=True rendered with RadioSelect includes the
++        empty '---------' choice.
++        """
++        class BookForm(forms.ModelForm):
++            class Meta:
++                model = Book
++                fields = ['author']
++                widgets = {'author': forms.RadioSelect()}
++
++        form = BookForm()
++        choices = normalize_choices(list(form.fields['author'].choices))
++        self.assertIn(('', '---------'), choices)
++        self.assertIn((self.writer.pk, str(self.writer)), choices)
++
++    def test_modelform_fk_blank_false_with_radio_excludes_empty_choice(self):
++        """
++        A ForeignKey with blank=False rendered with RadioSelect excludes the
++        empty choice entirely.
++        """
++        class AwardForm(forms.ModelForm):
++            class Meta:
++                model = Award
++                fields = ['character']
++                widgets = {'character': forms.RadioSelect()}
++
++        form = AwardForm()
++        choices = normalize_choices(list(form.fields['character'].choices))
++        self.assertNotIn(('', '---------'), choices)
++        self.assertEqual(choices, [(self.character.pk, str(self.character))])
++
++    def test_modelform_fk_blank_false_radio_render_has_no_checked_by_default(self):
++        """
++        Rendering a new ModelForm with RadioSelect for a non-blank ForeignKey
++        should not have any radio pre-selected.
++        """
++        class AwardForm(forms.ModelForm):
++            class Meta:
++                model = Award
++                fields = ['character']
++                widgets = {'character': forms.RadioSelect()}
++
++        form = AwardForm()
++        html = str(form['character'])
++        # No empty option should be present and nothing should be checked.
++        self.assertNotIn('value=""', html)
++        self.assertNotIn(' checked', html)
++
++    def test_modelform_fk_blank_false_radio_initial_renders_checked(self):
++        """
++        Providing an initial value for a non-blank ForeignKey with RadioSelect
++        should render with that option pre-selected.
++        """
++        class AwardForm(forms.ModelForm):
++            class Meta:
++                model = Award
++                fields = ['character']
++                widgets = {'character': forms.RadioSelect()}
++
++        form = AwardForm(initial={'character': self.character.pk})
++        html = str(form['character'])
++        self.assertIn(f'value="{self.character.pk}"', html)
++        # Boolean attributes may render minimized; check for presence of ' checked'.
++        self.assertIn(' checked', html)
++
++    def test_modelform_fk_blank_false_required_false_still_no_empty_choice(self):
++        """
++        Even if the ModelForm overrides required=False on a non-blank ForeignKey,
++        RadioSelect should not include an empty option because blank=False on the
++        model disallows it.
++        """
++        class AwardForm(forms.ModelForm):
++            character = forms.ModelChoiceField(
++                queryset=Character.objects.all(),
++                required=False,
++                widget=forms.RadioSelect(),
++            )
++
++            class Meta:
++                model = Award
++                fields = ['character']
++
++        form = AwardForm()
++        self.assertNotIn(('', '---------'), normalize_choices(list(form.fields['character'].choices)))
++
++    def test_modelchoicefield_radio_blank_false_ignores_custom_empty_label(self):
++        """
++        A ModelChoiceField with RadioSelect and blank=False must ignore any
++        provided empty_label value.
++        """
++        qs = Category.objects.all().order_by('pk')
++        f = forms.ModelChoiceField(
++            qs,
++            widget=forms.RadioSelect(),
++            blank=False,
++            empty_label='Select one',  # Should be ignored.
++        )
++        self.assertEqual(set(normalize_choices(list(f.choices))), {(obj.pk, str(obj)) for obj in qs})
++
++    def test_modelform_fk_blank_false_radio_bound_empty_is_invalid(self):
++        """
++        Submitting an empty selection for a non-blank ForeignKey with RadioSelect
++        should be invalid.
++        """
++        class AwardForm(forms.ModelForm):
++            class Meta:
++                model = Award
++                fields = ['character']
++                widgets = {'character': forms.RadioSelect()}
++
++        form = AwardForm(data={'character': ''})
++        self.assertFalse(form.is_valid())
++        self.assertIn('character', form.errors)
++
++    def test_modelform_fk_blank_false_radio_bound_valid_is_valid(self):
++        """
++        Submitting a valid selection for a non-blank ForeignKey with RadioSelect
++        should be valid and set the cleaned_data to the selected instance.
++        """
++        class AwardForm(forms.ModelForm):
++            class Meta:
++                model = Award
++                fields = ['character']
++                widgets = {'character': forms.RadioSelect()}
++
++        form = AwardForm(data={'character': str(self.character.pk)})
++        self.assertTrue(form.is_valid())
++        cleaned = form.cleaned_data['character']
++        self.assertEqual(cleaned.pk, self.character.pk)
++
++    def test_modelchoicefield_radio_blank_false_empty_label_none(self):
++        qs = Category.objects.all().order_by('pk')
++        f = forms.ModelChoiceField(qs, widget=forms.RadioSelect(), blank=False)
++        choices = normalize_choices(list(f.choices))
++        self.assertNotIn(('', '---------'), choices)
++        expected = {(obj.pk, str(obj)) for obj in qs}
++        self.assertEqual(set(choices), expected)
++
++    def test_modelform_fk_radio_blank_false_empty_label_none(self):
++        class AwardForm(forms.ModelForm):
++            class Meta:
++                model = Award
++                fields = ['character']
++                widgets = {'character': forms.RadioSelect()}
++
++        form = AwardForm()
++        choices = normalize_choices(list(form.fields['character'].choices))
++        self.assertNotIn(('', '---------'), choices)
++        self.assertEqual(choices, [(self.character.pk, str(self.character))])
++
++class CustomRadioSelect(forms.RadioSelect):
++    """
++    A subclass of RadioSelect to ensure isinstance checks are used
++    instead of strict type equality.
++    """
++    pass
++
++
++class RadioSelectSubclassBlankBehaviorTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        cls.c1 = Category.objects.create(name='Entertainment', slug='ent-sub', url='ent-sub')
++        cls.c2 = Category.objects.create(name='A test', slug='test-sub', url='test-sub')
++        cls.character = Character.objects.create(
++            username='user-sub',
++            last_action=datetime.datetime.today(),
++        )
++
++    def test_modelchoicefield_radio_subclass_blank_false_excludes_empty_choice_and_empty_label_none(self):
++        """
++        ModelChoiceField with a subclass of RadioSelect and blank=False should
++        behave like RadioSelect: no empty choice and empty_label is None.
++        This detects incorrect strict type checks (type(widget) is RadioSelect).
++        """
++        qs = Category.objects.all().order_by('pk')
++        f = forms.ModelChoiceField(qs, widget=CustomRadioSelect(), blank=False)
++        choices = normalize_choices(list(f.choices))
++        self.assertNotIn(('', '---------'), choices)
++
++    def test_modelform_fk_blank_false_with_radio_subclass_excludes_empty_choice_and_empty_label_none(self):
++        """
++        ModelForm ForeignKey(blank=False) with a subclass of RadioSelect should
++        exclude the empty choice and have empty_label=None.
++        """
++        class AwardForm(forms.ModelForm):
++            class Meta:
++                model = Award
++                fields = ['character']
++                widgets = {'character': CustomRadioSelect()}
++
++        form = AwardForm()
++        choices = normalize_choices(list(form.fields['character'].choices))
++        self.assertNotIn(('', '---------'), choices)

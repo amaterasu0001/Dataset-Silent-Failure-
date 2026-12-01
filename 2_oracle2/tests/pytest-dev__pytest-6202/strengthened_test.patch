@@ -1,0 +1,113 @@
+diff --git a/testing/test_param_ids.py b/testing/test_param_ids.py
+new file mode 100644
+index 000000000..5279e8c1b
+--- /dev/null
++++ b/testing/test_param_ids.py
+@@ -0,0 +1,107 @@
++
++import pytest
++
++def test_param_id_edge_cases(testdir):
++    p = testdir.makepyfile(test_ids="""
++        import pytest
++
++        @pytest.mark.parametrize("a", [0], ids=[".["])
++        def test_func(a):
++            pass
++
++        class TestC:
++            @pytest.mark.parametrize("x", [0], ids=[".["])
++            def test_method(self, x):
++                pass
++
++        @pytest.mark.parametrize("a,b", [(1,2)], ids=["abc.[def"])
++        def test_multi(a, b):
++            pass
++
++        @pytest.mark.parametrize("z", [0], ids=["[lead"])
++        def test_leading_bracket(z):
++            pass
++    """)
++    items, reprec = testdir.inline_genitems(p)
++
++    # Expect 4 items collected and verify the set of names without relying on order
++    assert len(items) == 4
++    expected_names = {
++        "test_func[.[]",
++        "test_method[.[]",
++        "test_multi[abc.[def]",
++        "test_leading_bracket[[lead]",
++    }
++    got_names = {it.name for it in items}
++    assert got_names == expected_names
++
++    by_name = {it.name: it for it in items}
++
++    # getmodpath should include class for methods and preserve ids
++    assert by_name["test_func[.[]"].getmodpath() == "test_func[.[]"
++    assert by_name["test_method[.[]"].getmodpath() == "TestC.test_method[.[]"
++    assert by_name["test_multi[abc.[def]"].getmodpath() == "test_multi[abc.[def]"
++    assert by_name["test_leading_bracket[[lead]"].getmodpath() == "test_leading_bracket[[lead]"
++
++    # With stopatmodule=False, the module path should end correctly
++    assert by_name["test_func[.[]"].getmodpath(stopatmodule=False).endswith("test_ids.test_func[.[]")
++    assert by_name["test_method[.[]"].getmodpath(stopatmodule=False).endswith("test_ids.TestC.test_method[.[]")
++    assert by_name["test_multi[abc.[def]"].getmodpath(stopatmodule=False).endswith("test_ids.test_multi[abc.[def]")
++    assert by_name["test_leading_bracket[[lead]"].getmodpath(stopatmodule=False).endswith("test_ids.test_leading_bracket[[lead]")
++
++    # Also check includemodule=True variant ends correctly
++    assert by_name["test_func[.[]"].getmodpath(includemodule=True).endswith("test_ids.test_func[.[]")
++    assert by_name["test_method[.[]"].getmodpath(includemodule=True).endswith("test_ids.TestC.test_method[.[]")
++    assert by_name["test_multi[abc.[def]"].getmodpath(includemodule=True).endswith("test_ids.test_multi[abc.[def]")
++    assert by_name["test_leading_bracket[[lead]"].getmodpath(includemodule=True).endswith("test_ids.test_leading_bracket[[lead]")
++
++def test_inheritance_and_multiple_dot_brackets(testdir):
++    p = testdir.makepyfile(test_inherit="""
++        import pytest
++
++        class TestX:
++            def testmethod_one(self):
++                pass
++
++        class TestY(TestX):
++            @pytest.mark.parametrize("arg0", [0], ids=[".["])
++            def testmethod_two(self, arg0):
++                pass
++
++        @pytest.mark.parametrize("v", [0], ids=[".[.[x"])
++        def test_many(v):
++            pass
++    """)
++    items, reprec = testdir.inline_genitems(p)
++
++    # Expect 4 items and verify expected names without relying on order
++    assert len(items) == 4
++    names = [it.name for it in items]
++    assert names.count("testmethod_one") == 2
++    assert "testmethod_two[.[]" in names
++    assert "test_many[.[.[x]" in names
++
++    # Map names to items for targeted assertions
++    by_name = {}
++    for it in items:
++        by_name.setdefault(it.name, []).append(it)
++
++    # There are two items named testmethod_one; check both getmodpaths properly
++    tm1_paths = sorted(it.getmodpath() for it in by_name["testmethod_one"])
++    assert "TestX.testmethod_one" in tm1_paths
++    assert "TestY.testmethod_one" in tm1_paths
++
++    # Derived param method preserves '.[' in id
++    assert by_name["testmethod_two[.[]"][0].getmodpath() == "TestY.testmethod_two[.[]"
++    # Multiple occurrences of '.[' inside id are preserved
++    assert by_name["test_many[.[.[x]"][0].getmodpath() == "test_many[.[.[x]"
++
++    # Module-included paths should end correctly
++    assert by_name["testmethod_two[.[]"][0].getmodpath(includemodule=True).endswith("test_inherit.TestY.testmethod_two[.[]")
++    assert by_name["test_many[.[.[x]"][0].getmodpath(includemodule=True).endswith("test_inherit.test_many[.[.[x]")
++
++    # stopatmodule=False should also end with full module + class/function path
++    s_a = by_name["testmethod_two[.[]"][0].getmodpath(stopatmodule=False)
++    s_b = by_name["test_many[.[.[x]"][0].getmodpath(stopatmodule=False)
++    assert s_a.endswith("test_inherit.TestY.testmethod_two[.[]")
++    assert s_b.endswith("test_inherit.test_many[.[.[x]")

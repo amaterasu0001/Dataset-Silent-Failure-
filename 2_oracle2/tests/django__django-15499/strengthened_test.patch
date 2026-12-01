@@ -1,0 +1,199 @@
+diff --git a/tests/migrations/test_optimizer_managers.py b/tests/migrations/test_optimizer_managers.py
+new file mode 100644
+index 0000000000..6412f69f5c
+--- /dev/null
++++ b/tests/migrations/test_optimizer_managers.py
+@@ -0,0 +1,193 @@
++from django.db import migrations, models
++from django.db.migrations.optimizer import MigrationOptimizer
++from django.db.migrations.serializer import serializer_factory
++from django.test import SimpleTestCase
++
++from .models import EmptyManager, UnicodeModel
++
++
++class OptimizerManagersTests(SimpleTestCase):
++    """
++    Tests for CreateModel + AlterModelManagers optimization and related edge cases.
++    """
++
++    def optimize(self, operations, app_label):
++        optimizer = MigrationOptimizer()
++        return optimizer.optimize(operations, app_label), optimizer._iterations
++
++    def serialize(self, value):
++        return serializer_factory(value).serialize()[0]
++
++    def assertOptimizesTo(
++        self, operations, expected, exact=None, less_than=None, app_label=None
++    ):
++        result, iterations = self.optimize(operations, app_label or "migrations")
++        result = [self.serialize(f) for f in result]
++        expected = [self.serialize(f) for f in expected]
++        self.assertEqual(expected, result)
++        if exact is not None and iterations != exact:
++            raise self.failureException(
++                "Optimization did not take exactly %s iterations (it took %s)"
++                % (exact, iterations)
++            )
++        if less_than is not None and iterations >= less_than:
++            raise self.failureException(
++                "Optimization did not take less than %s iterations (it took %s)"
++                % (less_than, iterations)
++            )
++
++    def assertDoesNotOptimize(self, operations, **kwargs):
++        self.assertOptimizesTo(operations, operations, **kwargs)
++
++    def test_create_alter_model_managers_basic(self):
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel("Foo", fields=[]),
++                migrations.AlterModelManagers(
++                    name="Foo",
++                    managers=[
++                        ("objects", models.Manager()),
++                        ("things", models.Manager()),
++                    ],
++                ),
++            ],
++            [
++                migrations.CreateModel(
++                    "Foo",
++                    fields=[],
++                    managers=[
++                        ("objects", models.Manager()),
++                        ("things", models.Manager()),
++                    ],
++                ),
++            ],
++        )
++
++    def test_create_with_existing_managers_overridden_by_alter(self):
++        initial_managers = [("objects", EmptyManager())]
++        new_managers = [("objs", models.Manager()), ("extra", models.Manager())]
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel("Foo", fields=[], managers=initial_managers),
++                migrations.AlterModelManagers(name="Foo", managers=new_managers),
++            ],
++            [
++                migrations.CreateModel(
++                    "Foo",
++                    fields=[],
++                    managers=new_managers,
++                ),
++            ],
++        )
++
++    def test_create_alter_model_managers_case_insensitive_name(self):
++        managers = [("objects", models.Manager())]
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel("Foo", fields=[]),
++                migrations.AlterModelManagers(name="fOO", managers=managers),
++            ],
++            [
++                migrations.CreateModel("Foo", fields=[], managers=managers),
++            ],
++        )
++
++    def test_create_alter_managers_then_rename(self):
++        managers = [("objects", EmptyManager())]
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    name="Foo",
++                    fields=[("name", models.CharField(max_length=10))],
++                    options={"verbose_name": "Foo"},
++                    bases=(UnicodeModel,),
++                ),
++                migrations.AlterModelManagers(name="Foo", managers=managers),
++                migrations.RenameModel("Foo", "Bar"),
++            ],
++            [
++                migrations.CreateModel(
++                    name="Bar",
++                    fields=[("name", models.CharField(max_length=10))],
++                    options={"verbose_name": "Foo"},
++                    bases=(UnicodeModel,),
++                    managers=managers,
++                ),
++            ],
++        )
++
++    def test_create_alter_managers_then_delete(self):
++        managers = [("objects", models.Manager())]
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel("Foo", fields=[]),
++                migrations.AlterModelManagers(name="Foo", managers=managers),
++                migrations.DeleteModel("Foo"),
++            ],
++            [],
++        )
++
++    def test_create_alter_managers_empty_list(self):
++        # AlterModelManagers with empty list should clear managers on the created model.
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    "Foo",
++                    fields=[],
++                    managers=[("objects", models.Manager())],
++                ),
++                migrations.AlterModelManagers(name="Foo", managers=[]),
++            ],
++            [
++                migrations.CreateModel("Foo", fields=[], managers=[]),
++            ],
++        )
++
++    def test_create_and_alter_managers_different_model_no_opt(self):
++        # Alter on a different model name should not affect the CreateModel.
++        self.assertDoesNotOptimize(
++            [
++                migrations.CreateModel("Foo", fields=[]),
++                migrations.AlterModelManagers(
++                    name="Bar",
++                    managers=[("objects", models.Manager())],
++                ),
++            ]
++        )
++
++    def test_create_multiple_alter_model_managers_keep_last(self):
++        managers1 = [("m1", models.Manager())]
++        managers2 = [("m2", models.Manager()), ("m3", models.Manager())]
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel("Foo", fields=[]),
++                migrations.AlterModelManagers(name="Foo", managers=managers1),
++                migrations.AlterModelManagers(name="Foo", managers=managers2),
++            ],
++            [
++                migrations.CreateModel("Foo", fields=[], managers=managers2),
++            ],
++        )
++
++    def test_preserve_fields_options_bases_when_altering_managers(self):
++        managers = [("objects", models.Manager())]
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    name="Foo",
++                    fields=[("title", models.CharField(max_length=255))],
++                    options={"verbose_name_plural": "Foos"},
++                    bases=(UnicodeModel,),
++                ),
++                migrations.AlterModelManagers(name="Foo", managers=managers),
++            ],
++            [
++                migrations.CreateModel(
++                    name="Foo",
++                    fields=[("title", models.CharField(max_length=255))],
++                    options={"verbose_name_plural": "Foos"},
++                    bases=(UnicodeModel,),
++                    managers=managers,
++                ),
++            ],
++        )

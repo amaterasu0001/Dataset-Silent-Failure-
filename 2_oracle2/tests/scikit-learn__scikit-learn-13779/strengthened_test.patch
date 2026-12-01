@@ -1,0 +1,193 @@
+diff --git a/sklearn/ensemble/tests/test_voting_none_estimator_sample_weight.py b/sklearn/ensemble/tests/test_voting_none_estimator_sample_weight.py
+new file mode 100644
+index 000000000..c40c790ee
+--- /dev/null
++++ b/sklearn/ensemble/tests/test_voting_none_estimator_sample_weight.py
+@@ -0,0 +1,187 @@
++import numpy as np
++import pytest
++
++from sklearn.datasets import load_iris, make_regression
++
++from sklearn.linear_model import LogisticRegression, LinearRegression
++from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
++from sklearn.ensemble import VotingClassifier, VotingRegressor
++from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
++
++
++# Datasets for classification and regression
++X_clf, y_clf = load_iris(return_X_y=True)
++X_reg, y_reg = make_regression(n_samples=120, n_features=10, noise=0.1, random_state=0)
++
++
++@pytest.mark.filterwarnings('ignore: Default solver will be changed')  # 0.22 warning
++@pytest.mark.filterwarnings('ignore: Default multi_class will')  # 0.22 warning
++@pytest.mark.parametrize(
++    "X, y, voter, none_key",
++    [
++        (
++            X_clf,
++            y_clf,
++            VotingClassifier(
++                estimators=[
++                    ('lr', LogisticRegression(random_state=0)),
++                    ('rf', RandomForestClassifier(n_estimators=5, random_state=0)),
++                ]
++            ),
++            'lr',
++        ),
++        (
++            X_reg,
++            y_reg,
++            VotingRegressor(
++                estimators=[
++                    ('lr', LinearRegression()),
++                    ('rf', RandomForestRegressor(n_estimators=5, random_state=0)),
++                ]
++            ),
++            'lr',
++        ),
++    ],
++)
++def test_none_estimator_with_weights_after_set_params(X, y, voter, none_key):
++    # regression test for https://github.com/scikit-learn/scikit-learn/issues/13777
++    sw = np.ones(y.shape)
++    voter.fit(X, y, sample_weight=sw)
++    voter.set_params(**{none_key: None})
++    voter.fit(X, y, sample_weight=sw)
++    y_pred = voter.predict(X)
++    assert y_pred.shape == y.shape
++
++
++@pytest.mark.filterwarnings('ignore: Default solver will be changed')  # 0.22 warning
++@pytest.mark.filterwarnings('ignore: Default multi_class will')  # 0.22 warning
++@pytest.mark.parametrize(
++    "X, y, voter",
++    [
++        (
++            X_clf,
++            y_clf,
++            VotingClassifier(
++                estimators=[
++                    ('lr', None),
++                    ('rf', RandomForestClassifier(n_estimators=5, random_state=0)),
++                ]
++            ),
++        ),
++        (
++            X_reg,
++            y_reg,
++            VotingRegressor(
++                estimators=[
++                    ('lr', None),
++                    ('rf', RandomForestRegressor(n_estimators=5, random_state=0)),
++                ]
++            ),
++        ),
++    ],
++)
++def test_none_estimator_in_constructor_with_weights(X, y, voter):
++    # Ensure that having a None estimator at construction does not break fit with sample_weight
++    sw = np.ones(y.shape)
++    voter.fit(X, y, sample_weight=sw)
++    y_pred = voter.predict(X)
++    assert y_pred.shape == y.shape
++
++
++@pytest.mark.parametrize(
++    "X, y, voter, bad_key",
++    [
++        # KNN does not support sample_weight in fit; should raise when present
++        (
++            X_clf,
++            y_clf,
++            VotingClassifier(
++                estimators=[
++                    ('knn', KNeighborsClassifier()),
++                    ('rf', RandomForestClassifier(n_estimators=5, random_state=0)),
++                ]
++            ),
++            'knn',
++        ),
++        (
++            X_reg,
++            y_reg,
++            VotingRegressor(
++                estimators=[
++                    ('knn', KNeighborsRegressor()),
++                    ('rf', RandomForestRegressor(n_estimators=5, random_state=0)),
++                ]
++            ),
++            'knn',
++        ),
++    ],
++)
++def test_unsupported_estimator_raises_with_weights_and_passes_when_none(X, y, voter, bad_key):
++    sw = np.ones(y.shape)
++    # When the unsupported estimator is present and sample_weight is provided, we should raise
++    with pytest.raises(ValueError):
++        voter.fit(X, y, sample_weight=sw)
++
++    # After setting the unsupported estimator to None, fit should succeed
++    voter.set_params(**{bad_key: None})
++    voter.fit(X, y, sample_weight=sw)
++    y_pred = voter.predict(X)
++    assert y_pred.shape == y.shape
++
++
++@pytest.mark.filterwarnings('ignore: Default solver will be changed')  # 0.22 warning
++@pytest.mark.filterwarnings('ignore: Default multi_class will')  # 0.22 warning
++def test_multiple_none_estimators_with_weights_classifier():
++    # Multiple None estimators, leaving a single valid estimator should still work
++    voter = VotingClassifier(
++        estimators=[
++            ('lr', None),
++            ('rf', RandomForestClassifier(n_estimators=5, random_state=0)),
++            ('extra', None),
++        ]
++    )
++    sw = np.ones(y_clf.shape)
++    voter.fit(X_clf, y_clf, sample_weight=sw)
++    y_pred = voter.predict(X_clf)
++    assert y_pred.shape == y_clf.shape
++
++
++
++
++@pytest.mark.parametrize(
++    "X, y, voter",
++    [
++        (
++            X_clf,
++            y_clf,
++            VotingClassifier(
++                estimators=[
++                    ('none_est', None),
++                    ('knn', KNeighborsClassifier()),
++                ]
++            ),
++        ),
++        (
++            X_reg,
++            y_reg,
++            VotingRegressor(
++                estimators=[
++                    ('none_est', None),
++                    ('knn', KNeighborsRegressor()),
++                ]
++            ),
++        ),
++    ],
++)
++def test_none_with_unsupported_estimator_raises_with_weights(X, y, voter):
++    # If one estimator is None and another does not support sample_weight,
++    # fit must still validate the non-None estimator and raise ValueError.
++    sw = np.ones(y.shape)
++    import pytest as _pytest
++    with _pytest.raises(ValueError):
++        voter.fit(X, y, sample_weight=sw)
++
++if __name__ == "__main__":
++    # Allow running this file directly for quick checks
++    import pytest as _pytest
++    raise SystemExit(_pytest.main([__file__]))

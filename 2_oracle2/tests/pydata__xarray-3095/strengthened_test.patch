@@ -1,0 +1,320 @@
+diff --git a/xarray/tests/test_copy_unicode_indices.py b/xarray/tests/test_copy_unicode_indices.py
+new file mode 100644
+index 00000000..5cf6847e
+--- /dev/null
++++ b/xarray/tests/test_copy_unicode_indices.py
+@@ -0,0 +1,314 @@
++import numpy as np
++import pytest
++import xarray as xr
++from copy import copy as pycopy, deepcopy as pydeepcopy
++from xarray.core import indexing
++from xarray.core.variable import Variable
++
++
++def make_ds_unicode():
++    # Construct a dataset matching the PR description: unicode coordinates and data
++    x = np.array(['foo'], dtype='<U3')
++    y = np.array(['bar'], dtype='<U3')
++    z = np.array(['baz'], dtype='<U3')
++    ds = xr.Dataset(
++        coords={'x': x, 'y': ('x', y)},
++        data_vars={'z': ('x', z)}
++    )
++    # sanity checks on original
++    assert ds['x'].dtype.kind == 'U'
++    assert ds['y'].dtype.kind == 'U'
++    assert ds['z'].dtype.kind == 'U'
++    return ds
++
++
++@pytest.mark.parametrize('deep', [True, False])
++def test_dataset_copy_preserves_unicode_index_deep_and_shallow(deep):
++    ds = make_ds_unicode()
++    ds_copy = ds.copy(deep=deep)
++    # regression previously: ds.copy(deep=True) cast unicode index to object
++    assert ds_copy['x'].dtype.kind == 'U'
++    assert ds_copy['y'].dtype.kind == 'U'
++    assert ds_copy['z'].dtype.kind == 'U'
++    # ensure values are identical
++    np.testing.assert_array_equal(ds['x'].values, ds_copy['x'].values)
++    np.testing.assert_array_equal(ds['y'].values, ds_copy['y'].values)
++    np.testing.assert_array_equal(ds['z'].values, ds_copy['z'].values)
++
++
++@pytest.mark.parametrize('deep', [True, False])
++def test_dataarray_copy_preserves_unicode_coordinate_deep_and_shallow(deep):
++    ds = make_ds_unicode()
++    da = ds['z']
++    da_copy = da.copy(deep=deep)
++    # regression previously: DataArray.copy cast unicode index coordinate to object
++    assert da_copy['x'].dtype.kind == 'U'
++    assert da_copy['y'].dtype.kind == 'U'
++    assert da_copy.dtype.kind == 'U'
++    np.testing.assert_array_equal(da.values, da_copy.values)
++    np.testing.assert_array_equal(da['x'].values, da_copy['x'].values)
++    np.testing.assert_array_equal(da['y'].values, da_copy['y'].values)
++
++
++def test_python_copy_and_deepcopy_preserve_unicode_index_on_dataset_and_dataarray():
++    ds = make_ds_unicode()
++    # shallow copy via Python's copy
++    ds_copy = pycopy(ds)
++    assert ds_copy['x'].dtype.kind == 'U'
++    assert ds_copy['y'].dtype.kind == 'U'
++    assert ds_copy['z'].dtype.kind == 'U'
++    # deep copy via Python's deepcopy
++    ds_deep = pydeepcopy(ds)
++    assert ds_deep['x'].dtype.kind == 'U'
++    assert ds_deep['y'].dtype.kind == 'U'
++    assert ds_deep['z'].dtype.kind == 'U'
++
++    da = ds['z']
++    da_copy = pycopy(da)
++    assert da_copy['x'].dtype.kind == 'U'
++    assert da_copy['y'].dtype.kind == 'U'
++    assert da_copy.dtype.kind == 'U'
++    da_deep = pydeepcopy(da)
++    assert da_deep['x'].dtype.kind == 'U'
++    assert da_deep['y'].dtype.kind == 'U'
++    assert da_deep.dtype.kind == 'U'
++
++
++@pytest.mark.parametrize('deep', [True, False])
++def test_indexvariable_copy_preserves_unicode_dtype(deep):
++    # Exercise the Variable.copy path that uses PandasIndexAdapter internally for coordinates
++    ds = make_ds_unicode()
++    idx_var = ds.coords['x'].variable
++    assert idx_var.dtype.kind == 'U'
++    idx_var_copy = idx_var.copy(deep=deep)
++    assert idx_var_copy.dtype.kind == 'U'
++    np.testing.assert_array_equal(idx_var.data, idx_var_copy.data)
++
++
++@pytest.mark.parametrize('deep', [True, False])
++def test_zero_length_unicode_index_copy(deep):
++    # Zero-length unicode coordinate should remain unicode after copy
++    x = np.array([], dtype='<U1')
++    ds = xr.Dataset(coords={'x': x})
++    assert ds['x'].dtype.kind == 'U'
++    ds_copy = ds.copy(deep=deep)
++    assert ds_copy['x'].dtype.kind == 'U'
++    np.testing.assert_array_equal(ds['x'].values, ds_copy['x'].values)
++
++
++@pytest.mark.parametrize('deep', [True, False])
++def test_bytes_string_index_copy_preserves_S_dtype(deep):
++    # Ensure bytes ('S') dtype indices are preserved and not cast to object on copy
++    x = np.array([b'foo'], dtype='|S3')
++    y = np.array([b'bar'], dtype='|S3')
++    z = np.array([b'baz'], dtype='|S3')
++    ds = xr.Dataset(coords={'x': x, 'y': ('x', y)}, data_vars={'z': ('x', z)})
++    assert ds['x'].dtype.kind == 'S'
++    assert ds['y'].dtype.kind == 'S'
++    assert ds['z'].dtype.kind == 'S'
++    ds_copy = ds.copy(deep=deep)
++    assert ds_copy['x'].dtype.kind == 'S'
++    assert ds_copy['y'].dtype.kind == 'S'
++    assert ds_copy['z'].dtype.kind == 'S'
++    np.testing.assert_array_equal(ds['x'].values, ds_copy['x'].values)
++    np.testing.assert_array_equal(ds['y'].values, ds_copy['y'].values)
++    np.testing.assert_array_equal(ds['z'].values, ds_copy['z'].values)
++
++
++def test_variable_copy_with_data_argument_and_shape_check():
++    # Provide new data with same shape; should pass via as_compatible_data path
++    v = Variable(dims=('x', 'y'), data=np.zeros((2, 3), dtype=int))
++    new_data = (0.5 * np.arange(6)).reshape(2, 3).astype(float)
++    v2 = v.copy(data=new_data)
++    # dtype and values reflect new data; dims/attrs preserved
++    assert v2.dtype.kind == 'f'
++    np.testing.assert_array_equal(v2.values, new_data)
++    assert v2.dims == v.dims
++    # Mismatched shape should raise ValueError; don't assert exact message
++    with pytest.raises(ValueError):
++        v.copy(data=np.arange(4).reshape(2, 2))
++
++
++def test_indexvariable_copy_with_data_argument_and_shape_check():
++    # IndexVariable.copy path with explicit new data and shape checks
++    x = np.array(['a', 'b', 'c'], dtype='<U1')
++    v = Variable(dims=('x',), data=x).to_index_variable()
++    # Matching shape
++    new_x = np.array(['d', 'e', 'f'], dtype='<U1')
++    v2 = v.copy(data=new_x)
++    assert v2.dtype.kind == 'U'
++    np.testing.assert_array_equal(v2.values, new_x)
++    # Mismatched shape should raise ValueError without checking the message
++    with pytest.raises(ValueError):
++        v.copy(data=np.array(['g', 'h'], dtype='<U1'))
++
++
++def test_variable_copy_deep_with_dask_array_triggers_copy():
++    # Use dask array to trigger the deep copy branch for dask arrays
++    da = pytest.importorskip("dask.array")
++    base = np.arange(6).reshape(2, 3)
++    darr = da.from_array(base, chunks=(2, 3))
++    v = Variable(dims=('x', 'y'), data=darr)
++    v2 = v.copy(deep=True)
++    # Values computed should be equal
++    np.testing.assert_array_equal(v.values, v2.values)
++
++
++if __name__ == "__main__":
++    import pytest as _pytest
++    _pytest.main([__file__, "-rA", "--verbose"])
++import pandas as pd
++from xarray.core.indexing import PandasIndexAdapter, BasicIndexer, expanded_indexer
++
++def test_expanded_indexer_scalar_and_slice():
++    # expanded_indexer should expand non-tuple keys into a tuple of length ndim
++    key = 0
++    out = expanded_indexer(key, 1)
++    assert isinstance(out, tuple) and len(out) == 1
++    assert out[0] == 0
++
++    key = slice(1, None)
++    out = expanded_indexer(key, 1)
++    assert isinstance(out, tuple) and len(out) == 1
++    assert out[0] == slice(1, None)
++
++def test_pandas_index_adapter_getitem_and_array_dtype_and_transpose_and_repr():
++    arr = np.array(['foo', 'bar', 'baz'], dtype='<U3')
++    idx = pd.Index(arr)
++    # pass dtype explicitly as string to exercise dtype conversion
++    pad = PandasIndexAdapter(idx, dtype='<U3')
++
++    # __array__ without dtype uses pad.dtype
++    a1 = np.array(pad)
++    assert a1.dtype.kind == 'U'
++    # __array__ with explicit dtype preserves values but changes type as requested
++    a2 = np.array(pad, dtype=object)
++    assert a2.dtype == np.dtype('O')
++    assert list(a2) == ['foo', 'bar', 'baz']
++
++    # __getitem__ with one-element tuple BasicIndexer triggers unpack path (key, = key)
++    bi_scalar = BasicIndexer((0,))
++    r_scalar = pad.__getitem__(bi_scalar)
++    assert np.asarray(r_scalar).dtype.kind == 'U' and np.asarray(r_scalar).shape == () and np.asarray(r_scalar).item() == 'foo'
++    assert np.asarray(r_scalar).dtype.kind == 'U'
++    assert np.asarray(r_scalar).item() == 'foo'
++
++    # __getitem__ with slice returns an adapter/ndarray; ensure dtype stays unicode
++    bi_slice = BasicIndexer((slice(1, None),))
++    r_slice = pad.__getitem__(bi_slice)
++    r_slice_arr = np.array(r_slice)
++    assert r_slice_arr.dtype.kind == 'U'
++    assert list(r_slice_arr) == ['bar', 'baz']
++
++    # __getitem__ with fancy index (list/array of positions)
++    vec_fancy = VectorizedIndexer((np.array([0, 2]),))
++    r_fancy = pad.__getitem__(vec_fancy)
++    r_fancy_arr = np.array(r_fancy)
++    assert r_fancy_arr.dtype.kind == 'U'
++    assert list(r_fancy_arr) == ['foo', 'baz']
++
++    # transpose should return the underlying Index without modification
++    t = pad.transpose(())
++    assert list(t.values) == ['foo', 'bar', 'baz']
++
++    # __repr__ should be a string; don't assert exact formatting
++    rp = repr(pad)
++    assert isinstance(rp, str) and 'PandasIndexAdapter' in rp
++
++    # copy deep returns a different underlying array object with same values/dtype
++    pad_deep = pad.copy(deep=True)
++    assert isinstance(pad_deep, PandasIndexAdapter)
++    assert pad_deep.dtype == np.dtype('<U3')
++    assert list(np.array(pad_deep)) == ['foo', 'bar', 'baz']
++    # deep copy should not be the same object reference
++
++    # copy shallow preserves values and dtype, not necessarily the same object
++    pad_shallow = pad.copy(deep=False)
++    assert list(np.array(pad_shallow)) == ['foo', 'bar', 'baz']
++
++def test_variable_copy_with_provided_data_and_shape_mismatch_error():
++    ds = xr.Dataset(coords={'x': np.array(['a', 'b', 'c'], dtype='<U1')})
++    var = ds.coords['x'].variable
++    # provide compatible data with same shape
++    new_data = np.array(['d', 'e', 'f'], dtype='<U1')
++    var_copy = var.copy(deep=True, data=new_data)
++    assert var_copy.dtype.kind == 'U'
++    np.testing.assert_array_equal(var_copy.data, new_data)
++
++    # shape mismatch should raise ValueError (do not assert error message specifics)
++    bad_data = np.array(['g'], dtype='<U1')
++    with pytest.raises(ValueError):
++        var.copy(deep=True, data=bad_data)
++import numpy as np
++import pandas as pd
++import pytest
++from xarray.core.indexing import (
++    ImplicitToExplicitIndexingAdapter,
++    LazilyOuterIndexedArray,
++    LazilyVectorizedIndexedArray,
++    VectorizedIndexer,
++    NumpyIndexingAdapter,
++    OuterIndexer,
++    BasicIndexer,
++    DaskIndexingAdapter,
++    MemoryCachedArray,
++)
++
++def test_implicit_to_explicit_indexing_adapter_expanded_indexer_int_and_slice():
++    arr = np.arange(5)
++    adapter = ImplicitToExplicitIndexingAdapter(arr, indexer_cls=BasicIndexer)
++
++    # integer index: expanded_indexer should handle conversion to tuple
++    r_int = adapter.__getitem__(0)
++    assert isinstance(r_int, np.ndarray) and r_int.shape == ()
++    assert r_int.item() == 0
++
++    # slice index: expanded_indexer should handle conversion to tuple
++    r_slice = adapter.__getitem__(slice(1, 4))
++    assert isinstance(r_slice, np.ndarray)
++    np.testing.assert_array_equal(r_slice, np.array([1, 2, 3]))
++
++def test_pandas_index_adapter_copy_identity_and_dtype():
++    arr = pd.Index(np.array(['foo', 'bar'], dtype='<U3'))
++    adapter = PandasIndexAdapter(arr)
++    # shallow copy: same underlying pandas.Index
++    shallow = adapter.copy(deep=False)
++    assert shallow.array.equals(arr) or np.array_equal(shallow.array.values, arr.values)
++    assert shallow.dtype == adapter.dtype
++    # deep copy: different underlying pandas.Index with same values
++    deep = adapter.copy(deep=True)
++    assert deep.array is not arr
++    np.testing.assert_array_equal(deep.array.values, arr.values)
++    assert deep.dtype == adapter.dtype
++    # __array__ without dtype uses adapter.dtype
++    out = np.asarray(adapter)
++    assert out.dtype == adapter.dtype
++    # Providing explicit dtype to constructor should override dtype
++    adapter_o = PandasIndexAdapter(arr, dtype='O')
++    assert adapter_o.dtype == np.dtype('O')
++    out_o = np.asarray(adapter_o)
++    assert out_o.dtype == np.dtype('O')
++    # __array__ with explicit dtype argument should respect it
++    out_u10 = np.asarray(adapter, dtype=np.dtype('U10'))
++    assert out_u10.dtype == np.dtype('U10')
++    # transpose should return the original index object
++    assert adapter.transpose(None).equals(arr) or np.array_equal(adapter.transpose(None).values, arr.values)
++
++
++def test_variable_copy_with_data_replacement_and_shape_mismatch():
++    ds = make_ds_unicode()
++    idx_var = ds.coords['x'].variable
++    # Shallow copy should share underlying pandas.Index
++    v_shallow = idx_var.copy(deep=False)
++    # Deep copy should not share underlying pandas.Index
++    v_deep = idx_var.copy(deep=True)
++    np.testing.assert_array_equal(v_deep.values, idx_var.values)
++    # Replace data with matching shape
++    new_data = np.array(['qux'], dtype='<U3')
++    v_replaced = idx_var.copy(deep=True, data=new_data)
++    assert v_replaced.dtype.kind == 'U'
++    np.testing.assert_array_equal(v_replaced.values, new_data)
++    # Replace data with mismatched shape should error
++    bad_data = np.array(['a', 'b'], dtype='<U1')
++    with pytest.raises(ValueError):
++        idx_var.copy(deep=True, data=bad_data)

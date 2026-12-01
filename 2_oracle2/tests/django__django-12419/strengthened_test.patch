@@ -1,0 +1,164 @@
+diff --git a/tests/new_tests/test_secure_referrer_policy.py b/tests/new_tests/test_secure_referrer_policy.py
+new file mode 100644
+index 0000000000..85df285116
+--- /dev/null
++++ b/tests/new_tests/test_secure_referrer_policy.py
+@@ -0,0 +1,158 @@
++import os
++import shutil
++import tempfile
++
++from django import conf
++from django.http import HttpResponse
++from django.test import RequestFactory, SimpleTestCase
++from django.test.utils import extend_sys_path, override_settings
++
++
++class TestDefaultProjectTemplateReferrerPolicy(SimpleTestCase):
++    def setUp(self):
++        self.temp_dir = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp_dir.cleanup)
++        template_settings_py = os.path.join(
++            os.path.dirname(conf.__file__),
++            'project_template',
++            'project_name',
++            'settings.py-tpl',
++        )
++        test_settings_py = os.path.join(self.temp_dir.name, 'test_settings.py')
++        shutil.copyfile(template_settings_py, test_settings_py)
++
++    def test_middleware_headers_include_referrer_policy_same_origin(self):
++        """
++        Ensure headers sent by the default MIDDLEWARE include secure defaults.
++        Specifically, Referrer-Policy should default to "same-origin".
++        """
++        with extend_sys_path(self.temp_dir.name):
++            from test_settings import MIDDLEWARE
++
++        with self.settings(
++            MIDDLEWARE=MIDDLEWARE,
++            ROOT_URLCONF='project_template.urls',
++        ):
++            response = self.client.get('/empty/')
++            headers = sorted(response.serialize_headers().split(b'\r\n'))
++            # Confirm the Referrer-Policy default is present and correct.
++            self.assertIn(b'Referrer-Policy: same-origin', headers)
++            # Also confirm other important headers remain unchanged.
++            self.assertIn(b'Content-Length: 0', headers)
++            self.assertIn(b'Content-Type: text/html; charset=utf-8', headers)
++            self.assertIn(b'X-Content-Type-Options: nosniff', headers)
++            self.assertIn(b'X-Frame-Options: DENY', headers)
++
++
++class SecurityMiddlewareReferrerPolicyTests(SimpleTestCase):
++    @property
++    def middleware(self):
++        from django.middleware.security import SecurityMiddleware
++        return SecurityMiddleware()
++
++    @property
++    def secure_request_kwargs(self):
++        return {"wsgi.url_scheme": "https"}
++
++    request = RequestFactory()
++
++    def response(self, *args, headers=None, **kwargs):
++        resp = HttpResponse(*args, **kwargs)
++        if headers:
++            for k, v in headers.items():
++                resp[k] = v
++        return resp
++
++    def process_response(self, *args, secure=False, request=None, **kwargs):
++        request_kwargs = {}
++        if secure:
++            request_kwargs.update(self.secure_request_kwargs)
++        if request is None:
++            request = self.request.get("/some/url", **request_kwargs)
++        ret = self.middleware.process_request(request)
++        if ret:
++            return ret
++        return self.middleware.process_response(
++            request, self.response(*args, **kwargs)
++        )
++
++    def test_default_same_origin_header_added_insecure(self):
++        """
++        With default settings, SecurityMiddleware adds Referrer-Policy: same-origin
++        even on insecure requests (as policy does not depend on HTTPS).
++        """
++        resp = self.process_response(secure=False)
++        self.assertIn('Referrer-Policy', resp)
++        self.assertEqual(resp['Referrer-Policy'], 'same-origin')
++
++    def test_default_same_origin_header_added_secure(self):
++        """
++        With default settings, SecurityMiddleware adds Referrer-Policy: same-origin
++        on secure requests as well.
++        """
++        resp = self.process_response(secure=True)
++        self.assertIn('Referrer-Policy', resp)
++        self.assertEqual(resp['Referrer-Policy'], 'same-origin')
++
++    @override_settings(SECURE_REFERRER_POLICY=None)
++    def test_referrer_policy_none_disables_header(self):
++        """
++        With SECURE_REFERRER_POLICY=None, the middleware does not add a header.
++        """
++        resp = self.process_response()
++        self.assertNotIn('Referrer-Policy', resp)
++
++    def test_referrer_policy_string_single_value(self):
++        """
++        A single string value is used directly.
++        """
++        with override_settings(SECURE_REFERRER_POLICY='strict-origin'):
++            resp = self.process_response()
++            self.assertIn('Referrer-Policy', resp)
++            self.assertEqual(resp['Referrer-Policy'], 'strict-origin')
++
++    def test_referrer_policy_string_multiple_values_trimmed(self):
++        """
++        Comma-separated string values are trimmed and joined without spaces.
++        """
++        cases = [
++            ('strict-origin,origin', 'strict-origin,origin'),
++            ('strict-origin, origin', 'strict-origin,origin'),
++            ('  strict-origin  ,   origin  ', 'strict-origin,origin'),
++        ]
++        for value, expected in cases:
++            with self.subTest(value=value), override_settings(SECURE_REFERRER_POLICY=value):
++                resp = self.process_response()
++                self.assertEqual(resp['Referrer-Policy'], expected)
++
++    def test_referrer_policy_iterable_values(self):
++        """
++        Iterable values (list/tuple) are joined with commas preserving order.
++        """
++        cases = [
++            (['strict-origin', 'origin'], 'strict-origin,origin'),
++            (('unsafe-url', 'no-referrer'), 'unsafe-url,no-referrer'),
++        ]
++        for value, expected in cases:
++            with self.subTest(value=value), override_settings(SECURE_REFERRER_POLICY=value):
++                resp = self.process_response()
++                self.assertEqual(resp['Referrer-Policy'], expected)
++
++    def test_referrer_policy_does_not_override_existing_header(self):
++        """
++        The middleware uses setdefault, so it must not override an existing header.
++        """
++        with override_settings(SECURE_REFERRER_POLICY='strict-origin'):
++            resp = self.process_response(headers={'Referrer-Policy': 'unsafe-url'})
++            self.assertEqual(resp['Referrer-Policy'], 'unsafe-url')
++    def test_referrer_policy_header_present_on_non_get_methods(self):
++        """
++        Referrer-Policy header must be set for non-GET methods as well.
++        This ensures the middleware applies the policy universally.
++        """
++        for method in ('post', 'head'):
++            with self.subTest(method=method):
++                req = getattr(self.request, method)("/some/url")
++                resp = self.process_response(request=req)
++                self.assertIn('Referrer-Policy', resp)
++                self.assertEqual(resp['Referrer-Policy'], 'same-origin')

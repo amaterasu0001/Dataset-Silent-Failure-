@@ -1,0 +1,217 @@
+diff --git a/tests/admin_widgets/test_m2m_widget_override.py b/tests/admin_widgets/test_m2m_widget_override.py
+new file mode 100644
+index 0000000000..839b2ab79c
+--- /dev/null
++++ b/tests/admin_widgets/test_m2m_widget_override.py
+@@ -0,0 +1,211 @@
++from django import forms
++from django.contrib import admin
++from django.contrib.admin import widgets
++from django.db.models import ManyToManyField
++from django.test import TestCase
++
++from .models import Band
++
++
++def unwrap_widget(field_or_widget):
++    """
++    Unwrap RelatedFieldWidgetWrapper to get the underlying widget, if present.
++    Accepts a BoundField or widget.
++    """
++    w = getattr(field_or_widget, 'widget', field_or_widget)
++    if isinstance(w, widgets.RelatedFieldWidgetWrapper):
++        return w.widget
++    return w
++
++
++class ExplicitWidgetOverrideInFormfieldForManyToManyTests(TestCase):
++    """
++    Tests that an explicitly provided 'widget' kwarg in formfield_for_manytomany()
++    takes precedence over ModelAdmin's default selections from
++    autocomplete_fields, raw_id_fields, filter_vertical, and filter_horizontal.
++    """
++
++    def test_explicit_widget_overrides_filter_vertical(self):
++        class BandAdmin(admin.ModelAdmin):
++            filter_vertical = ['members']
++
++            def formfield_for_manytomany(self, db_field, request, **kwargs):
++                if db_field.name == 'members':
++                    kwargs['widget'] = forms.CheckboxSelectMultiple
++                return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        self.assertIsInstance(w, forms.CheckboxSelectMultiple)
++
++    def test_explicit_widget_overrides_filter_horizontal(self):
++        class BandAdmin(admin.ModelAdmin):
++            filter_horizontal = ['members']
++
++            def formfield_for_manytomany(self, db_field, request, **kwargs):
++                if db_field.name == 'members':
++                    kwargs['widget'] = forms.CheckboxSelectMultiple
++                return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        self.assertIsInstance(w, forms.CheckboxSelectMultiple)
++
++    def test_explicit_widget_overrides_raw_id_fields(self):
++        class BandAdmin(admin.ModelAdmin):
++            raw_id_fields = ['members']
++
++            def formfield_for_manytomany(self, db_field, request, **kwargs):
++                if db_field.name == 'members':
++                    kwargs['widget'] = forms.SelectMultiple
++                return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        self.assertIsInstance(w, forms.SelectMultiple)
++
++    def test_explicit_widget_overrides_autocomplete_fields(self):
++        class BandAdmin(admin.ModelAdmin):
++            autocomplete_fields = ['members']
++
++            def formfield_for_manytomany(self, db_field, request, **kwargs):
++                if db_field.name == 'members':
++                    kwargs['widget'] = forms.SelectMultiple
++                return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        self.assertIsInstance(w, forms.SelectMultiple)
++
++    def test_explicit_widget_instance_preserved_and_attrs_kept(self):
++        class BandAdmin(admin.ModelAdmin):
++            filter_vertical = ['members']
++
++            def formfield_for_manytomany(self, db_field, request, **kwargs):
++                if db_field.name == 'members':
++                    kwargs['widget'] = forms.SelectMultiple(attrs={'size': 7})
++                return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        self.assertIsInstance(w, forms.SelectMultiple)
++        self.assertEqual(w.attrs.get('size'), 7)
++
++    def _test_explicit_widget_for_self_referential_m2m(self):
++        # Band.featuring is a self-referential ManyToManyField.
++        class BandAdmin(admin.ModelAdmin):
++            filter_horizontal = ['featuring']
++
++            def formfield_for_manytomany(self, db_field, request, **kwargs):
++                if db_field.name == 'featuring':
++                    kwargs['widget'] = forms.CheckboxSelectMultiple
++                return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('featuring'), request=None)
++        w = unwrap_widget(ff)
++        self.assertIsInstance(w, forms.CheckboxSelectMultiple)
++
++    def test_default_behavior_without_explicit_widget_filter_vertical(self):
++        # Control: without explicit widget, filter_vertical should use FilteredSelectMultiple.
++        class BandAdmin(admin.ModelAdmin):
++            filter_vertical = ['members']
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        self.assertIsInstance(w, widgets.FilteredSelectMultiple)
++
++    def test_default_behavior_without_explicit_widget_raw_id_fields(self):
++        class BandAdmin(admin.ModelAdmin):
++            raw_id_fields = ['members']
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        self.assertIsInstance(w, widgets.ManyToManyRawIdWidget)
++
++    def test_default_behavior_without_explicit_widget_autocomplete_fields(self):
++        class BandAdmin(admin.ModelAdmin):
++            autocomplete_fields = ['members']
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        from django.contrib.admin.widgets import AutocompleteSelectMultiple
++        self.assertIsInstance(w, AutocompleteSelectMultiple)
++
++
++class FormfieldOverridesManyToManyWidgetTests(TestCase):
++    """
++    The autocomplete_fields, raw_id_fields, filter_vertical, and filter_horizontal
++    widgets for ManyToManyFields may be overridden by specifying a widget in
++    formfield_overrides. This mirrors and extends the original test patch.
++    """
++
++    def test_formfield_overrides_m2m_filter_widget_vertical(self):
++        class BandAdmin(admin.ModelAdmin):
++            filter_vertical = ['members']
++            formfield_overrides = {
++                ManyToManyField: {'widget': forms.CheckboxSelectMultiple},
++            }
++        ma = BandAdmin(Band, admin.site)
++        field = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(field)
++        self.assertIsInstance(w, forms.CheckboxSelectMultiple)
++
++    def test_formfield_overrides_m2m_filter_widget_horizontal(self):
++        class BandAdmin(admin.ModelAdmin):
++            filter_horizontal = ['members']
++            formfield_overrides = {
++                ManyToManyField: {'widget': forms.CheckboxSelectMultiple},
++            }
++        ma = BandAdmin(Band, admin.site)
++        field = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(field)
++        self.assertIsInstance(w, forms.CheckboxSelectMultiple)
++
++    def test_formfield_overrides_m2m_raw_id_widget(self):
++        class BandAdmin(admin.ModelAdmin):
++            raw_id_fields = ['members']
++            formfield_overrides = {
++                ManyToManyField: {'widget': forms.SelectMultiple},
++            }
++        ma = BandAdmin(Band, admin.site)
++        field = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(field)
++        self.assertIsInstance(w, forms.SelectMultiple)
++
++    def test_formfield_overrides_m2m_autocomplete_widget(self):
++        class BandAdmin(admin.ModelAdmin):
++            autocomplete_fields = ['members']
++            formfield_overrides = {
++                ManyToManyField: {'widget': forms.CheckboxSelectMultiple},
++            }
++        ma = BandAdmin(Band, admin.site)
++        field = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(field)
++        self.assertIsInstance(w, forms.CheckboxSelectMultiple)
++class ExplicitNoneWidgetOverrideTests(TestCase):
++    def test_none_widget_prevents_admin_override_filter_vertical(self):
++        class BandAdmin(admin.ModelAdmin):
++            filter_vertical = ['members']
++
++            def formfield_for_manytomany(self, db_field, request, **kwargs):
++                if db_field.name == 'members':
++                    # Explicitly pass a falsy widget value. Gold patch should
++                    # respect the presence of the 'widget' key and not override.
++                    kwargs['widget'] = None
++                return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++        ma = BandAdmin(Band, admin.site)
++        ff = ma.formfield_for_dbfield(Band._meta.get_field('members'), request=None)
++        w = unwrap_widget(ff)
++        # Expect default SelectMultiple, not the admin's FilteredSelectMultiple.
++        self.assertIsInstance(w, forms.SelectMultiple)
++        self.assertNotIsInstance(w, widgets.FilteredSelectMultiple)

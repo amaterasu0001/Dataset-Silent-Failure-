@@ -1,0 +1,207 @@
+diff --git a/tests/auth_tests/test_usercreation_m2m.py b/tests/auth_tests/test_usercreation_m2m.py
+new file mode 100644
+index 0000000000..d25a62c121
+--- /dev/null
++++ b/tests/auth_tests/test_usercreation_m2m.py
+@@ -0,0 +1,201 @@
++from django.test import TestCase, override_settings
++from django.contrib.auth.forms import UserCreationForm
++from .models import CustomUserWithM2M, CustomUserWithM2MThrough, Organization
++
++
++class UserCreationFormM2MTests(TestCase):
++    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserWithM2M")
++    def test_commit_true_saves_single_org(self):
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = CustomUserWithM2M
++                fields = UserCreationForm.Meta.fields + ("orgs",)
++
++        org = Organization.objects.create(name="Org A")
++        data = {
++            "username": "user1",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "orgs": [str(org.pk)],
++        }
++        form = CustomUserCreationForm(data)
++        self.assertTrue(form.is_valid())
++        user = form.save(commit=True)
++        self.assertSequenceEqual(list(user.orgs.all()), [org])
++
++    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserWithM2M")
++    def test_commit_true_saves_multiple_orgs(self):
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = CustomUserWithM2M
++                fields = UserCreationForm.Meta.fields + ("orgs",)
++
++        org1 = Organization.objects.create(name="Org 1")
++        org2 = Organization.objects.create(name="Org 2")
++        data = {
++            "username": "user2",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "orgs": [str(org1.pk), str(org2.pk)],
++        }
++        form = CustomUserCreationForm(data)
++        self.assertTrue(form.is_valid())
++        user = form.save(commit=True)
++        self.assertEqual(set(user.orgs.values_list("id", flat=True)), {org1.id, org2.id})
++
++    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserWithM2M")
++    def test_commit_false_requires_manual_save_m2m(self):
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = CustomUserWithM2M
++                fields = UserCreationForm.Meta.fields + ("orgs",)
++
++        org = Organization.objects.create(name="Org B")
++        data = {
++            "username": "user3",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "orgs": [str(org.pk)],
++        }
++        form = CustomUserCreationForm(data)
++        self.assertTrue(form.is_valid())
++        user = form.save(commit=False)
++        # Not saved yet, so no org membership.
++        self.assertFalse(user.pk)
++        with self.assertRaises(ValueError):
++            user.orgs.count()
++        # Save user, then apply m2m.
++        user.save()
++        # save_m2m should be available and add the relation.
++        self.assertTrue(hasattr(form, "save_m2m"))
++        form.save_m2m()
++        self.assertSequenceEqual(list(user.orgs.all()), [org])
++
++    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserWithM2M")
++    def test_duplicate_org_ids_do_not_create_duplicate_memberships(self):
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = CustomUserWithM2M
++                fields = UserCreationForm.Meta.fields + ("orgs",)
++
++        org = Organization.objects.create(name="Org C")
++        data = {
++            "username": "user4",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "orgs": [str(org.pk), str(org.pk)],  # duplicate submission
++        }
++        form = CustomUserCreationForm(data)
++        self.assertTrue(form.is_valid())
++        user = form.save(commit=True)
++        self.assertEqual(user.orgs.count(), 1)
++        self.assertSequenceEqual(list(user.orgs.all()), [org])
++
++    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserWithM2MThrough")
++    def test_commit_true_with_through_model_saves_membership(self):
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = CustomUserWithM2MThrough
++                fields = UserCreationForm.Meta.fields + ("orgs",)
++
++        org1 = Organization.objects.create(name="Org T1")
++        org2 = Organization.objects.create(name="Org T2")
++        data = {
++            "username": "user5",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "orgs": [str(org1.pk), str(org2.pk)],
++        }
++        form = CustomUserCreationForm(data)
++        self.assertTrue(form.is_valid())
++        user = form.save(commit=True)
++        self.assertEqual(set(user.orgs.values_list("id", flat=True)), {org1.id, org2.id})
++
++    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserWithM2MThrough")
++    def test_commit_false_with_through_model_requires_manual_save_m2m(self):
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = CustomUserWithM2MThrough
++                fields = UserCreationForm.Meta.fields + ("orgs",)
++
++        org = Organization.objects.create(name="Org T3")
++        data = {
++            "username": "user6",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "orgs": [str(org.pk)],
++        }
++        form = CustomUserCreationForm(data)
++        self.assertTrue(form.is_valid())
++        user = form.save(commit=False)
++        self.assertFalse(user.pk)
++        with self.assertRaises(ValueError):
++            user.orgs.count()
++        user.save()
++        self.assertTrue(hasattr(form, "save_m2m"))
++        form.save_m2m()
++        self.assertSequenceEqual(list(user.orgs.all()), [org])
++
++    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserWithM2M")
++    def test_invalid_org_id_makes_form_invalid(self):
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = CustomUserWithM2M
++                fields = UserCreationForm.Meta.fields + ("orgs",)
++
++        # No organizations created; use a non-existent PK.
++        data = {
++            "username": "user7",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "orgs": ["9999"],
++        }
++        form = CustomUserCreationForm(data)
++        self.assertFalse(form.is_valid())
++        self.assertIn("orgs", form.errors)
++
++    @override_settings(AUTH_USER_MODEL="auth_tests.CustomUserWithM2M")
++    def test_optional_orgs_field_allows_empty_selection(self):
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = CustomUserWithM2M
++                fields = UserCreationForm.Meta.fields + ("orgs",)
++
++            # Make orgs optional in the form to test empty selection path.
++            def __init__(self, *args, **kwargs):
++                super().__init__(*args, **kwargs)
++                self.fields["orgs"].required = False
++
++        data = {
++            "username": "user8",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "orgs": [],
++        }
++        form = CustomUserCreationForm(data)
++        self.assertTrue(form.is_valid())
++        user = form.save(commit=True)
++        self.assertEqual(user.orgs.count(), 0)
++
++
++    def test_commit_true_saves_groups_membership(self):
++        # Ensure that ManyToMany fields with names other than "orgs" are saved.
++        from django.contrib.auth.models import Group, User
++        from .models import ExtensionUser
++
++        class CustomUserCreationForm(UserCreationForm):
++            class Meta(UserCreationForm.Meta):
++                model = User
++                fields = UserCreationForm.Meta.fields + ("groups",)
++
++        group = Group.objects.create(name="Group A")
++        data = {
++            "username": "user_groups1",
++            "password1": "pass12345",
++            "password2": "pass12345",
++            "groups": [str(group.pk)],
++        }
++        form = CustomUserCreationForm(data)
++        self.assertTrue(form.is_valid())
++        user = form.save(commit=True)
++        self.assertSequenceEqual(list(user.groups.all()), [group])

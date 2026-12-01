@@ -1,0 +1,251 @@
+diff --git a/tests/test_lognorm_additional_paths.py b/tests/test_lognorm_additional_paths.py
+new file mode 100644
+index 000000000..2b11503e3
+--- /dev/null
++++ b/tests/test_lognorm_additional_paths.py
+@@ -0,0 +1,52 @@
++import numpy as np
++import pytest
++
++import matplotlib
++matplotlib.use("agg")
++import matplotlib.pyplot as plt
++from matplotlib import colors
++
++def draw_ok(fig):
++    fig.canvas.draw()
++
++def test_all_masked_array_sets_min_max_and_draws():
++    # Fully masked 2D array triggers a_min is masked -> sets a_min/a_max to int32(0/1)
++    data = np.ma.masked_all((5, 7), dtype=np.float32)
++    fig, ax = plt.subplots()
++    ax.imshow(data, norm=colors.LogNorm(vmin=1, vmax=10), cmap="viridis")
++    draw_ok(fig)
++
++@pytest.mark.parametrize(
++    "dtype,low,high",
++    [
++        (np.uint16, 0, 100),          # small range -> scaled_dtype float32
++        (np.uint32, 0, 2**31),        # huge range -> scaled_dtype float64
++    ],
++)
++def test_integer_dynamic_range_scaled_dtype(dtype, low, high):
++    data = np.zeros((8, 8), dtype=dtype)
++    data[0:4, :] = high
++    data[4:, :] = low
++    fig, ax = plt.subplots()
++    # Use Normalize to avoid LogNorm constraints; exercise integer scaling path.
++    ax.imshow(data, norm=colors.Normalize(vmin=low, vmax=high), cmap="viridis")
++    draw_ok(fig)
++
++def test_vrange_clipping_updates_min_max_and_applies_norm():
++    # Construct wide-range data and clip via Normalize vmin/vmax to exercise min/max updates.
++    data = np.linspace(-1e3, 1e9, 100, dtype=np.float64).reshape(10, 10)
++    fig, ax = plt.subplots()
++    ax.imshow(data, norm=colors.Normalize(vmin=0.0, vmax=1e6), cmap="viridis")
++    draw_ok(fig)
++
++def test_rgb_to_rgba_conversion_path():
++    # 3-channel RGB input should be converted to RGBA.
++    rgb = np.zeros((12, 13, 3), dtype=np.uint8)
++    rgb[..., 0] = 255  # red channel
++    fig, ax = plt.subplots()
++    ax.imshow(rgb, interpolation="nearest")
++    draw_ok(fig)
++
++if __name__ == "__main__":
++    import pytest as _pytest
++    raise SystemExit(_pytest.main([__file__, "-q"]))
+diff --git a/tests/test_lognorm_eps_guard.py b/tests/test_lognorm_eps_guard.py
+new file mode 100644
+index 000000000..2f63868bc
+--- /dev/null
++++ b/tests/test_lognorm_eps_guard.py
+@@ -0,0 +1,186 @@
++import numpy as np
++import pytest
++
++import matplotlib
++matplotlib.use("agg")
++import matplotlib.pyplot as plt
++from matplotlib import colors
++
++def make_data(fill_value, dtype, vmax):
++    data = np.full((8, 8), fill_value, dtype=dtype)
++    data[0:3, :] = dtype(vmax)
++    return data
++
++@pytest.mark.parametrize("fill_value", [-1.0, 0.0, 1.0])
++@pytest.mark.parametrize("dtype", [np.float32, np.float64])
++@pytest.mark.parametrize("vmax", [1e3, 1e20])
++@pytest.mark.parametrize("vmin", [0.0, 1.0])
++def test_imshow_lognorm_huge_range_no_error(fill_value, dtype, vmax, vmin):
++    if vmin >= vmax:
++        pytest.skip("Invalid vmin/vmax combination for the test")
++
++    data = make_data(fill_value, dtype, vmax)
++    fig, ax = plt.subplots()
++    ax.imshow(
++        data,
++        norm=colors.LogNorm(vmin=vmin, vmax=float(vmax)),
++        interpolation="nearest",
++        cmap="viridis",
++    )
++    # The core assertion: drawing should not raise ValueError("Invalid vmin or vmax")
++    fig.canvas.draw()
++
++@pytest.mark.parametrize("fill_value", [-1.0, 0.0])
++@pytest.mark.parametrize("dtype", [np.float32, np.float64])
++def test_imshow_lognorm_with_zero_vmin_guard(fill_value, dtype):
++    # Explicitly pass vmin=0 to exercise the epsilon guard in the patched code.
++    vmax = 1e6
++    data = make_data(fill_value, dtype, vmax)
++    fig, ax = plt.subplots()
++    ax.imshow(
++        data,
++        norm=colors.LogNorm(vmin=0.0, vmax=vmax),
++        interpolation="nearest",
++        cmap="viridis",
++    )
++    fig.canvas.draw()
++
++@pytest.mark.parametrize("dtype", [np.float32, np.float64])
++def test_imshow_lognorm_small_negative_noise(dtype):
++    # Values very close to zero but negative; previous behavior could yield invalid log transform
++    vmax = 1e12
++    data = np.zeros((10, 10), dtype=dtype)
++    data[:] = -np.finfo(dtype).tiny  # small negative magnitude
++    data[0:5, :] = dtype(vmax)
++    fig, ax = plt.subplots()
++    ax.imshow(
++        data,
++        norm=colors.LogNorm(vmin=1.0, vmax=vmax),
++        interpolation="nearest",
++        cmap="viridis",
++    )
++    fig.canvas.draw()
++
++def test_imshow_lognorm_masked_array_under_behavior_no_crash():
++    # Even if negatives are masked, ensure no crash occurs upon draw.
++    vmax = 1e9
++    base = np.full((6, 6), -1.0, dtype=np.float64)
++    base[0:2, :] = vmax
++    m = base < 0
++    data = np.ma.array(base, mask=m)
++    fig, ax = plt.subplots()
++    ax.imshow(
++        data,
++        norm=colors.LogNorm(vmin=1.0, vmax=vmax),
++        interpolation="nearest",
++        cmap="viridis",
++    )
++    fig.canvas.draw()
++
++if __name__ == "__main__":
++    import pytest as _pytest
++    raise SystemExit(_pytest.main([__file__, "-q"]))
++def test_integer_all_masked_minmax_defaults_and_small_da():
++    # Hit line 412: a_min/a_max defaults when all data is masked; integer dtype triggers 422, 424 (small da).
++    A = np.ma.array(np.zeros((4, 4), dtype=np.int16), mask=True)
++    fig, ax = plt.subplots()
++    ax.imshow(A, norm=colors.Normalize(vmin=1.0, vmax=10.0), cmap="viridis", interpolation="nearest")
++    fig.canvas.draw()
++    plt.close(fig)
++
++def test_integer_large_range_float64_and_newmax_assignment():
++    # Hit 424 (float64 path due to large da) and 453 (a_max reassignment when newmax <= a_max).
++    A = np.zeros((4, 4), dtype=np.int64)
++    A[1, :] = int(2_000_000_000)  # large dynamic range to select float64
++    fig, ax = plt.subplots()
++    # Small dv so newmax is well below a_max and gets assigned.
++    ax.imshow(A, norm=colors.Normalize(vmin=0.0, vmax=1.0), cmap="viridis", interpolation="nearest")
++    fig.canvas.draw()
++    plt.close(fig)
++
++def test_float32_newmin_assignment_with_far_vmin():
++    # Hit 448: a_min reassignment when newmin >= a_min using float32 scaled_dtype (fact=1e4).
++    A = np.zeros((4, 4), dtype=np.float32)
++    A[1, :] = 1.0
++    fig, ax = plt.subplots()
++    # Very small dv with large vmin so newmin stays above data a_min (0.0)
++    ax.imshow(A, norm=colors.Normalize(vmin=1000.0, vmax=1000.000001), cmap="viridis", interpolation="nearest")
++    fig.canvas.draw()
++    plt.close(fig)
++
++def test_rgb_to_rgba_conversion_path():
++    # Hit 545: ensure _rgb_to_rgba is called for 3-channel input.
++    rng = np.random.RandomState(0)
++    A = rng.rand(10, 10, 3).astype(np.float32)
++    fig, ax = plt.subplots()
++    ax.imshow(A, interpolation="nearest")
++    fig.canvas.draw()
++    plt.close(fig)
++def test_all_masked_array_sets_minmax_and_no_error():
++    # All-masked input should set a_min/a_max to int32(0), int32(1)
++    base = np.zeros((5, 5), dtype=np.float64)
++    mask = np.ones_like(base, dtype=bool)
++    data = np.ma.array(base, mask=mask)
++    fig, ax = plt.subplots()
++    ax.imshow(data, norm=colors.Normalize(), interpolation="nearest", cmap="viridis")
++    fig.canvas.draw()
++    plt.close(fig)
++
++@pytest.mark.parametrize("max_val", [100, 2_000_000_000])
++def test_integer_dtype_scaled_dtype_selection(max_val):
++    # Integer input triggers integer branch; small and large ranges cover both dtype choices.
++    data = np.zeros((6, 6), dtype=np.int64)
++    data[0:3, :] = max_val
++    fig, ax = plt.subplots()
++    ax.imshow(data, norm=colors.Normalize(), interpolation="nearest", cmap="viridis")
++    fig.canvas.draw()
++    plt.close(fig)
++
++def test_uniform_data_adjusts_newminmax():
++    # Uniform data => dv = 0 which causes newmin/newmax to be used and cast to float64.
++    data = np.full((7, 7), 5.0, dtype=np.float32)
++    fig, ax = plt.subplots()
++    ax.imshow(data, norm=colors.Normalize(), interpolation="nearest", cmap="viridis")
++    fig.canvas.draw()
++    plt.close(fig)
++
++def test_rgb_input_triggers_rgb_to_rgba():
++    # 3-channel RGB input triggers A = _rgb_to_rgba(A) path.
++    data = np.random.RandomState(0).rand(8, 8, 3).astype(np.float32)
++    fig, ax = plt.subplots()
++    ax.imshow(data, interpolation="nearest")
++    fig.canvas.draw()
++    plt.close(fig)
++
++def test_vmin_masked_triggers_use_of_amin_amax():
++    # Explicitly set norm vmin to masked to trigger vmin/vmax replacement with a_min/a_max.
++    data = np.linspace(1.0, 10.0, 25, dtype=np.float64).reshape(5, 5)
++    fig, ax = plt.subplots()
++    ax.imshow(data, norm=colors.Normalize(vmin=np.ma.masked), interpolation="nearest", cmap="viridis")
++    fig.canvas.draw()
++    plt.close(fig)
++def test_observed_vmin_eps_high_vmax_float32():
++    # Force scenario where s_vmax is extremely large; Gold sets vmin to float32 eps (~1.19e-07).
++    # Mutant sets vmin to max(eps, s_vmax*1e-30) which becomes ~1.0 here, violating the eps guard.
++    import numpy as _np
++    import matplotlib.pyplot as _plt
++    from matplotlib import colors as _colors
++
++    class ObservingLogNorm(_colors.LogNorm):
++        def __call__(self, value, clip=None):
++            self._observed_vmin = float(self.vmin)
++            self._observed_vmax = float(self.vmax)
++            return super().__call__(value, clip=clip)
++
++    # Float32 data to ensure float32 eps is used in the guard.
++    A = _np.zeros((6, 6), dtype=_np.float32)
++    A[:, 3:] = _np.float32(1e30)  # very large values to make s_vmax huge
++    norm = ObservingLogNorm(vmin=0.0, vmax=1e30)
++    fig, ax = _plt.subplots()
++    ax.imshow(A, norm=norm, interpolation="nearest", cmap="viridis")
++    fig.canvas.draw()
++    obs_vmin = getattr(norm, "_observed_vmin", None)
++    assert obs_vmin is not None, "Normalization did not record observed vmin"
++    # Gold: obs_vmin ~= 1.19e-07; Mutant: obs_vmin >= 1.0. Threshold distinguishes them.
++    assert obs_vmin < 1e-3, f"observed vmin too large: {obs_vmin}"
++    _plt.close(fig)
+\ No newline at end of file

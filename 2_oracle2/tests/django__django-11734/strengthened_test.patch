@@ -1,0 +1,145 @@
+diff --git a/tests/queries/test_outerref_exclude.py b/tests/queries/test_outerref_exclude.py
+new file mode 100644
+index 0000000000..48d1e73ad8
+--- /dev/null
++++ b/tests/queries/test_outerref_exclude.py
+@@ -0,0 +1,139 @@
++from datetime import datetime, timedelta
++from django.test import TestCase
++from django.db.models import Exists, OuterRef, Q, F
++
++from .models import (
++    Number,
++    Item,
++    Tag,
++    NamedCategory,
++    Author,
++    Note,
++    ExtraInfo,
++    Job,
++    Responsibility,
++    JobResponsibilities,
++)
++
++class OuterRefExcludeTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # Minimal setup for Items with M2M tags having categories.
++        cls.c1 = NamedCategory.objects.create(name='c1')
++        cls.c2 = NamedCategory.objects.create(name='c2')
++        cls.t1 = Tag.objects.create(name='t1', category=cls.c1)
++        cls.t2 = Tag.objects.create(name='t2', category=cls.c2)
++
++        # Minimal Author/ExtraInfo/Note to satisfy Item FKs.
++        cls.ei = ExtraInfo.objects.create(info='info', note=None, value=None, date=None)
++        cls.author = Author.objects.create(name='a1', num=1, extra=cls.ei)
++        cls.note = Note.objects.create(note='n1', misc='m1', tag=None)
++
++        # Create two items tagged with different categories.
++        cls.i1 = Item.objects.create(
++            name='one',
++            created=datetime.now(),
++            modified=None,
++            creator=cls.author,
++            note=cls.note,
++        )
++        cls.i1.tags.add(cls.t1)
++        cls.i2 = Item.objects.create(
++            name='two',
++            created=datetime.now() + timedelta(seconds=1),
++            modified=None,
++            creator=cls.author,
++            note=cls.note,
++        )
++        cls.i2.tags.add(cls.t2)
++
++        # Create Numbers whose pk values match the categories' pk values so that
++        # tags__category_id comparisons against OuterRef('pk') can succeed predictably.
++        cls.n1 = Number.objects.create(id=cls.c1.id, num=101, other_num=None)
++        cls.n2 = Number.objects.create(id=cls.c2.id, num=202, other_num=None)
++
++    def test_exists_exclude_outerref_m2m_path(self):
++        # For each Number, exclude Items whose tag category equals Number.pk.
++        qs = Number.objects.annotate(
++            has_other_category_item=Exists(
++                Item.objects.exclude(tags__category_id=OuterRef('pk'))
++            )
++        ).filter(has_other_category_item=True).order_by('pk')
++        self.assertQuerysetEqual(qs, [self.n1.pk, self.n2.pk], transform=lambda o: o.pk)
++
++    def test_exists_filter_negated_q_outerref_m2m_path(self):
++        # Same semantics using ~Q.
++        qs = Number.objects.annotate(
++            has_other_category_item=Exists(
++                Item.objects.filter(~Q(tags__category_id=OuterRef('pk')))
++            )
++        ).filter(has_other_category_item=True).order_by('pk')
++        self.assertQuerysetEqual(qs, [self.n1.pk, self.n2.pk], transform=lambda o: o.pk)
++
++    def test_subquery_exclude_outerref_to_field_through(self):
++        # Set up Jobs/Responsibilities with through (to_field='name' and 'description').
++        j1 = Job.objects.create(name='Manager')
++        j2 = Job.objects.create(name='Programmer')
++        r1 = Responsibility.objects.create(description='Playing golf')
++        r2 = Responsibility.objects.create(description='Programming')
++        JobResponsibilities.objects.create(job=j1, responsibility=r1)
++        JobResponsibilities.objects.create(job=j2, responsibility=r2)
++
++        qs = JobResponsibilities.objects.filter(
++            Exists(Responsibility.objects.exclude(jobs=OuterRef('job'))),
++        )
++        self.assertTrue(qs.exists())
++        r1.delete()
++        self.assertFalse(qs.exists())
++
++    def test_subquery_filter_negated_q_outerref_to_field_through(self):
++        j1 = Job.objects.create(name='CTO')
++        j2 = Job.objects.create(name='CFO')
++        r1 = Responsibility.objects.create(description='Strategy')
++        r2 = Responsibility.objects.create(description='Finance')
++        JobResponsibilities.objects.create(job=j1, responsibility=r1)
++        JobResponsibilities.objects.create(job=j2, responsibility=r2)
++
++        qs = JobResponsibilities.objects.filter(
++            Exists(Responsibility.objects.filter(~Q(jobs=OuterRef('job')))),
++        )
++        self.assertTrue(qs.exists())
++
++        j1 = Job.objects.create(name='Ops')
++        j2 = Job.objects.create(name='QA')
++        r1 = Responsibility.objects.create(description='Operations')
++        r2 = Responsibility.objects.create(description='Quality')
++        JobResponsibilities.objects.create(job=j1, responsibility=r1)
++        JobResponsibilities.objects.create(job=j2, responsibility=r2)
++
++        qs = JobResponsibilities.objects.filter(
++            Exists(Responsibility.objects.filter(~Q(jobs=OuterRef('job')))),
++        )
++        self.assertTrue(qs.exists())
++
++    def test_exclude_f_to_field_through_outer(self):
++        j1 = Job.objects.create(name='Alpha')
++        j2 = Job.objects.create(name='Beta')
++        r1 = Responsibility.objects.create(description='AlphaWork')
++        r2 = Responsibility.objects.create(description='BetaWork')
++        JobResponsibilities.objects.create(job=j1, responsibility=r1)
++        JobResponsibilities.objects.create(job=j2, responsibility=r2)
++        qs = JobResponsibilities.objects.exclude(responsibility__jobs=F('job'))
++        self.assertEqual(qs.count(), 0)
++
++    def test_filter_negated_q_f_to_field_through_outer(self):
++        j1 = Job.objects.create(name='Gamma')
++        j2 = Job.objects.create(name='Delta')
++        r1 = Responsibility.objects.create(description='GammaWork')
++        r2 = Responsibility.objects.create(description='DeltaWork')
++        JobResponsibilities.objects.create(job=j1, responsibility=r1)
++        JobResponsibilities.objects.create(job=j2, responsibility=r2)
++        qs = JobResponsibilities.objects.filter(~Q(responsibility__jobs=F('job')))
++        self.assertEqual(qs.count(), 0)
++class ValidationBehaviorTests(TestCase):
++    def test_blank_charfield_validation_fails(self):
++        from django.core.exceptions import ValidationError
++        # Tag.name is a CharField(blank=False). An empty string should fail validation.
++        t = Tag(name='')
++        with self.assertRaises(ValidationError):
++            t.full_clean()

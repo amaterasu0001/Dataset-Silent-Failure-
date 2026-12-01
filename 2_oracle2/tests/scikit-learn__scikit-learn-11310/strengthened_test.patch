@@ -1,0 +1,168 @@
+diff --git a/tests/test_refit_time.py b/tests/test_refit_time.py
+new file mode 100644
+index 000000000..bb9a3c909
+--- /dev/null
++++ b/tests/test_refit_time.py
+@@ -0,0 +1,162 @@
++import numpy as np
++import pytest
++
++from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
++from sklearn.datasets import load_iris, make_blobs
++from sklearn.ensemble import RandomForestClassifier
++from sklearn.neighbors import KNeighborsClassifier
++from sklearn.metrics import make_scorer, accuracy_score, f1_score
++from sklearn.cluster import KMeans
++from sklearn.utils.testing import assert_true, assert_greater_equal
++
++
++def test_refit_time_present_gridsearch_default():
++    # Basic supervised classification; refit=True by default
++    X, y = load_iris(return_X_y=True)
++    search = GridSearchCV(
++        estimator=RandomForestClassifier(random_state=0),
++        param_grid={"n_estimators": [2, 3]},
++        cv=3,
++        n_jobs=1,
++        verbose=0,
++        return_train_score=False,
++    )
++    # Before fit, attribute should not exist
++    assert_true(not hasattr(search, "refit_time_"))
++    search.fit(X, y)
++    # After fit, attribute should exist and be a non-negative float
++    assert_true(hasattr(search, "refit_time_"))
++    assert_true(isinstance(search.refit_time_, float))
++    assert_greater_equal(search.refit_time_, 0.0)
++
++
++def test_refit_time_absent_when_refit_false():
++    X, y = load_iris(return_X_y=True)
++    search = GridSearchCV(
++        estimator=RandomForestClassifier(random_state=0),
++        param_grid={"n_estimators": [2, 3]},
++        cv=3,
++        refit=False,
++        n_jobs=1,
++        verbose=0,
++        return_train_score=False,
++    )
++    search.fit(X, y)
++    # refit_time_ should not be present when refit=False
++    assert_true(not hasattr(search, "refit_time_"))
++
++
++def test_refit_time_present_multimetric_with_string_refit():
++    # Multi-metric scoring with refit as a scorer key
++    X, y = load_iris(return_X_y=True)
++    scoring = {
++        "acc": make_scorer(accuracy_score),
++        "f1": make_scorer(f1_score, average="macro"),
++    }
++    search = GridSearchCV(
++        estimator=KNeighborsClassifier(),
++        param_grid={"n_neighbors": [1, 3, 5]},
++        cv=3,
++        scoring=scoring,
++        refit="acc",
++        n_jobs=1,
++        verbose=0,
++        return_train_score=False,
++    )
++    search.fit(X, y)
++    assert_true(hasattr(search, "refit_time_"))
++    assert_true(isinstance(search.refit_time_, float))
++    assert_greater_equal(search.refit_time_, 0.0)
++
++
++def test_refit_time_present_randomizedsearchcv():
++    X, y = load_iris(return_X_y=True)
++    param_distributions = {"n_estimators": [2, 3, 4]}
++    search = RandomizedSearchCV(
++        estimator=RandomForestClassifier(random_state=0),
++        param_distributions=param_distributions,
++        n_iter=2,
++        cv=3,
++        n_jobs=1,
++        verbose=0,
++        random_state=0,
++        return_train_score=False,
++    )
++    search.fit(X, y)
++    assert_true(hasattr(search, "refit_time_"))
++    assert_true(isinstance(search.refit_time_, float))
++    assert_greater_equal(search.refit_time_, 0.0)
++
++
++def test_refit_time_present_unsupervised_estimator_y_none():
++    # Unsupervised estimator path (fit called with X only)
++    X, _ = make_blobs(n_samples=60, centers=3, random_state=0)
++    search = GridSearchCV(
++        estimator=KMeans(random_state=0),
++        param_grid={"n_clusters": [2, 3, 4]},
++        cv=3,
++        n_jobs=1,
++        verbose=0,
++        return_train_score=False,
++    )
++    # Pass only X (y=None)
++    search.fit(X)
++    assert_true(hasattr(search, "refit_time_"))
++    assert_true(isinstance(search.refit_time_, float))
++    assert_greater_equal(search.refit_time_, 0.0)
++
++
++def test_refit_time_present_with_n_jobs_gt_1():
++    # Ensure refit_time_ is set correctly when parallelizing CV
++    X, y = load_iris(return_X_y=True)
++    search = GridSearchCV(
++        estimator=RandomForestClassifier(random_state=0),
++        param_grid={"n_estimators": [2, 3]},
++        cv=3,
++        n_jobs=2,
++        verbose=0,
++        return_train_score=False,
++    )
++    search.fit(X, y)
++    assert_true(hasattr(search, "refit_time_"))
++    assert_true(isinstance(search.refit_time_, float))
++    assert_greater_equal(search.refit_time_, 0.0)
++def test_refit_time_strictly_positive_with_sleep():
++    # A custom estimator that sleeps during fit to ensure refit_time_ is > 0
++    from sklearn.base import BaseEstimator, ClassifierMixin
++    import time
++
++    class SleepyEstimator(BaseEstimator, ClassifierMixin):
++        def __init__(self, sleep_time=0.05, dummy_param=0):
++            self.sleep_time = sleep_time
++            self.dummy_param = dummy_param
++
++        def fit(self, X, y=None):
++            time.sleep(self.sleep_time)
++            self.is_fitted_ = True
++            return self
++
++        def predict(self, X):
++            # Predict a constant class
++            return np.zeros(len(X), dtype=int)
++
++        def score(self, X, y=None):
++            # Return constant score; not relevant for this test
++            return 0.5
++
++    X, y = load_iris(return_X_y=True)
++    sleep_time = 0.05
++    est = SleepyEstimator(sleep_time=sleep_time)
++    search = GridSearchCV(
++        estimator=est,
++        param_grid={"dummy_param": [0]},  # minimal grid
++        cv=2,
++        n_jobs=1,
++        verbose=0,
++        return_train_score=False,
++    )
++    search.fit(X, y)
++    assert_true(hasattr(search, "refit_time_"))
++    assert_true(isinstance(search.refit_time_, float))
++    # refit_time_ should reflect the sleep in the final refit and be > 0
++    assert_greater_equal(search.refit_time_, 0.03)

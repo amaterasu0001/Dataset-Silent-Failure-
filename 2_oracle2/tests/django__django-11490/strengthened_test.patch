@@ -1,0 +1,121 @@
+diff --git a/tests/queries/test_values_combinator_regress.py b/tests/queries/test_values_combinator_regress.py
+new file mode 100644
+index 0000000000..b055e9dbc4
+--- /dev/null
++++ b/tests/queries/test_values_combinator_regress.py
+@@ -0,0 +1,115 @@
++from django.test import TestCase
++from django.db.models import F, IntegerField, Value
++from .models import ReservedName, Number
++
++
++class CombinatorValuesRegressionTests(TestCase):
++    def setUp(self):
++        Number.objects.bulk_create(Number(num=i) for i in range(5))
++
++    def test_union_values_list_column_change_multiple_evaluations(self):
++        ReservedName.objects.create(name='a', order=2)
++        qs = ReservedName.objects.all()
++        combined = qs.union(qs)
++        # First evaluation with two columns.
++        self.assertEqual(combined.values_list('name', 'order').get(), ('a', 2))
++        # Change the list of columns in another evaluation.
++        self.assertEqual(combined.values_list('order').get(), (2,))
++        # Change again to a different single column.
++        self.assertEqual(combined.values_list('name').get(), ('a',))
++
++    def test_union_values_column_change_multiple_evaluations(self):
++        ReservedName.objects.create(name='a', order=2)
++        combined = ReservedName.objects.all().union(ReservedName.objects.all())
++        # Evaluate dict of two fields.
++        row = combined.values('name', 'order').get()
++        self.assertEqual(row, {'name': 'a', 'order': 2})
++        # Change to a single field.
++        row2 = combined.values('order').get()
++        self.assertEqual(row2, {'order': 2})
++        # Change again to a different single field.
++        row3 = combined.values('name').get()
++        self.assertEqual(row3, {'name': 'a'})
++
++    def test_union_values_list_flat_change_multiple_evaluations(self):
++        ReservedName.objects.create(name='a', order=2)
++        combined = ReservedName.objects.all().union(ReservedName.objects.all())
++        # First evaluation with flat string field.
++        self.assertEqual(combined.values_list('name', flat=True).get(), 'a')
++        # Change to a different flat integer field.
++        self.assertEqual(combined.values_list('order', flat=True).get(), 2)
++
++    def test_intersection_values_list_column_change_multiple_evaluations(self):
++        r1 = ReservedName.objects.create(name='a', order=2)
++        qs_all = ReservedName.objects.all()
++        qs_a = ReservedName.objects.filter(pk=r1.pk)
++        combined = qs_all.intersection(qs_a)
++        # Evaluate with two columns.
++        self.assertEqual(combined.values_list('name', 'order').get(), ('a', 2))
++        # Change to one column.
++        self.assertEqual(combined.values_list('order').get(), (2,))
++
++    def test_difference_values_list_column_change_multiple_evaluations(self):
++        # Prepare two records and take difference to get a single row.
++        ReservedName.objects.create(name='a', order=1)
++        ReservedName.objects.create(name='b', order=2)
++        qs_all = ReservedName.objects.filter(name__in=['a', 'b'])
++        qs_a = ReservedName.objects.filter(name='a')
++        combined = qs_all.difference(qs_a)
++        # Result should be the 'b' row; evaluate with two columns.
++        self.assertEqual(combined.values_list('name', 'order').get(), ('b', 2))
++        # Change to one column.
++        self.assertEqual(combined.values_list('order').get(), (2,))
++
++    def test_union_with_annotations_change_selected_columns(self):
++        # Deterministic dataset.
++        Number.objects.all().delete()
++        Number.objects.bulk_create([Number(num=1), Number(num=2)])
++        # Single annotated queryset.
++        q = Number.objects.filter(num__in=[1, 2]).annotate(
++            count=F('num'),
++        ).values_list('num', 'count')
++        combined = q.union(q)
++        # First evaluation selects both columns.
++        tuples = list(combined)
++        self.assertCountEqual(tuples, [(1, 1), (2, 2)])
++        # Change selection to only the annotated column.
++        counts = list(combined.values_list('count', flat=True))
++        self.assertCountEqual(counts, [1, 2])
++
++    def test_union_with_extra_and_values_list_change_columns(self):
++        # Deterministic dataset.
++        Number.objects.all().delete()
++        Number.objects.bulk_create([Number(num=1), Number(num=2)])
++        # Single queryset with extra select.
++        q = Number.objects.filter(num__in=[1, 2]).extra(
++            select={'count': 'num'},
++        ).values_list('num', 'count')
++        combined = q.union(q)
++        # First evaluation selects both columns.
++        tuples = list(combined)
++        self.assertCountEqual(tuples, [(1, 1), (2, 2)])
++        # Change selection to only the extra column.
++        counts = list(combined.values_list('count', flat=True))
++        self.assertCountEqual(counts, [1, 2])
++
++    def test_chained_values_list_to_values_on_combined_query(self):
++        ReservedName.objects.create(name='a', order=2)
++        combined = ReservedName.objects.all().union(ReservedName.objects.all())
++        # Build a queryset that first configures values_list, then overrides to values.
++        row = combined.values_list('name').values('order').get()
++        self.assertEqual(row, {'order': 2})
++        # Ensure subsequent independent evaluation still respects new selection.
++        self.assertEqual(combined.values_list('order').get(), (2,))
++
++    def test_union_with_empty_queryset_filters_compilers_and_allows_column_changes(self):
++        # Cover compilers list filtered by empty queries (get_combinator_sql).
++        ReservedName.objects.create(name='a', order=2)
++        empty = ReservedName.objects.none()
++        nonempty = ReservedName.objects.all()
++        # Both orders: empty UNION nonempty and nonempty UNION empty.
++        for combined in (empty.union(nonempty), nonempty.union(empty)):
++            # Evaluate with two columns.
++            self.assertEqual(combined.values_list('name', 'order').get(), ('a', 2))
++            # Change to one column in another evaluation.
++            self.assertEqual(combined.values_list('order').get(), (2,))

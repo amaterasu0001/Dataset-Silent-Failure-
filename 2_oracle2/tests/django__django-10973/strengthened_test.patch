@@ -1,0 +1,244 @@
+diff --git a/tests/dbshell/test_postgresql.py b/tests/dbshell/test_postgresql.py
+index 0d4f28554d..292060e912 100644
+--- a/tests/dbshell/test_postgresql.py
++++ b/tests/dbshell/test_postgresql.py
+@@ -1,5 +1,6 @@
+ import os
+ import signal
++import subprocess
+ from unittest import mock
+ 
+ from django.db.backends.postgresql.client import DatabaseClient
+@@ -7,110 +8,154 @@ from django.test import SimpleTestCase
+ 
+ 
+ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+-
+     def _run_it(self, dbinfo):
+         """
+-        That function invokes the runshell command, while mocking
+-        subprocess.call. It returns a 2-tuple with:
+-        - The command line list
+-        - The content of the file pointed by environment PGPASSFILE, or None.
++        Invoke DatabaseClient.runshell_db() while mocking subprocess.run.
++        Returns a tuple of:
++        - The command line list passed to subprocess.run()
++        - The value of the PGPASSWORD environment variable passed to subprocess.run(), or None.
+         """
+-        def _mock_subprocess_call(*args):
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            # Capture args/env/kwargs for assertions.
+             self.subprocess_args = list(*args)
+-            if 'PGPASSFILE' in os.environ:
+-                with open(os.environ['PGPASSFILE']) as f:
+-                    self.pgpass = f.read().strip()  # ignore line endings
+-            else:
+-                self.pgpass = None
+-            return 0
++            self.subprocess_env = env
++            self.run_kwargs = kwargs
++            return subprocess.CompletedProcess(self.subprocess_args, 0)
++
+         self.subprocess_args = None
+-        self.pgpass = None
+-        with mock.patch('subprocess.call', new=_mock_subprocess_call):
++        self.subprocess_env = None
++        self.run_kwargs = None
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
+             DatabaseClient.runshell_db(dbinfo)
+-        return self.subprocess_args, self.pgpass
++        return self.subprocess_args, self.subprocess_env.get('PGPASSWORD')
+ 
+     def test_basic(self):
+-        self.assertEqual(
+-            self._run_it({
+-                'database': 'dbname',
+-                'user': 'someuser',
+-                'password': 'somepassword',
+-                'host': 'somehost',
+-                'port': '444',
+-            }), (
+-                ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname'],
+-                'somehost:444:dbname:someuser:somepassword',
+-            )
+-        )
++        args, pgpassword = self._run_it({
++            'database': 'dbname',
++            'user': 'someuser',
++            'password': 'somepassword',
++            'host': 'somehost',
++            'port': '444',
++        })
++        self.assertEqual(args, ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname'])
++        self.assertEqual(pgpassword, 'somepassword')
+ 
+     def test_nopass(self):
+-        self.assertEqual(
+-            self._run_it({
+-                'database': 'dbname',
+-                'user': 'someuser',
+-                'host': 'somehost',
+-                'port': '444',
+-            }), (
+-                ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname'],
+-                None,
+-            )
+-        )
++        args, pgpassword = self._run_it({
++            'database': 'dbname',
++            'user': 'someuser',
++            'host': 'somehost',
++            'port': '444',
++        })
++        self.assertEqual(args, ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname'])
++        self.assertIsNone(pgpassword)
+ 
+     def test_column(self):
+-        self.assertEqual(
+-            self._run_it({
+-                'database': 'dbname',
+-                'user': 'some:user',
+-                'password': 'some:password',
+-                'host': '::1',
+-                'port': '444',
+-            }), (
+-                ['psql', '-U', 'some:user', '-h', '::1', '-p', '444', 'dbname'],
+-                '\\:\\:1:444:dbname:some\\:user:some\\:password',
+-            )
+-        )
++        # Colon in user and password, IPv6 host.
++        args, pgpassword = self._run_it({
++            'database': 'dbname',
++            'user': 'some:user',
++            'password': 'some:password',
++            'host': '::1',
++            'port': '444',
++        })
++        self.assertEqual(args, ['psql', '-U', 'some:user', '-h', '::1', '-p', '444', 'dbname'])
++        self.assertEqual(pgpassword, 'some:password')
+ 
+     def test_escape_characters(self):
+-        self.assertEqual(
+-            self._run_it({
+-                'database': 'dbname',
+-                'user': 'some\\user',
+-                'password': 'some\\password',
+-                'host': 'somehost',
+-                'port': '444',
+-            }), (
+-                ['psql', '-U', 'some\\user', '-h', 'somehost', '-p', '444', 'dbname'],
+-                'somehost:444:dbname:some\\\\user:some\\\\password',
+-            )
+-        )
++        # Backslashes should be passed through as-is in PGPASSWORD.
++        args, pgpassword = self._run_it({
++            'database': 'dbname',
++            'user': 'some\\user',
++            'password': 'some\\password',
++            'host': 'somehost',
++            'port': '444',
++        })
++        self.assertEqual(args, ['psql', '-U', 'some\\user', '-h', 'somehost', '-p', '444', 'dbname'])
++        self.assertEqual(pgpassword, 'some\\password')
+ 
+     def test_accent(self):
+         username = 'rôle'
+         password = 'sésame'
+-        pgpass_string = 'somehost:444:dbname:%s:%s' % (username, password)
+-        self.assertEqual(
+-            self._run_it({
+-                'database': 'dbname',
+-                'user': username,
+-                'password': password,
+-                'host': 'somehost',
+-                'port': '444',
+-            }), (
+-                ['psql', '-U', username, '-h', 'somehost', '-p', '444', 'dbname'],
+-                pgpass_string,
+-            )
+-        )
++        args, pgpassword = self._run_it({
++            'database': 'dbname',
++            'user': username,
++            'password': password,
++            'host': 'somehost',
++            'port': '444',
++        })
++        self.assertEqual(args, ['psql', '-U', username, '-h', 'somehost', '-p', '444', 'dbname'])
++        self.assertEqual(pgpassword, password)
+ 
+     def test_sigint_handler(self):
+-        """SIGINT is ignored in Python and passed to psql to abort quries."""
+-        def _mock_subprocess_call(*args):
++        """SIGINT is ignored in Python and passed to psql to abort queries."""
++        def _mock_subprocess_run(*args, **kwargs):
+             handler = signal.getsignal(signal.SIGINT)
++            # During subprocess.run, SIGINT should be ignored.
+             self.assertEqual(handler, signal.SIG_IGN)
++            return subprocess.CompletedProcess(list(*args), 0)
+ 
+         sigint_handler = signal.getsignal(signal.SIGINT)
+         # The default handler isn't SIG_IGN.
+         self.assertNotEqual(sigint_handler, signal.SIG_IGN)
+-        with mock.patch('subprocess.check_call', new=_mock_subprocess_call):
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
+             DatabaseClient.runshell_db({})
+         # dbshell restores the original handler.
+         self.assertEqual(sigint_handler, signal.getsignal(signal.SIGINT))
++
++    def test_minimal_params(self):
++        # Only database provided: no -U/-h/-p flags.
++        args, pgpassword = self._run_it({
++            'database': 'dbname',
++        })
++        self.assertEqual(args, ['psql', 'dbname'])
++        self.assertIsNone(pgpassword)
++
++    def test_env_passthrough(self):
++        # Ensure existing environment variables are passed through.
++        os.environ['FOO_ENV_VAR'] = 'BARVAL'
++        try:
++            args, pgpassword = self._run_it({
++                'database': 'dbname',
++                'user': 'u',
++                'password': 'p',
++            })
++            self.assertEqual(args, ['psql', '-U', 'u', 'dbname'])
++            self.assertEqual(pgpassword, 'p')
++            # subprocess env should include preexisting variables.
++            self.assertEqual(self.subprocess_env.get('FOO_ENV_VAR'), 'BARVAL')
++        finally:
++            del os.environ['FOO_ENV_VAR']
++
++    def test_password_non_string(self):
++        # Password provided as non-string should be converted via str().
++        args, pgpassword = self._run_it({
++            'database': 'dbname',
++            'user': 'u',
++            'password': 123456,
++        })
++        self.assertEqual(args, ['psql', '-U', 'u', 'dbname'])
++        self.assertEqual(pgpassword, '123456')
++
++    def test_preexisting_pgpassword_overridden(self):
++        # If PGPASSWORD already exists in the environment, it should be overridden for subprocess.
++        os.environ['PGPASSWORD'] = 'OLDVALUE'
++        try:
++            args, pgpassword = self._run_it({
++                'database': 'dbname',
++                'user': 'u',
++                'password': 'NEWVALUE',
++            })
++            self.assertEqual(args, ['psql', '-U', 'u', 'dbname'])
++            self.assertEqual(pgpassword, 'NEWVALUE')
++        finally:
++            del os.environ['PGPASSWORD']
++
++    def test_no_host_port_user_flags_when_missing(self):
++        # Missing host, port, user should not add corresponding flags.
++        args, pgpassword = self._run_it({
++            'database': 'dbname',
++            'password': 'pw',
++        })
++        self.assertEqual(args, ['psql', 'dbname'])
++        self.assertEqual(pgpassword, 'pw')

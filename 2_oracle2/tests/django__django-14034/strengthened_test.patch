@@ -1,0 +1,167 @@
+diff --git a/tests/forms_tests/field_tests/test_multivaluefield_required_attrs.py b/tests/forms_tests/field_tests/test_multivaluefield_required_attrs.py
+new file mode 100644
+index 0000000000..77c4f1218e
+--- /dev/null
++++ b/tests/forms_tests/field_tests/test_multivaluefield_required_attrs.py
+@@ -0,0 +1,161 @@
++from django.forms import CharField, Form, MultiValueField, MultiWidget, TextInput, HiddenInput, FileInput, Select, MultipleChoiceField, CheckboxSelectMultiple, MultipleChoiceField
++from django.test import SimpleTestCase
++
++
++class PartiallyRequiredField(MultiValueField):
++    def compress(self, data_list):
++        return ','.join(data_list) if data_list else None
++
++
++class PartiallyRequiredForm(Form):
++    f = PartiallyRequiredField(
++        fields=(CharField(required=True), CharField(required=False)),
++        required=True,
++        require_all_fields=False,
++        widget=MultiWidget(widgets=[TextInput(), TextInput()]),
++    )
++
++
++class PartiallyRequiredReverseForm(Form):
++    f = PartiallyRequiredField(
++        fields=(CharField(required=False), CharField(required=True)),
++        required=True,
++        require_all_fields=False,
++        widget=MultiWidget(widgets=[TextInput(), TextInput()]),
++    )
++
++
++class BothRequiredForm(Form):
++    f = PartiallyRequiredField(
++        fields=(CharField(required=True), CharField(required=True)),
++        required=True,
++        require_all_fields=False,
++        widget=MultiWidget(widgets=[TextInput(), TextInput()]),
++    )
++
++
++class NonRequiredParentForm(Form):
++    f = PartiallyRequiredField(
++        fields=(CharField(required=True), CharField(required=False)),
++        required=False,
++        require_all_fields=False,
++        widget=MultiWidget(widgets=[TextInput(), TextInput()]),
++    )
++
++
++class MultiValueFieldRequiredAttributeTests(SimpleTestCase):
++    def test_simple_required_field_renders_required_attr(self):
++        class SimpleRequiredForm(Form):
++            s = CharField(required=True, widget=TextInput())
++        form = SimpleRequiredForm({})
++        # Required attribute should be set at the widget level for simple fields.
++        self.assertInHTML('<input type="text" name="s" id="id_s" required>', form.as_p())
++
++    def test_partial_required_render_and_validation(self):
++        # Required subfield (f_0) should render required attribute.
++        form = PartiallyRequiredForm({'f_0': 'Hello', 'f_1': ''})
++        self.assertTrue(form.is_valid())
++        self.assertInHTML('<input type="text" name="f_0" value="Hello" required id="id_f_0">', form.as_p())
++        self.assertInHTML('<input type="text" name="f_1" id="id_f_1">', form.as_p())
++
++        # Both empty -> invalid because parent is required and at least one required subfield is empty.
++        form = PartiallyRequiredForm({'f_0': '', 'f_1': ''})
++        self.assertFalse(form.is_valid())
++
++    def test_partial_required_render_and_validation_reverse(self):
++        # Required subfield is the second one (f_1).
++        form = PartiallyRequiredReverseForm({'f_0': '', 'f_1': 'World'})
++        self.assertTrue(form.is_valid())
++        self.assertInHTML('<input type="text" name="f_0" id="id_f_0">', form.as_p())
++        self.assertInHTML('<input type="text" name="f_1" value="World" required id="id_f_1">', form.as_p())
++
++        # Both empty -> invalid.
++        form = PartiallyRequiredReverseForm({'f_0': '', 'f_1': ''})
++        self.assertFalse(form.is_valid())
++
++    def test_both_required_render_and_validation(self):
++        # Both subwidgets should be rendered as required.
++        form = BothRequiredForm({'f_0': 'A', 'f_1': 'B'})
++        self.assertTrue(form.is_valid())
++        self.assertInHTML('<input type="text" name="f_0" value="A" required id="id_f_0">', form.as_p())
++        self.assertInHTML('<input type="text" name="f_1" value="B" required id="id_f_1">', form.as_p())
++
++        # Missing one required subfield -> invalid.
++        form = BothRequiredForm({'f_0': 'A', 'f_1': ''})
++        self.assertFalse(form.is_valid())
++        form = BothRequiredForm({'f_0': '', 'f_1': 'B'})
++        self.assertFalse(form.is_valid())
++
++    def test_parent_not_required_no_required_attrs_and_validation(self):
++        # Parent field not required: no 'required' attribute should be rendered on subwidgets.
++        form = NonRequiredParentForm({'f_0': '', 'f_1': ''})
++        self.assertTrue(form.is_valid())
++        self.assertInHTML('<input type="text" name="f_0" id="id_f_0">', form.as_p())
++        self.assertInHTML('<input type="text" name="f_1" id="id_f_1">', form.as_p())
++
++        # Optional filled while required empty -> invalid when mixed inputs are provided.
++        form = NonRequiredParentForm({'f_0': '', 'f_1': 'x'})
++        self.assertFalse(form.is_valid())
++
++        # Required filled while optional empty -> valid.
++        form = NonRequiredParentForm({'f_0': 'x', 'f_1': ''})
++        self.assertTrue(form.is_valid())
++
++class HiddenSubwidgetUseRequiredAttributeTests(SimpleTestCase):
++    def test_hidden_required_subwidget_has_no_required_attr(self):
++        class HiddenRequiredForm(Form):
++            f = PartiallyRequiredField(
++                fields=(CharField(required=True), CharField(required=False)),
++                required=True,
++                require_all_fields=False,
++                widget=MultiWidget(widgets=[HiddenInput(), TextInput()]),
++            )
++        form = HiddenRequiredForm({})
++        # Hidden subwidget should not render 'required' because use_required_attribute() returns False.
++        self.assertNotRegex(form.as_p(), r'<input[^>]*type="hidden"[^>]*id="id_f_0"[^>]*required')
++
++class FileInputUseRequiredAttributeTests(SimpleTestCase):
++    def test_required_file_subwidget_omits_required_when_initial(self):
++        class FileRequiredForm(Form):
++            f = PartiallyRequiredField(
++                fields=(CharField(required=True), CharField(required=False)),
++                required=True,
++                require_all_fields=False,
++                widget=MultiWidget(widgets=[FileInput(), TextInput()]),
++                initial='existing',
++            )
++        form = FileRequiredForm({})
++        # FileInput.use_required_attribute(initial) returns False when initial is truthy,
++        # so the 'required' attribute must not be rendered on the file subwidget.
++        self.assertNotRegex(form.as_p(), r'<input[^>]*type="file"[^>]*id="id_f_0"[^>]*required')
++
++class SelectUseRequiredAttributeTests(SimpleTestCase):
++    def test_required_select_subwidget_omits_required_if_first_choice_nonempty(self):
++        class SelectRequiredForm(Form):
++            f = PartiallyRequiredField(
++                fields=(CharField(required=True), CharField(required=False)),
++                required=True,
++                require_all_fields=False,
++                widget=MultiWidget(widgets=[Select(choices=[('a', 'A'), ('', 'Empty')]), TextInput()]),
++            )
++        form = SelectRequiredForm({})
++        # For Select, 'required' should not be rendered if the first option has a non-empty value.
++        self.assertNotRegex(form.as_p(), r'<select[^>]*id="id_f_0"[^>]*required')
++
++class CheckboxMultipleUseRequiredAttributeTests(SimpleTestCase):
++    def test_required_checkbox_multiple_subwidget_has_no_required_attr(self):
++        class CheckboxRequiredForm(Form):
++            f = PartiallyRequiredField(
++                fields=(MultipleChoiceField(required=True, choices=[('a','A'),('b','B')]), CharField(required=False)),
++                required=True,
++                require_all_fields=False,
++                widget=MultiWidget(widgets=[CheckboxSelectMultiple(choices=[('a','A'),('b','B')]), TextInput()]),
++            )
++        form = CheckboxRequiredForm({})
++        # CheckboxSelectMultiple.use_required_attribute() returns False, so the 'required' attribute
++        # must not be rendered on checkbox inputs.
++        self.assertNotRegex(form.as_p(), r'<input[^>]*type="checkbox"[^>]*required')
++        # Also ensure the subwidget's attrs dict does not contain 'required'.
++        bf = form['f']
++        attrs0 = bf[0].data['attrs']
++        self.assertFalse(attrs0.get('required', False))

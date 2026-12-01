@@ -1,0 +1,104 @@
+diff --git a/tests/staticfiles_tests/test_storage.py b/tests/staticfiles_tests/test_storage.py
+index dc45a0b839..be2a2dd7a1 100644
+--- a/tests/staticfiles_tests/test_storage.py
++++ b/tests/staticfiles_tests/test_storage.py
+@@ -203,8 +203,52 @@ class TestHashedFiles:
+         self.assertIn(os.path.join('cached', 'css', 'window.css'), stats['post_processed'])
+         self.assertIn(os.path.join('cached', 'css', 'img', 'window.png'), stats['unmodified'])
+         self.assertIn(os.path.join('test', 'nonascii.css'), stats['post_processed'])
++        # No file should be yielded twice in post_processed stats.
++        self.assertCountEqual(stats['post_processed'], set(stats['post_processed']))
+         self.assertPostCondition()
+ 
++    def test_post_processing_unique_across_multiple_runs(self):
++        """Running collectstatic multiple times doesn't accumulate duplicates."""
++        collectstatic_args = {
++            'interactive': False,
++            'verbosity': 0,
++            'link': False,
++            'clear': False,
++            'dry_run': False,
++            'post_process': True,
++            'use_default_ignore_patterns': True,
++            'ignore_patterns': ['*.ignoreme'],
++        }
++        collectstatic_cmd = CollectstaticCommand()
++        collectstatic_cmd.set_options(**collectstatic_args)
++        stats_first = collectstatic_cmd.collect()
++        self.assertCountEqual(stats_first['post_processed'], set(stats_first['post_processed']))
++
++        # Run a second time; still no duplicates should appear.
++        collectstatic_cmd = CollectstaticCommand()
++        collectstatic_cmd.set_options(**collectstatic_args)
++        stats_second = collectstatic_cmd.collect()
++        self.assertCountEqual(stats_second['post_processed'], set(stats_second['post_processed']))
++
++    def test_post_processing_unique_with_reduced_pass_limit(self):
++        """Limiting max_post_process_passes does not introduce duplicate yields."""
++        collectstatic_args = {
++            'interactive': False,
++            'verbosity': 0,
++            'link': False,
++            'clear': False,
++            'dry_run': False,
++            'post_process': True,
++            'use_default_ignore_patterns': True,
++            'ignore_patterns': ['*.ignoreme'],
++        }
++        # Ensure the passes setting is at least 1 and then run collectstatic.
++        storage.staticfiles_storage.max_post_process_passes = 2
++        collectstatic_cmd = CollectstaticCommand()
++        collectstatic_cmd.set_options(**collectstatic_args)
++        stats = collectstatic_cmd.collect()
++        self.assertCountEqual(stats['post_processed'], set(stats['post_processed']))
++
+     def test_css_import_case_insensitive(self):
+         relpath = self.hashed_file_path("cached/styles_insensitive.css")
+         self.assertEqual(relpath, "cached/styles_insensitive.3fa427592a53.css")
+@@ -568,3 +612,46 @@ class TestCollectionHashedFilesCache(CollectionTestCase):
+                 content = relfile.read()
+                 self.assertIn(b'foo.57a5cb9ba68d.png', content)
+                 self.assertIn(b'xyz.57a5cb9ba68d.png', content)
++@override_settings(
++    STATICFILES_STORAGE='django.contrib.staticfiles.storage.ManifestStaticFilesStorage',
++)
++class TestPostProcessFinalYieldNames(TestHashedFiles, CollectionTestCase):
++    """
++    Ensure that post_process() yields the final hashed name for adjustable files,
++    not an intermediate name from an earlier pass.
++    """
++    def test_post_process_yields_final_hashed_names_for_adjustable_files(self):
++        # Build the found_files mapping like collectstatic does.
++        ignore_patterns = ['*.ignoreme']
++        found_files = {}
++        for finder in finders.get_finders():
++            for path, src_storage in finder.list(ignore_patterns):
++                if getattr(src_storage, 'prefix', None):
++                    prefixed_path = os.path.join(src_storage.prefix, path)
++                else:
++                    prefixed_path = path
++                found_files.setdefault(prefixed_path, (src_storage, path))
++
++        # Clear in-memory hashed mapping to avoid interference.
++        storage.staticfiles_storage.hashed_files.clear()
++
++        # Run post_process and collect yields.
++        yielded = {}
++        processor = storage.staticfiles_storage.post_process(found_files, dry_run=False)
++        for original_path, processed_path, processed in processor:
++            if isinstance(processed, Exception):
++                raise processed
++            if processed:
++                yielded[original_path] = processed_path
++
++        # Choose adjustable files that involve nested substitutions.
++        adjustable = [
++            os.path.join('cached', 'absolute.css'),
++            os.path.join('cached', 'relative.css'),
++        ]
++
++        for path in adjustable:
++            # Ensure the file was yielded and that its processed path equals the final hashed path.
++            self.assertIn(path, yielded, msg="Adjustable file was not yielded: %r" % path)
++            expected_final = self.hashed_file_path(path)
++            self.assertEqual(yielded[path], expected_final, "Yielded processed path is not final for %r" % path)

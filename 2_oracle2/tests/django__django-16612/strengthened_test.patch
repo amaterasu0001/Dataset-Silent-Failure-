@@ -1,0 +1,328 @@
+diff --git a/tests/admin_views/test_admin_append_slash_queries.py b/tests/admin_views/test_admin_append_slash_queries.py
+new file mode 100644
+index 0000000000..2ff24e07c0
+--- /dev/null
++++ b/tests/admin_views/test_admin_append_slash_queries.py
+@@ -0,0 +1,322 @@
++from urllib.parse import urlencode, quote
++
++from django.contrib.auth.models import User
++from django.test import override_settings, TestCase
++from django.urls import reverse
++
++
++@override_settings(ROOT_URLCONF='admin_views.urls')
++
++
++class AdminAppendSlashQueryStringTests(TestCase):
++    """
++    Tests for AdminSite.catch_all_view() when APPEND_SLASH=True and
++    query strings are present.
++
++    These tests reproduce the regression scenario and extend coverage
++    over multiple edge cases and configurations.
++    """
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_staff_query_single_param(self):
++        """
++        Staff user, known admin URL, missing trailing slash and a simple
++        query string should be redirected to the same URL with slash and
++        query preserved.
++        """
++        superuser = User.objects.create_user(
++            username="staff",
++            password="secret",
++            email="staff@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin:admin_views_article_changelist")
++        # Drop last slash and add query.
++        response = self.client.get(f"{known_url[:-1]}?id=1")
++        self.assertRedirects(
++            response,
++            f"{known_url}?id=1",
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_staff_query_multiple_params(self):
++        """
++        Multiple query parameters should all be preserved in the redirect.
++        Order is not asserted strictly; content is what matters.
++        """
++        superuser = User.objects.create_user(
++            username="staff2",
++            password="secret",
++            email="staff2@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin:admin_views_article_changelist")
++        params = {"id": "1", "page": "2", "search": "foo"}
++        query = urlencode(params)
++        response = self.client.get(f"{known_url[:-1]}?{query}")
++        self.assertEqual(response.status_code, 301)
++        self.assertTrue(response["Location"].startswith(known_url + "?"))
++        # Parse out the query string for comparison.
++        redirected_query = response["Location"].split("?", 1)[1]
++        for key, value in params.items():
++            part = f"{key}={value}"
++            self.assertIn(part, redirected_query)
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_staff_query_special_chars(self):
++        """
++        Query strings with characters that require quoting are preserved.
++        """
++        superuser = User.objects.create_user(
++            username="staff3",
++            password="secret",
++            email="staff3@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin:admin_views_article_changelist")
++        # Use a value that includes spaces and special characters.
++        value = "a value/?&%"
++        encoded_value = quote(value, safe="")
++        response = self.client.get(f"{known_url[:-1]}?q={encoded_value}")
++        self.assertRedirects(
++            response,
++            f"{known_url}?q={encoded_value}",
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True)
++    def test_already_has_slash_staff_query_no_redirect(self):
++        """
++        When the URL already has a trailing slash, the admin should not
++        redirect just because a query string is present, and the query
++        must be preserved in the response URL.
++        """
++        superuser = User.objects.create_user(
++            username="staff4",
++            password="secret",
++            email="staff4@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin:admin_views_article_changelist")
++        response = self.client.get(f"{known_url}?id=1")
++        # No redirect, but we still expect a 403 (permission check) and the
++        # request path to include the query string.
++        self.assertEqual(response.status_code, 403)
++        self.assertEqual(response.request["PATH_INFO"], known_url)
++        self.assertEqual(response.request["QUERY_STRING"], "id=1")
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_script_name_query_string(self):
++        """
++        SCRIPT_NAME set by the WSGI server should be respected, with the
++        query preserved after redirect.
++        """
++        superuser = User.objects.create_user(
++            username="staff5",
++            password="secret",
++            email="staff5@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin:admin_views_article_changelist")
++        response = self.client.get(f"{known_url[:-1]}?id=1", SCRIPT_NAME="/prefix/")
++        self.assertRedirects(
++            response,
++            f"/prefix{known_url}?id=1",
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True, FORCE_SCRIPT_NAME="/prefix/")
++    def test_missing_slash_force_script_name_query_string(self):
++        """
++        FORCE_SCRIPT_NAME behaves similarly to SCRIPT_NAME, but is
++        applied via settings.
++        """
++        superuser = User.objects.create_user(
++            username="staff6",
++            password="secret",
++            email="staff6@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin:admin_views_article_changelist")
++        response = self.client.get(f"{known_url[:-1]}?id=1")
++        self.assertRedirects(
++            response,
++            f"/prefix{known_url}?id=1",
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_non_staff_user_query_string(self):
++        """
++        Non-staff user hitting a missing-slash admin URL with query
++        should be redirected to the login page, with a properly encoded
++        ``next`` parameter that contains both path and query string.
++        """
++        user = User.objects.create_user(
++            username="user1",
++            password="secret",
++            email="user1@example.com",
++            is_staff=False,
++        )
++        self.client.force_login(user)
++        known_url = reverse("admin:admin_views_article_changelist")
++        response = self.client.get(f"{known_url[:-1]}?id=1")
++        # next should contain the full URL including query, URL-encoded.
++        self.assertRedirects(
++            response,
++            "/test_admin/admin/login/?next=/test_admin/admin/admin_views/article"
++            "%3Fid%3D1",
++        )
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_unknown_admin_url_query_string(self):
++        """
++        Unknown admin URL with missing slash and query should still
++        result in 404 (no admin match), even though APPEND_SLASH is True.
++        """
++        superuser = User.objects.create_user(
++            username="staff7",
++            password="secret",
++            email="staff7@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        unknown_url = "/test_admin/admin/unknown/"
++        response = self.client.get(f"{unknown_url[:-1]}?id=1")
++        self.assertEqual(response.status_code, 404)
++
++    @override_settings(APPEND_SLASH=False)
++    def test_append_slash_false_staff_query_string(self):
++        """
++        When APPEND_SLASH is False, a missing-slash URL with query for
++        a known admin view should not be redirected and should return
++        404 (no match).
++        """
++        superuser = User.objects.create_user(
++            username="staff8",
++            password="secret",
++            email="staff8@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin:admin_views_article_changelist")
++        response = self.client.get(f"{known_url[:-1]}?id=1")
++        self.assertEqual(response.status_code, 404)
++
++    #
++    # Same types of tests for the admin10 site where final_catch_all_view=False.
++    #
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_admin10_staff_query_single_param(self):
++        superuser = User.objects.create_user(
++            username="staff10",
++            password="secret",
++            email="staff10@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin10:admin_views_article_changelist")
++        response = self.client.get(f"{known_url[:-1]}?id=1")
++        self.assertRedirects(
++            response,
++            f"{known_url}?id=1",
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_admin10_unknown_url_query_string(self):
++        """
++        For the admin10 site (no final catch-all), unknown URLs with
++        missing slash and query should return 404.
++        """
++        superuser = User.objects.create_user(
++            username="staff11",
++            password="secret",
++            email="staff11@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        unknown_url = "/test_admin/admin10/unknown/"
++        response = self.client.get(f"{unknown_url[:-1]}?id=1")
++        self.assertEqual(response.status_code, 404)
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_admin10_non_staff_query_string_redirects_login(self):
++        """
++        For admin10, a non-staff user with missing-slash URL and query
++        should still be redirected to login and preserve the query in
++        the next parameter.
++        """
++        user = User.objects.create_user(
++            username="user10",
++            password="secret",
++            email="user10@example.com",
++            is_staff=False,
++        )
++        self.client.force_login(user)
++        known_url = reverse("admin10:admin_views_article_changelist")
++        response = self.client.get(f"{known_url[:-1]}?id=1")
++        # First redirect just appends the slash and preserves the query;
++        # the login redirect (302) happens on the subsequent request.
++        self.assertRedirects(
++            response,
++            f"{known_url}?id=1",
++            status_code=301,
++            fetch_redirect_response=False,
++        )
++
++    @override_settings(APPEND_SLASH=True)
++    def test_missing_slash_admin10_known_url_query_multiple_params(self):
++        """
++        Ensure admin10 redirects preserve multiple query parameters.
++        """
++        superuser = User.objects.create_user(
++            username="staff12",
++            password="secret",
++            email="staff12@example.com",
++            is_staff=True,
++        )
++        self.client.force_login(superuser)
++        known_url = reverse("admin10:admin_views_article_changelist")
++        params = {"id": "1", "page": "3"}
++        query = urlencode(params)
++        response = self.client.get(f"{known_url[:-1]}?{query}")
++        self.assertEqual(response.status_code, 301)
++        self.assertTrue(response["Location"].startswith(known_url + "?"))
++        redirected_query = response["Location"].split("?", 1)[1]
++        for key, value in params.items():
++            self.assertIn(f"{key}={value}", redirected_query)
++
++    #
++    # Outside admin URL to confirm we don't interfere with non-admin views.
++    #
++
++    @override_settings(APPEND_SLASH=True)
++    def test_non_admin_url_with_query_not_redirected_by_admin(self):
++        """
++        A non-admin URL with missing slash and query should not be
++        redirected through the admin catch_all_view, and its behavior
++        is governed by the normal URLconf / APPEND_SLASH mechanisms.
++        """
++        # The project used by these tests has a non-admin view "non_admin10".
++        url = reverse("non_admin10")
++        # Construct a URL without the trailing slash and with a query.
++        response = self.client.get(f"{url[:-1]}?id=1")
++        # Existing tests assert that non_admin10 without slash is redirected
++        # to the slash version; here we just check that query is preserved.
++        self.assertEqual(response.status_code, 301)
++        self.assertTrue(response["Location"].startswith(url + "?"))
++        self.assertIn("id=1", response["Location"])

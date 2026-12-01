@@ -1,0 +1,121 @@
+diff --git a/tests/test_ext_viewcode_epub_singlehtml.py b/tests/test_ext_viewcode_epub_singlehtml.py
+new file mode 100644
+index 000000000..7e8762062
+--- /dev/null
++++ b/tests/test_ext_viewcode_epub_singlehtml.py
+@@ -0,0 +1,115 @@
++import os
++import glob
++import zipfile
++import shutil
++
++import pytest
++from sphinx.errors import SphinxError
++from sphinx.registry import SphinxComponentRegistry
++
++
++def _exists_in_outdir_or_epub(outdir, relpath):
++    # normalize outdir to string path
++    base = str(outdir)
++    # direct existence in output directory
++    if os.path.exists(os.path.join(base, relpath)):
++        return True
++    # check inside generated EPUB archive
++    for epub in glob.glob(os.path.join(base, '*.epub')):
++        try:
++            with zipfile.ZipFile(epub) as zf:
++                # zip uses posix-style paths; relpath is already posix-style
++                if relpath in zf.namelist():
++                    return True
++        except zipfile.BadZipFile:
++            continue
++    return False
++
++
++@pytest.mark.sphinx('epub', testroot='ext-viewcode', freshenv=True)
++def test_viewcode_epub_default(app, status, warning):
++    # Force _viewcode_modules to exist so collect_pages hits the epub guard return
++    def _init(app_):
++        app_.builder.env._viewcode_modules = {}  # ensure attribute exists
++    app.connect('builder-inited', _init)
++
++    # default: viewcode pages must not be generated for epub
++    app.build(force_all=True)
++    assert not _exists_in_outdir_or_epub(app.outdir, '_modules/spam/mod1.xhtml')
++
++
++@pytest.mark.sphinx('epub', testroot='ext-viewcode', freshenv=True, confoverrides={'viewcode_enable_epub': True})
++def test_viewcode_epub_enabled(app, status, warning):
++    # when enabled: viewcode pages must be generated for epub
++    app.build(force_all=True)
++    assert _exists_in_outdir_or_epub(app.outdir, '_modules/spam/mod1.xhtml')
++
++
++@pytest.mark.sphinx('singlehtml', testroot='ext-viewcode')
++def test_viewcode_singlehtml_no_modules(app, status, warning):
++    # Force _viewcode_modules to exist so collect_pages hits the singlehtml guard return
++    def _init(app_):
++        app_.builder.env._viewcode_modules = {}  # ensure attribute exists
++    app.connect('builder-inited', _init)
++
++    # singlehtml should not generate viewcode module pages at all
++    app.build(force_all=True)
++    assert not (app.outdir / '_modules').exists()
++    assert not (app.outdir / '_modules' / 'spam' / 'mod1.html').exists()
++
++
++@pytest.mark.sphinx('singlehtml', testroot='ext-viewcode', confoverrides={'viewcode_enable_epub': True})
++def test_viewcode_singlehtml_ignores_epub_flag(app, status, warning):
++    # even if epub flag is enabled, singlehtml must not generate module pages
++    app.build(force_all=True)
++    assert not (app.outdir / '_modules').exists()
++
++
++def _has_epub3_builder() -> bool:
++    try:
++        reg = SphinxComponentRegistry()
++        # Will raise SphinxError if not available via entry point
++        reg.preload_builder(None, 'epub3')  # type: ignore[arg-type]
++        return True
++    except SphinxError:
++        return False
++    except Exception:
++        return False
++
++
++@pytest.mark.skipif(not _has_epub3_builder(), reason="epub3 builder not available")
++@pytest.mark.sphinx('epub3', testroot='ext-viewcode', freshenv=True)
++def test_viewcode_epub3_default(app, status, warning):
++    # default: viewcode pages must not be generated for epub3
++    app.build(force_all=True)
++    assert not _exists_in_outdir_or_epub(app.outdir, '_modules/spam/mod1.xhtml')
++
++
++@pytest.mark.skipif(not _has_epub3_builder(), reason="epub3 builder not available")
++@pytest.mark.sphinx('epub3', testroot='ext-viewcode', freshenv=True, confoverrides={'viewcode_enable_epub': True})
++def test_viewcode_epub3_enabled(app, status, warning):
++    # when enabled: viewcode pages must be generated for epub3
++    app.build(force_all=True)
++    assert _exists_in_outdir_or_epub(app.outdir, '_modules/spam/mod1.xhtml')
++@pytest.mark.sphinx('epub', testroot='ext-viewcode', freshenv=True)
++def test_viewcode_epub_renamed_to_epub3_default(app, status, warning):
++    # Simulate an epub3-like builder by directly renaming the epub builder to 'epub3'
++    # This should be treated as an epub variant and must not generate viewcode pages
++    # when viewcode_enable_epub is False (default).
++    app.builder.name = 'epub3'
++    # Clean previous outputs from earlier tests sharing the same outdir
++    base = str(app.outdir)
++    # remove generated module pages directory if exists
++    try:
++        shutil.rmtree(str(app.outdir / '_modules'))
++    except Exception:
++        pass
++    # remove any previously generated epub archives
++    for epub in glob.glob(os.path.join(base, '*.epub')):
++        try:
++            os.remove(epub)
++        except Exception:
++            pass
++    app.build(force_all=True)
++    # viewcode pages must not be generated for epub3 by default
++    assert not _exists_in_outdir_or_epub(app.outdir, '_modules/spam/mod1.xhtml')

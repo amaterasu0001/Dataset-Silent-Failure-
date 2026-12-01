@@ -1,0 +1,185 @@
+diff --git a/xarray/tests/test_min_count_nd.py b/xarray/tests/test_min_count_nd.py
+new file mode 100644
+index 00000000..557f517e
+--- /dev/null
++++ b/xarray/tests/test_min_count_nd.py
+@@ -0,0 +1,179 @@
++import numpy as np
++import pytest
++
++import xarray as xr
++from xarray.testing import assert_allclose
++
++# Reuse helpers from existing tests
++from xarray.tests.test_duck_array_ops import (
++    construct_dataarray,
++    assert_dask_array,
++    has_dask,
++)
++
++@pytest.mark.parametrize("dtype", [float, int, np.float32, np.bool_])
++@pytest.mark.parametrize("dask", [False, True])
++@pytest.mark.parametrize("func", ["sum", "prod"])
++def test_min_count_nd_all_dims_equivalence(dtype, dask, func):
++    if dask and not has_dask:
++        pytest.skip("requires dask")
++
++    # 3D array with NaNs, min_count across multiple dims should work
++    min_count = 3
++    dim_num = 3
++    da = construct_dataarray(dim_num, dtype, contains_nan=True, dask=dask)
++    # Supply all dims explicitly
++    actual = getattr(da, func)(dim=["x", "y", "z"], skipna=True, min_count=min_count)
++    # Supplying all dims is equivalent to supplying `...`
++    expected = getattr(da, func)(dim=..., skipna=True, min_count=min_count)
++
++    assert_allclose(actual, expected)
++    assert_dask_array(actual, dask)
++
++@pytest.mark.parametrize("dtype", [float, int, np.float32, np.bool_])
++@pytest.mark.parametrize("dask", [False, True])
++@pytest.mark.parametrize("skipna", [False, True])
++@pytest.mark.parametrize("func", ["sum", "prod"])
++def test_multiple_dims_equivalent_to_sequential(dtype, dask, skipna, func):
++    if dask and not has_dask:
++        pytest.skip("requires dask")
++    da = construct_dataarray(3, dtype, contains_nan=True, dask=dask)
++
++    actual = getattr(da, func)(("x", "y"), skipna=skipna)
++    expected = getattr(getattr(da, func)("x", skipna=skipna), func)("y", skipna=skipna)
++    assert_allclose(actual, expected)
++
++@pytest.mark.parametrize("func", ["sum", "prod"])
++@pytest.mark.parametrize("dask", [False, True])
++def test_min_count_various_thresholds(func, dask):
++    if dask and not has_dask:
++        pytest.skip("requires dask")
++
++    # Build a 3D float array with some NaNs to exercise min_count
++    da = construct_dataarray(3, float, contains_nan=True, dask=dask)
++
++    # Total number of elements when reducing over all dims
++    total = da.sizes["x"] * da.sizes["y"] * da.sizes["z"]
++
++    # min_count=0 should always return the reduction (like default behavior)
++    res0 = getattr(da, func)(dim=["x", "y", "z"], skipna=True, min_count=0)
++    exp0 = getattr(da, func)(dim=..., skipna=True)
++    assert_allclose(res0, exp0)
++    assert_dask_array(res0, dask)
++
++    # min_count=1 should be same as skipna reduction computed via dim=...
++    res1 = getattr(da, func)(dim=["x", "y", "z"], skipna=True, min_count=1)
++    exp1 = getattr(da, func)(dim=..., skipna=True, min_count=1)
++    assert_allclose(res1, exp1)
++
++    # min_count=total should match the result produced by using dim=... with the same min_count
++    rest = getattr(da, func)(dim=["x", "y", "z"], skipna=True, min_count=total)
++    expt = getattr(da, func)(dim=..., skipna=True, min_count=total)
++    assert_allclose(rest, expt)
++
++    # min_count greater than total: ensure equivalence with dim=...
++    res_gt = getattr(da, func)(dim=["x", "y", "z"], skipna=True, min_count=total + 1)
++    exp_gt = getattr(da, func)(dim=..., skipna=True, min_count=total + 1)
++    assert_allclose(res_gt, exp_gt)
++
++@pytest.mark.parametrize("dtype", [float, int])
++@pytest.mark.parametrize("func", ["sum", "prod"])
++def test_min_count_dim_permutations(dtype, func):
++    # Non-dask case; verify that any permutation of dims yields same as dim=...
++    da = construct_dataarray(3, dtype, contains_nan=True, dask=False)
++    dims = ["x", "y", "z"]
++    perms = [
++        ["x", "y", "z"],
++        ["x", "z", "y"],
++        ["y", "x", "z"],
++        ["y", "z", "x"],
++        ["z", "x", "y"],
++        ["z", "y", "x"],
++    ]
++    for min_count in [1, 3, da.sizes["x"]]:
++        expected = getattr(da, func)(dim=..., skipna=True, min_count=min_count)
++        for p in perms:
++            actual = getattr(da, func)(dim=p, skipna=True, min_count=min_count)
++            assert_allclose(actual, expected)
++
++@pytest.mark.parametrize("func", ["sum", "prod"])
++def test_min_count_all_dims_none_equivalence(func):
++    # dim=None reduces all dims; verify it matches dim=... under min_count
++    da = construct_dataarray(3, float, contains_nan=True, dask=False)
++    mc = 2
++    a1 = getattr(da, func)(dim=None, skipna=True, min_count=mc)
++    a2 = getattr(da, func)(dim=..., skipna=True, min_count=mc)
++    assert_allclose(a1, a2)
++
++def test_min_count_with_boolean_data_skipna_variants():
++    # Boolean data: ensure min_count doesn't error with multiple dims and matches dim=... result
++    da = construct_dataarray(3, np.bool_, contains_nan=True, dask=False)
++    # When dtype is boolean and contains_nan=True, NaNs will be introduced via promotion
++    for skipna in [True]:
++        rsum = da.sum(dim=["x", "y", "z"], skipna=skipna, min_count=1)
++        esum = da.sum(dim=..., skipna=skipna, min_count=1)
++        assert_allclose(rsum, esum)
++
++        rprod = da.prod(dim=["x", "y", "z"], skipna=skipna, min_count=1)
++        eprod = da.prod(dim=..., skipna=skipna, min_count=1)
++        assert_allclose(rprod, eprod)
++
++def test_original_failure_reproduction():
++    # Reproduce original error scenario: sum with min_count over multiple dims should not raise
++    da = xr.DataArray([[1.0, 2, 3], [4, 5, 6]])
++    # Using all dims as a list
++    out = da.sum(["dim_0", "dim_1"], min_count=1)
++    # Compare to dim=...
++    exp = da.sum(dim=..., min_count=1)
++    assert_allclose(out, exp)
++@pytest.mark.parametrize("func", ["sum", "prod"])
++def test_min_count_multi_axis_null_mask_and_fill_assignment(func):
++    # Construct a 3D array with shape (x=2, y=2, z=2)
++    # For z=0: only 1 valid along (x,y) -> with min_count=2, should be filled (NaN)
++    # For z=1: 3 valid along (x,y) -> meets min_count, should compute normal reduction
++    vals = np.array(
++        [
++            [[np.nan, 2.0], [np.nan, 3.0]],
++            [[1.0, 4.0], [np.nan, np.nan]],
++        ]
++    )
++    da = xr.DataArray(vals, dims=("x", "y", "z"))
++    min_count = 2
++    # Reduce across two axes; axis will be a tuple internally and hit the multi-axis path
++    actual = getattr(da, func)(dim=["x", "y"], skipna=True, min_count=min_count)
++    # z=0 should be NaN due to insufficient valid count; z=1 should be numeric
++    if func == "sum":
++        expected_vals = np.array([np.nan, 2.0 + 3.0 + 4.0])
++    else:  # prod
++        expected_vals = np.array([np.nan, 2.0 * 3.0 * 4.0])
++    expected = xr.DataArray(expected_vals, dims=("z",))
++    assert_allclose(actual, expected)
++    # Ensure dtype is floating (due to possible NaN fill)
++    assert np.issubdtype(actual.dtype, np.floating)
++
++def test_min_count_multi_axis_integer_dtype_promotion_and_fill():
++    # Integer data cannot represent NaN; with min_count > total_count across reduced axes,
++    # all positions should be filled with NaN and dtype promoted to float.
++    # Shape (x=2, y=3, z=2); reduce across (x,y) leaving z dimension
++    ints = np.arange(2 * 3 * 2).reshape(2, 3, 2)
++    da = xr.DataArray(ints, dims=("x", "y", "z"))
++    # total count along (x,y) is 6; set min_count to 7 so every z position is invalid
++    res = da.sum(dim=["x", "y"], skipna=True, min_count=7)
++    # All entries should be NaN, and dtype should be float due to promotion
++    assert np.issubdtype(res.dtype, np.floating)
++    assert np.isnan(res.values).all()
++@pytest.mark.parametrize("func", ["sum", "prod"])
++def test_min_count_multi_axis_boundary_requires_product_count(func):
++    # Shape with differing axis lengths (x=2, y=3, z=2) so product != sum.
++    # Reduce across (x, y) with min_count equal to the true product (6).
++    # With no NaNs, the correct implementation should not null out results.
++    vals = np.arange(2 * 3 * 2, dtype=float).reshape(2, 3, 2)
++    da = xr.DataArray(vals, dims=("x", "y", "z"))
++    min_count = da.sizes["x"] * da.sizes["y"]  # 2 * 3 = 6
++
++    actual = getattr(da, func)(dim=["x", "y"], skipna=True, min_count=min_count)
++    expected = getattr(da, func)(dim=["x", "y"], skipna=True)
++
++    # Correct behavior: matches standard reduction and contains no NaNs
++    assert_allclose(actual, expected)
++    assert not np.isnan(actual.values).any()

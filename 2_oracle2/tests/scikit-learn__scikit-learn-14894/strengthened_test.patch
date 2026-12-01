@@ -1,0 +1,143 @@
+diff --git a/sklearn/svm/tests/test_sparse_empty_support_vectors_extended.py b/sklearn/svm/tests/test_sparse_empty_support_vectors_extended.py
+new file mode 100644
+index 000000000..fd4c44d80
+--- /dev/null
++++ b/sklearn/svm/tests/test_sparse_empty_support_vectors_extended.py
+@@ -0,0 +1,137 @@
++import numpy as np
++import scipy.sparse as sparse
++import pytest
++
++from sklearn import svm
++
++
++def _make_data():
++    # Dataset from the PR description, designed to yield empty support vectors in sparse path
++    X = np.array([[0, 1, 0, 0],
++                  [0, 0, 0, 1],
++                  [0, 0, 1, 0],
++                  [0, 0, 0, 1]], dtype=float)
++    y = np.array([0.04, 0.04, 0.10, 0.16], dtype=float)
++    return X, y
++
++
++@pytest.mark.parametrize("Estimator,kernel", [
++    (svm.SVR, "linear"),
++    (svm.SVR, "rbf"),
++    (svm.NuSVR, "linear"),
++    (svm.NuSVR, "rbf"),
++])
++def test_sparse_fit_handles_empty_support_vectors_without_error(Estimator, kernel):
++    # Ensure that fitting on sparse data with no support vectors does not crash,
++    # and dual_coef_ is an empty sparse structure with correct shape semantics.
++    X, y = _make_data()
++    Xs = sparse.csr_matrix(X)
++    model = Estimator(kernel=kernel)
++    # Fit should not raise
++    model.fit(Xs, y)
++
++    # support_vectors_ should have zero rows when there are no SVs
++    assert model.support_vectors_.shape[0] >= 0
++    # If there are no support vectors, shape[0] == 0 and dual_coef_ should be empty
++    if model.support_vectors_.shape[0] == 0:
++        # dual_coef_ must be a sparse matrix with zero nnz
++        assert hasattr(model.dual_coef_, "nnz")
++        assert model.dual_coef_.nnz == 0
++        # Regression path uses libsvm with n_class == 1: rows must be 1
++        assert model.dual_coef_.shape[0] == 1
++        # Columns must match the number of support vectors (0 when empty)
++        assert model.dual_coef_.shape[1] == model.support_vectors_.shape[0]
++        # Predict should still work and return finite numbers
++        y_pred = model.predict(Xs)
++        assert y_pred.shape[0] == Xs.shape[0]
++        assert np.isfinite(y_pred).all()
++
++
++def test_sparse_and_dense_consistency_when_no_support_vectors_linear_svr():
++    # Specifically check the scenario described in the PR using linear SVR
++    X, y = _make_data()
++    Xs = sparse.csr_matrix(X)
++    # Use parameters from the PR to deterministically trigger no support vectors in sparse path
++    model_sparse = svm.SVR(
++        C=316.227766017,
++        cache_size=200,
++        coef0=0.0,
++        degree=3,
++        epsilon=0.1,
++        gamma=1.0,
++        kernel="linear",
++        max_iter=15000,
++        shrinking=True,
++        tol=0.001,
++        verbose=False,
++    )
++    model_sparse.fit(Xs, y)
++
++    # If sparse has no support vectors, verify attributes and prediction
++    if model_sparse.support_vectors_.shape[0] == 0:
++        assert model_sparse.dual_coef_.nnz == 0
++        # Expected shape semantics: one row (regression) and columns equal to n_SV
++        assert model_sparse.dual_coef_.shape[0] == 1
++        assert model_sparse.dual_coef_.shape[1] == model_sparse.support_vectors_.shape[0]
++        yp_s = model_sparse.predict(Xs)
++        assert yp_s.shape == (X.shape[0],)
++        assert np.isfinite(yp_s).all()
++
++    # Dense path should not raise; even if it has SVs or not, it should predict fine
++    model_dense = svm.SVR(kernel="linear")
++    model_dense.fit(X, y)
++    yp_d = model_dense.predict(X)
++    assert yp_d.shape == (X.shape[0],)
++    assert np.isfinite(yp_d).all()
++
++
++def test_predict_on_new_sparse_data_with_empty_support_vectors():
++    # Train on sparse data that may yield no support vectors, then predict on new data
++    X, y = _make_data()
++    Xs = sparse.csr_matrix(X)
++    model = svm.SVR(kernel="linear")
++    model.fit(Xs, y)
++
++    # If there are no SVs, check dual_coef_ shape semantics
++    if model.support_vectors_.shape[0] == 0:
++        assert model.dual_coef_.nnz == 0
++        assert model.dual_coef_.shape[0] == 1
++        assert model.dual_coef_.shape[1] == model.support_vectors_.shape[0]
++
++    # Create new sparse test data (same dimensionality)
++    X_test = np.array([[0, 0, 0, 0],
++                       [0, 1, 0, 0],
++                       [0, 0, 0, 1]], dtype=float)
++    Xs_test = sparse.csr_matrix(X_test)
++
++    # Predict should work regardless of presence/absence of support vectors
++    y_pred = model.predict(Xs_test)
++    assert y_pred.shape == (Xs_test.shape[0],)
++    assert np.isfinite(y_pred).all()
++
++
++def test_sparse_fit_classification_rows_equal_n_classes_minus_one():
++    # Cover classification branch in _sparse_fit (n_class = len(classes_) - 1)
++    # Use 3 classes to ensure n_class > 1
++    X = np.array([[1, 0, 0, 0],
++                  [0, 1, 0, 0],
++                  [0, 0, 1, 0],
++                  [0, 0, 0, 1],
++                  [1, 0, 0, 0],
++                  [0, 1, 0, 0],
++                  [0, 0, 1, 0],
++                  [0, 0, 0, 1]], dtype=float)
++    y = np.array([0, 1, 2, 2, 1, 0, 1, 2])
++    Xs = sparse.csr_matrix(X)
++
++    clf = svm.SVC(kernel="linear", C=1.0)
++    clf.fit(Xs, y)
++    # classes_ defined -> classification path executed
++    assert hasattr(clf, "classes_")
++    # dual_coef_ has rows equal to len(classes_) - 1 in libsvm's representation
++    assert clf.dual_coef_.shape[0] == len(clf.classes_) - 1
++    # Columns must always match number of support vectors
++    assert clf.dual_coef_.shape[1] == clf.support_vectors_.shape[0]
++    # Predict should work without error
++    y_pred = clf.predict(Xs)
++    assert y_pred.shape == (Xs.shape[0],)

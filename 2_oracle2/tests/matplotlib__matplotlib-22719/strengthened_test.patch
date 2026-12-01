@@ -1,0 +1,131 @@
+diff --git a/a.py b/a.py
+new file mode 100644
+index 0000000000..822899eca3
+--- /dev/null
++++ b/a.py
+@@ -0,0 +1,125 @@
++import os, sys
++sys.path.insert(0, os.path.join(os.path.dirname(__file__), "lib"))
++import logging
++import warnings
++import numpy as np
++import pytest
++
++import matplotlib as mpl
++mpl.use("Agg", force=True)
++
++import matplotlib.pyplot as plt
++from matplotlib import MatplotlibDeprecationWarning
++
++
++def _no_matplotlib_depr_warnings(run):
++    with warnings.catch_warnings(record=True) as rec:
++        warnings.simplefilter("always", MatplotlibDeprecationWarning)
++        run()
++    assert not any(issubclass(w.category, MatplotlibDeprecationWarning) for w in rec), \
++        "Unexpected MatplotlibDeprecationWarning was emitted"
++
++
++def test_no_deprecation_on_empty_data_and_no_info_log(caplog):
++    caplog.set_level(logging.INFO, logger="matplotlib.category")
++    f, ax = plt.subplots()
++    try:
++        # Pre-set categorical units on x-axis using strings
++        ax.xaxis.update_units(["a", "b"])
++        # Plot empty data; should not emit deprecation warnings or info logs
++        _no_matplotlib_depr_warnings(lambda: ax.plot([], []))
++        # Ensure no info log about convertible strings on empty data
++        assert not [rec for rec in caplog.records if rec.name == "matplotlib.category" and rec.levelno >= logging.INFO]
++        # Axis.convert_xunits should handle empty data without warnings or errors and return empty array
++        def _convert():
++            res = ax.convert_xunits([])
++            # Do not require a specific return type; just ensure it's empty.
++            assert np.asarray(res).size == 0
++        _no_matplotlib_depr_warnings(_convert)
++    finally:
++        plt.close(f)
++
++
++def test_no_deprecation_on_various_empty_containers():
++    containers = [
++        [],                                 # empty list
++        (),                                 # empty tuple
++        np.array([]),                       # empty ndarray
++        np.array([], dtype=object),         # empty object ndarray
++        np.ma.array([], mask=True),         # empty masked array
++    ]
++    for c in containers:
++        f, ax = plt.subplots()
++        try:
++            ax.xaxis.update_units(["a", "b"])
++            _no_matplotlib_depr_warnings(lambda: ax.plot(c, c))
++        finally:
++            plt.close(f)
++
++
++def test_convert_xunits_on_empty_return_empty_array_no_warning():
++    f, ax = plt.subplots()
++    try:
++        ax.xaxis.update_units(["a", "b"])
++        def _convert():
++            out = ax.convert_xunits([])
++            # Do not require a specific return type; just ensure it's empty.
++            assert np.asarray(out).size == 0
++        _no_matplotlib_depr_warnings(_convert)
++    finally:
++        plt.close(f)
++
++
++def test_numeric_data_with_categorical_units_converts_numeric_without_error():
++    # Verify numeric data passes through conversion when categorical units are set,
++    # without assuming a specific warning behavior.
++    f, ax = plt.subplots()
++    try:
++        ax.xaxis.update_units(["a", "b"])
++        with warnings.catch_warnings(record=True) as rec:
++            warnings.simplefilter("always", MatplotlibDeprecationWarning)
++            lines = ax.plot([1, 2], [1, 2])
++        line = lines[0]
++        # Confirm xdata is numeric passthrough [1., 2.]
++        xdata = np.asarray(line.get_xdata(orig=False), dtype=float)
++        assert np.array_equal(xdata, np.array([1.0, 2.0]))
++    finally:
++        plt.close(f)
++
++
++def test_info_log_on_all_convertible_strings_non_empty(caplog):
++    # Non-empty strings that are all convertible to numbers/dates should emit info log
++    caplog.set_level(logging.INFO, logger="matplotlib.category")
++    f, ax = plt.subplots()
++    try:
++        ax.plot(['1', '2', '3'], [0, 1, 2])
++        assert any(rec.name == "matplotlib.category" and rec.levelno >= logging.INFO for rec in caplog.records)
++    finally:
++        plt.close(f)
++
++
++def test_no_info_log_on_update_units_empty_data(caplog):
++    # Updating units with empty data should not emit info logs
++    caplog.set_level(logging.INFO, logger="matplotlib.category")
++    f, ax = plt.subplots()
++    try:
++        ax.xaxis.update_units([])
++        assert not [rec for rec in caplog.records if rec.name == "matplotlib.category" and rec.levelno >= logging.INFO]
++    finally:
++        plt.close(f)
++
++
++def test_bytes_categories_and_empty_plot_no_warning():
++    # Ensure bytes categories are supported and empty plotting emits no deprecation warnings
++    f, ax = plt.subplots()
++    try:
++        ax.xaxis.update_units([b"a", b"b"])
++        _no_matplotlib_depr_warnings(lambda: ax.plot([], []))
++        # Also test convert_xunits with empty under bytes categories
++        _no_matplotlib_depr_warnings(lambda: ax.convert_xunits([]))
++    finally:
++        plt.close(f)
++
++
++if __name__ == "__main__":
++    pytest.main(["-rA", __file__])

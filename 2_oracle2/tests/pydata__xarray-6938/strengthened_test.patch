@@ -1,0 +1,209 @@
+diff --git a/xarray/tests/test_swap_dims_no_mutation.py b/xarray/tests/test_swap_dims_no_mutation.py
+new file mode 100644
+index 00000000..8895cf1f
+--- /dev/null
++++ b/xarray/tests/test_swap_dims_no_mutation.py
+@@ -0,0 +1,203 @@
++import numpy as np
++import pandas as pd
++import xarray as xr
++
++
++def test_swap_dims_does_not_mutate_original_data_var_becomes_dim_coord():
++    # Reproduce MVCE: data variable 'lev' used to swap dims should not mutate original ds
++    nz = 11
++    ds = xr.Dataset(
++        data_vars={
++            "y": ("z", np.random.rand(nz)),
++            "lev": ("z", np.arange(nz) * 10),
++        },
++    )
++
++    # Perform some roundtrip operations similar to the MVCE to produce ds2
++    ds2 = (
++        ds.swap_dims(z="lev")
++        .rename_dims(lev="z")
++        .reset_index("lev")
++        .reset_coords()
++    )
++
++    # Precondition: 'lev' is a data variable on ds2, with dims ('z',)
++    assert "lev" in ds2.data_vars
++    assert ds2["lev"].dims == ("z",)
++
++    # Capture a deep copy for safety
++    ds2_before = ds2.copy(deep=True)
++
++    # Now swap dims using 'lev' as the new dimension
++    result = ds2.swap_dims(z="lev")
++
++    # The result should have dimension 'lev'
++    assert "lev" in result.dims
++    assert result.dims["lev"] == nz
++
++    # Critically: the original ds2 should be unchanged
++    assert ds2["lev"].dims == ("z",)
++    # And overall dataset structure should remain unchanged
++    assert set(ds2.dims) == set(ds2_before.dims)
++    assert set(ds2.variables) == set(ds2_before.variables)
++    # Values must remain identical
++    xr.testing.assert_identical(ds2, ds2_before)
++
++
++def test_swap_dims_does_not_mutate_when_coord_used_as_new_dim():
++    # If the variable to become the new dimension is already a coordinate,
++    # swap_dims should still not mutate the original dataset's coordinate dims.
++    n = 5
++    arr = np.arange(n)
++    ds = xr.Dataset(
++        data_vars={"a": ("x", arr * 2)},
++        coords={"c": ("x", arr + 10)},
++    )
++
++    # Precondition checks
++    assert ds["c"].dims == ("x",)
++    ds_before = ds.copy(deep=True)
++
++    # Swap from dimension 'x' to coordinate 'c'
++    result = ds.swap_dims(x="c")
++
++    # Result should have 'c' as new dimension name
++    assert "c" in result.dims
++    assert result.dims["c"] == n
++
++    # Original should be unchanged; notably ds['c'].dims must remain ('x',)
++    assert ds["c"].dims == ("x",)
++    xr.testing.assert_identical(ds, ds_before)
++
++
++def test_swap_dims_with_multiindex_coord_does_not_mutate_original():
++    # Use a MultiIndex coordinate to swap dims; ensure no mutation of original dataset
++    n = 6
++    # Create pairs (i, j)
++    pairs = [(i, j) for i in range(2) for j in range(3)]
++    assert len(pairs) == n
++    mi = pd.MultiIndex.from_tuples(pairs, names=["i", "j"])
++
++    ds = xr.Dataset(
++        data_vars={"v": ("xy", np.arange(n))},
++        coords={"mi": ("xy", mi)},
++    )
++
++    # Precondition
++    assert ds["mi"].dims == ("xy",)
++    ds_before = ds.copy(deep=True)
++
++    # Swap from dim 'xy' to multiindex coordinate 'mi'
++    result = ds.swap_dims(xy="mi")
++
++    # Result should have 'mi' as new dimension
++    assert "mi" in result.dims
++    assert result.dims["mi"] == n
++    # The result should carry a MultiIndex coordinate named 'mi'
++    assert isinstance(result.get_index("mi"), pd.MultiIndex)
++    assert result.get_index("mi").names == ["i", "j"]
++
++    # Original dataset must be unchanged
++    assert ds["mi"].dims == ("xy",)
++    xr.testing.assert_identical(ds, ds_before)
++
++
++if __name__ == "__main__":
++    import pytest
++    raise SystemExit(pytest.main([__file__, "-q"]))
++def test_dataarray_swap_dims_does_not_mutate_original():
++    nz = 7
++    da = xr.DataArray(
++        np.random.rand(nz),
++        dims=("z",),
++        coords={"lev": ("z", np.arange(nz) * 3)},
++        name="y",
++    )
++
++    da_before = da.copy(deep=True)
++    result = da.swap_dims(z="lev")
++
++    # Result dims should be swapped
++    assert result.dims == ("lev",)
++    assert result.sizes["lev"] == nz
++
++    # Original DataArray unchanged
++    assert da.coords["lev"].dims == ("z",)
++    xr.testing.assert_identical(da, da_before)
++
++
++def test_dataarray_swap_dims_with_multiindex_coord_no_mutation():
++    n = 8
++    pairs = [(i, j) for i in range(2) for j in range(4)]
++    assert len(pairs) == n
++    mi = pd.MultiIndex.from_tuples(pairs, names=["i", "j"])
++
++    da = xr.DataArray(
++        np.arange(n),
++        dims=("xy",),
++        coords={"mi": ("xy", mi)},
++        name="v",
++    )
++
++    da_before = da.copy(deep=True)
++    out = da.swap_dims(xy="mi")
++
++    # Out has 'mi' dimension and associated MultiIndex
++    assert out.dims == ("mi",)
++    idx = out.get_index("mi")
++    assert isinstance(idx, pd.MultiIndex)
++    assert idx.names == ["i", "j"]
++
++    # Original DA unchanged
++    assert da.coords["mi"].dims == ("xy",)
++    xr.testing.assert_identical(da, da_before)
++
++
++def test_variable_to_index_variable_returns_copy_and_no_mutation():
++    v = xr.Variable(("x",), [1, 2, 3])
++    iv = v.to_index_variable()
++    # Should be a copy and an IndexVariable
++    from xarray.core.variable import IndexVariable
++    assert isinstance(iv, IndexVariable)
++    assert iv is not v
++    # Mutating dims on the returned variable must not affect the original
++    iv.dims = ("y",)
++    assert v.dims == ("x",)
++def test_swap_dims_preserves_existing_indexed_coords_branch():
++    # Create a 2D dataset with two dimension coordinates that both have indexes
++    y = np.array([10, 20])
++    x = np.array([0, 1, 2])
++    lev = x + 100  # auxiliary 1D coord along x
++
++    ds = xr.Dataset(
++        data_vars={"a": (("y", "x"), np.arange(y.size * x.size).reshape(y.size, x.size))},
++        coords={"y": ("y", y), "x": ("x", x), "lev": ("x", lev)},
++    )
++
++    # Sanity: both 'y' and 'x' are indexed dimension coordinates
++    y_idx_before = ds.get_index("y")
++    x_idx_before = ds.get_index("x")
++    assert isinstance(y_idx_before, pd.Index)
++    assert isinstance(x_idx_before, pd.Index)
++
++    ds_before = ds.copy(deep=True)
++
++    # Swap 'x' to 'lev' while leaving 'y' unchanged; this should hit the branch
++    # where k in result_dims and k in self._indexes for k='y'
++    out = ds.swap_dims({"x": "lev"})
++
++    # Result dims should be {'y', 'lev'}
++    assert set(out.dims) == {"y", "lev"}
++    assert out.dims["y"] == y.size
++    assert out.dims["lev"] == x.size
++
++    # The 'y' index should be preserved (k in self._indexes branch)
++    assert out.get_index("y").equals(y_idx_before)
++
++    # The new 'lev' index should be created implicitly and equal to the lev values
++    lev_idx = out.get_index("lev")
++    assert isinstance(lev_idx, pd.Index)
++    np.testing.assert_array_equal(lev_idx.values, lev)
++
++    # Original dataset remains unchanged
++    xr.testing.assert_identical(ds, ds_before)

@@ -1,0 +1,109 @@
+diff --git a/sympy/polys/tests/test_sqf_grouping_new.py b/sympy/polys/tests/test_sqf_grouping_new.py
+new file mode 100644
+index 0000000000..f682a2e40c
+--- /dev/null
++++ b/sympy/polys/tests/test_sqf_grouping_new.py
+@@ -0,0 +1,103 @@
++from sympy import symbols, sqf_list, expand, sin, Rational, sqf, Pow
++
++x, y = symbols('x y')
++
++def _assert_sqf(expr, coeff_expected, mapping_expected):
++    coeff, factors = sqf_list(expr)
++    assert coeff == coeff_expected
++    # Build mapping from exponent -> factor (product of bases at that exponent)
++    got = {}
++    for f, k in factors:
++        assert k not in got
++        got[k] = f
++    assert set(got.keys()) == set(mapping_expected.keys())
++    for k, expected_expr in mapping_expected.items():
++        # Compare up to algebraic equivalence
++        assert expand(got[k] - expected_expr) == 0
++
++def test_sqf_list_groups_same_exponent_factors_basic():
++    # Primary issue: group factors that share same multiplicity
++    p = (x**2 + 1) * (x - 1)**2 * (x - 2)**3 * (x - 3)**3
++    expected_map = {
++        1: (x**2 + 1),
++        2: (x - 1),
++        3: (x**2 - 5*x + 6),  # (x - 2)*(x - 3)
++    }
++    _assert_sqf(p, 1, expected_map)
++
++def test_sqf_list_groups_all_multiplicity_one_factors():
++    # All factors have multiplicity 1 -> grouped into a single factor
++    p = x*(x + y)
++    _assert_sqf(p, 1, {1: expand(p)})
++
++    # Multiple multiplicity-1 factors
++    q = x*(x + 1)*(x + 2)
++    _assert_sqf(q, 1, {1: expand(q)})
++
++def test_sqf_list_coefficient_handling_and_grouping():
++    # Coefficient remains separate; grouping happens per multiplicity
++    p = -3 * (x - 1) * (x + 2)**2 * (x + 3)**2 * (x - 4)
++    # exp=1 factor: (x - 1)*(x - 4); exp=2 factor: (x + 2)*(x + 3)
++    exp1 = expand((x - 1)*(x - 4))
++    exp2 = (x + 2)*(x + 3)
++    _assert_sqf(p, -3, {1: exp1, 2: exp2})
++
++def test_sqf_list_multivariate_grouping():
++    # Multivariate product with all multiplicity-1 factors groups into a single factor
++    p = x*y*(x + y)
++    _assert_sqf(p, 1, {1: expand(p)})
++
++def test_sqf_list_already_aggregated_polynomial_regression():
++    # Regression: already aggregated as (x-2)*(x**2-1)**2
++    # Should stay as one factor at exp=1 and one at exp=2
++    p = x**5 - 2*x**4 - 2*x**3 + 4*x**2 + x - 2
++    _assert_sqf(p, 1, {1: (x - 2), 2: (x**2 - 1)})
++
++def test_sqf_list_sorting_by_exponent_and_grouping_stability():
++    # Ensure grouping by exponent is correct regardless of output order
++    p = (x - 2)**3 * (x - 1) * (x - 3)**2
++    expected_map = {
++        1: (x - 1),
++        2: (x - 3),
++        3: (x - 2),
++    }
++    _assert_sqf(p, 1, expected_map)
++
++def _test_sqf_list_noninteger_exponents_and_mixed():
++    # Covers: numeric power coeff (2**3), base number with symbolic exp (3**xr),
++    # PolificationFailed (sin(xr)), positive coeff with non-integer exponent,
++    # and positivity-based splitting under non-integer exponent.
++    xr = symbols('xr', real=True)
++    t = symbols('t', positive=True)
++    expr = (2*t*(xr - 1))**Rational(1, 2) * (3**xr) * (2**3) * sin(xr)
++    expected_map = { Rational(1, 2): 2*t*(xr - 1), xr: 3, 1: sin(xr) }
++    _assert_sqf(expr, 8, expected_map)
++
++def test_sqf_noninteger_exponents_and_mixed_branches():
++    # Exercise branches in _symbolic_factor_list:
++    # - 5912: numeric ** numeric contributes to overall coefficient
++    # - 5915: numeric base with symbolic exponent (3**xr) stays as a power factor
++    # - 5923: PolificationFailed path with sin(xr) included as a factor
++    # - 5932: positive numeric coefficient (2) with non-integer exponent is separated
++    # - 5943-5949: split non-integer exponent across positive factor t and unknown-sign (xr - 1)
++    xr = symbols('xr', real=True)
++    t = symbols('t', positive=True)
++    pow_expr = Pow(2, 3, evaluate=False)
++    expr = (2*t*(xr - 1))**Rational(1, 2) * (3**xr) * pow_expr * sin(xr)
++    res = sqf(expr)
++
++    # Inspect power factors
++    coeff, rest = res.as_coeff_Mul()
++    assert coeff == 8
++
++    powdict = res.as_powers_dict()
++    # 5915: numeric base with symbolic exponent preserved
++    assert powdict.get(3) == xr
++    # 5932: positive numeric coefficient separated under non-integer exponent
++    assert powdict.get(2) == Rational(1, 2)
++    # 5943-5945: positive symbol separated with scaled exponent
++    assert powdict.get(t) == Rational(1, 2)
++    # 5947-5949: unknown-sign factor grouped under non-integer exponent
++    assert powdict.get(xr - 1) == Rational(1, 2)
++    # 5923: non-polynomial factor survives (as multiplicative factor with exponent 1)
++    assert powdict.get(sin(xr), 1) == 1

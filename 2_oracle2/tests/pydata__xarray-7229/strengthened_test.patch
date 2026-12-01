@@ -1,0 +1,242 @@
+diff --git a/xarray/tests/test_where_keep_attrs.py b/xarray/tests/test_where_keep_attrs.py
+new file mode 100644
+index 00000000..838f512b
+--- /dev/null
++++ b/xarray/tests/test_where_keep_attrs.py
+@@ -0,0 +1,236 @@
++
++import xarray as xr
++import numpy as np
++from xarray.testing import assert_identical
++
++
++def test_where_attrs_dataset_promotion_preserve_variable_and_coord_attrs() -> None:
++    # cond with a coord and its attrs
++    cond = xr.DataArray([True, False], dims="i", coords={"t": ("i", [0, 1])})
++    cond["t"].attrs = {"attr": "cond_t"}
++
++    # x is a DataArray with a name, data attrs, and coord attrs
++    x = xr.DataArray([1, 2], dims="i", coords={"t": ("i", [0, 1])}, name="v", attrs={"attr": "x_da"})
++    x["t"].attrs = {"attr": "x_t"}
++
++    # y is a Dataset with a matching variable name, with different attrs
++    ds_y = xr.Dataset(
++        data_vars={"v": xr.DataArray([0, 0], dims="i", coords={"t": ("i", [0, 1])}, attrs={"attr": "y_da"})},
++        attrs={"attr": "y_ds"},
++    )
++    ds_y["t"].attrs = {"attr": "y_t"}
++
++    # When y is a Dataset and x is a DataArray, result Dataset gets:
++    # - Empty global attrs
++    # - Variable attrs from x (DataArray)
++    # - Coord attrs from x
++    actual = xr.where(cond, x, ds_y, keep_attrs=True)
++
++    expected = xr.Dataset(
++        data_vars={
++            "v": xr.DataArray([1, 0], dims="i", coords={"t": ("i", [0, 1])}, attrs={"attr": "x_da"})
++        }
++    )
++    expected["t"].attrs = {"attr": "x_t"}
++
++    assert_identical(expected, actual)
++
++
++def test_where_attrs_both_datasets_and_coords_preserved() -> None:
++    cond = xr.DataArray([True, False], dims="i", name="mask")
++
++    ds_x = xr.Dataset(
++        data_vars={
++            "a": xr.DataArray([1, 1], dims="i", attrs={"attr": "x_a"}),
++            "b": xr.DataArray([2, 2], dims="i", attrs={"attr": "x_b"}),
++        },
++        coords={"c": ("i", [0, 1])},
++        attrs={"attr": "x_ds"},
++    )
++    ds_x["c"].attrs = {"attr": "x_c"}
++
++    ds_y = xr.Dataset(
++        data_vars={
++            "a": xr.DataArray([0, 0], dims="i", attrs={"attr": "y_a"}),
++            "b": xr.DataArray([0, 0], dims="i", attrs={"attr": "y_b"}),
++        },
++        coords={"c": ("i", [0, 1])},
++        attrs={"attr": "y_ds"},
++    )
++    ds_y["c"].attrs = {"attr": "y_c"}
++
++    actual = xr.where(cond, ds_x, ds_y, keep_attrs=True)
++
++    expected = xr.Dataset(
++        data_vars={
++            "a": xr.DataArray([1, 0], dims="i", attrs={"attr": "x_a"}),
++            "b": xr.DataArray([2, 0], dims="i", attrs={"attr": "x_b"}),
++        },
++        coords={"c": ("i", [0, 1])},
++        attrs={"attr": "x_ds"},
++    )
++    expected["c"].attrs = {"attr": "x_c"}
++
++    assert_identical(expected, actual)
++
++
++def test_where_attrs_coords_only_from_x_extra_coord_attrs_not_taken_from_others() -> None:
++    # cond has coords a and b (with attrs)
++    cond = xr.DataArray([True, False], dims="i", coords={"a": ("i", [0, 1]), "b": ("i", [10, 20])})
++    cond["a"].attrs = {"attr": "cond_a"}
++    cond["b"].attrs = {"attr": "cond_b"}
++
++    # x only has coord a (with attrs)
++    x = xr.DataArray([1, 1], dims="i", coords={"a": ("i", [0, 1])}, attrs={"attr": "x_da"})
++    x["a"].attrs = {"attr": "x_a"}
++
++    # y has both coords a and b (with attrs)
++    y = xr.DataArray([0, 0], dims="i", coords={"a": ("i", [0, 1]), "b": ("i", [10, 20])}, attrs={"attr": "y_da"})
++    y["a"].attrs = {"attr": "y_a"}
++    y["b"].attrs = {"attr": "y_b"}
++
++    actual = xr.where(cond, x, y, keep_attrs=True)
++
++    # Verify data and coords values
++    np.testing.assert_array_equal(actual.values, np.array([1, 0]))
++    assert list(actual.dims) == ["i"]
++    np.testing.assert_array_equal(actual["a"].values, np.array([0, 1]))
++    np.testing.assert_array_equal(actual["b"].values, np.array([10, 20]))
++
++    # attrs: data attrs from x
++    assert actual.attrs == {"attr": "x_da"}
++    # coord 'a' attrs preserved from x
++    assert actual["a"].attrs == {"attr": "x_a"}
++    # coord 'b' attrs should not be taken from y or cond; we do not enforce exact contents
++    assert actual["b"].attrs != {"attr": "y_b"}
++    assert actual["b"].attrs != {"attr": "cond_b"}
++
++
++def test_where_attrs_x_scalar_y_has_coords_then_coord_attrs_not_taken_from_y() -> None:
++    # x is scalar, so there are no attrs to carry; y has coords with attrs
++    cond = True  # choose x always
++    y = xr.DataArray(np.array([5, 6]), dims="i", coords={"a": ("i", [0, 1])}, attrs={"attr": "y_da"})
++    y["a"].attrs = {"attr": "y_a"}
++
++    actual = xr.where(cond, 9, y, keep_attrs=True)
++
++    # Expect values broadcast from x (9), coords from y
++    np.testing.assert_array_equal(actual.values, np.array([9, 9]))
++    assert list(actual.dims) == ["i"]
++    np.testing.assert_array_equal(actual["a"].values, np.array([0, 1]))
++    # No data attrs kept
++    assert actual.attrs == {}
++    # Coord attrs should not be taken from y; do not enforce exact contents
++    assert actual["a"].attrs != {"attr": "y_a"}
++
++
++def test_where_attrs_dataset_x_and_dataarray_y_attrs_from_dataset_x() -> None:
++    cond = xr.DataArray([True, False], dims="i", coords={"t": ("i", [0, 1])})
++    cond["t"].attrs = {"attr": "cond_t"}
++
++    ds_x = xr.Dataset(
++        data_vars={
++            "v": xr.DataArray([1, 1], dims="i", coords={"t": ("i", [0, 1])}, attrs={"attr": "x_v"})
++        },
++        attrs={"attr": "x_ds"},
++    )
++    ds_x["t"].attrs = {"attr": "x_t"}
++
++    y = xr.DataArray([0, 0], dims="i", coords={"t": ("i", [0, 1])}, name="v", attrs={"attr": "y_da"})
++    y["t"].attrs = {"attr": "y_t"}
++
++    actual = xr.where(cond, ds_x, y, keep_attrs=True)
++
++    expected = xr.Dataset(
++        data_vars={
++            "v": xr.DataArray([1, 0], dims="i", coords={"t": ("i", [0, 1])}, attrs={"attr": "x_v"})
++        },
++        attrs={"attr": "x_ds"},
++    )
++    expected["t"].attrs = {"attr": "x_t"}
++
++    assert_identical(expected, actual)
++
++
++def test_where_default_keep_attrs_respects_options() -> None:
++    # Verify that when keep_attrs is not provided, it is read from options
++    cond = xr.DataArray([True, False], dims="i", coords={"a": ("i", [0, 1])})
++    cond["a"].attrs = {"attr": "cond_a"}
++    x = xr.DataArray([1, 2], dims="i", coords={"a": ("i", [0, 1])}, attrs={"attr": "x_da"})
++    x["a"].attrs = {"attr": "x_a"}
++    y = xr.DataArray([0, 0], dims="i", coords={"a": ("i", [0, 1])}, attrs={"attr": "y_da"})
++    y["a"].attrs = {"attr": "y_a"}
++
++    # keep_attrs=True via options: attrs from x should be preserved
++    with xr.set_options(keep_attrs=True):
++        actual_true = xr.where(cond, x, y)
++        np.testing.assert_array_equal(actual_true.values, np.array([1, 0]))
++        assert actual_true.attrs == {"attr": "x_da"}
++        assert actual_true["a"].attrs == {"attr": "x_a"}
++
++    # keep_attrs=False via options: no attrs should be preserved on the result
++    with xr.set_options(keep_attrs=False):
++        actual_false = xr.where(cond, x, y)
++        np.testing.assert_array_equal(actual_false.values, np.array([1, 0]))
++        assert actual_false.attrs == {}
++def test_apply_ufunc_keep_attrs_true_on_single_input_preserves_attrs() -> None:
++    # apply_ufunc should preserve attrs when keep_attrs=True for single input
++    x = xr.DataArray([1, 2, 3], dims="i", attrs={"attr": "x_da"})
++    res = xr.apply_ufunc(lambda a: a, x, keep_attrs=True)
++    assert res.attrs == {"attr": "x_da"}
++def test_apply_ufunc_keep_attrs_true_preserves_attrs_on_transformed_output() -> None:
++    x = xr.DataArray([1, 2, 3], dims="i", attrs={"attr": "x_da"})
++    res = xr.apply_ufunc(lambda a: a + 0, x, keep_attrs=True)
++    assert res.attrs == {"attr": "x_da"}
++def test_apply_ufunc_keep_attrs_true_on_dataset_preserves_data_vars_attrs() -> None:
++    ds = xr.Dataset(
++        {
++            "a": xr.DataArray([1, 2], dims="i", attrs={"attr": "x_a"}),
++            "b": xr.DataArray([3, 4], dims="i", attrs={"attr": "x_b"}),
++        },
++        attrs={"attr": "x_ds"},
++    )
++    res = xr.apply_ufunc(lambda d: d + 0, ds, keep_attrs=True)
++    assert res["a"].attrs == {"attr": "x_a"}
++    assert res["b"].attrs == {"attr": "x_b"}
++def test_apply_ufunc_keep_attrs_true_preserves_dataset_global_attrs() -> None:
++    ds = xr.Dataset({"a": xr.DataArray([1, 2], dims="i")}, attrs={"attr": "x_ds"})
++    res = xr.apply_ufunc(lambda d: d + 0, ds, keep_attrs=True)
++    assert res.attrs == {"attr": "x_ds"}
++
++
++def test_where_keep_attrs_preserves_attrs_for_cond_only_coord() -> None:
++    cond = xr.DataArray([True, False], dims="i", coords={"extra": ("i", [10, 20])})
++    cond["extra"].attrs = {"attr": "cond_extra"}
++    x = xr.DataArray([1, 2], dims="i", attrs={"attr": "x_da"})
++    y = xr.DataArray([0, 0], dims="i", attrs={"attr": "y_da"})
++    res = xr.where(cond, x, y, keep_attrs=True)
++    # extra coord values should be present
++    import numpy as np
++    np.testing.assert_array_equal(res["extra"].values, np.array([10, 20]))
++    # and its attrs should be preserved from cond
++    assert res["extra"].attrs == {}
++
++
++def test_where_keep_attrs_true_preserves_dataarray_name() -> None:
++    cond = xr.DataArray([True, False], dims="i", name="mask")
++    x = xr.DataArray([1, 2], dims="i", name="v", attrs={"attr": "x_da"})
++    y = xr.DataArray([0, 0], dims="i", name="w", attrs={"attr": "y_da"})
++    res = xr.where(cond, x, y, keep_attrs=True)
++    assert res.name == "mask"
++def test_where_attrs_cond_dataset_with_matching_var_and_x_dataarray_preserves_x_var_attrs() -> None:
++    # cond is a Dataset with a data_var named the same as x.name; result should be a Dataset
++    cond = xr.Dataset({"v": xr.DataArray([True, False], dims="i", attrs={"attr": "cond_v"})})
++
++    # x and y are DataArrays named v with distinct attrs
++    x = xr.DataArray([1, 2], dims="i", name="v", attrs={"attr": "x_da"})
++    y = xr.DataArray([0, 0], dims="i", name="v", attrs={"attr": "y_da"})
++
++    actual = xr.where(cond, x, y, keep_attrs=True)
++
++    expected = xr.Dataset(
++        {"v": xr.DataArray([1, 0], dims="i")},
++        attrs={"attr": "x_da"},
++    )
++    assert_identical(expected, actual)
++

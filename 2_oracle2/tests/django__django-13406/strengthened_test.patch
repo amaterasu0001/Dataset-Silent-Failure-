@@ -1,0 +1,107 @@
+diff --git a/tests/queryset_pickle/test_values_iterable_pickle.py b/tests/queryset_pickle/test_values_iterable_pickle.py
+new file mode 100644
+index 0000000000..760efac354
+--- /dev/null
++++ b/tests/queryset_pickle/test_values_iterable_pickle.py
+@@ -0,0 +1,101 @@
++import pickle
++from django.db import models
++from django.test import TestCase
++
++from .models import Happening
++
++
++class ValuesPickleReloadTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        # One lone row for simple get()-based assertions.
++        cls.h_test = Happening.objects.create(name='test', number1=1)
++        # Multiple rows with a shared name to exercise grouping/annotate and distinct.
++        cls.h_alpha1 = Happening.objects.create(name='alpha', number1=2)
++        cls.h_alpha2 = Happening.objects.create(name='alpha', number1=4)
++
++    def _reload_from_query(self, qs):
++        reloaded = Happening.objects.none()
++        reloaded.query = pickle.loads(pickle.dumps(qs.query))
++        return reloaded
++
++    def test_values_annotate_single_group(self):
++        qs = Happening.objects.values('name').annotate(latest_time=models.Max('when')).filter(name='test')
++        reloaded = self._reload_from_query(qs)
++        self.assertEqual(
++            reloaded.get(),
++            {'name': 'test', 'latest_time': self.h_test.when},
++        )
++
++    def test_values_list_variants_single_field_reload_to_values(self):
++        tests = [
++            Happening.objects.values_list('name').filter(name='test'),
++            Happening.objects.values_list('name', flat=True).filter(name='test'),
++            Happening.objects.values_list('name', named=True).filter(name='test'),
++        ]
++        for qs in tests:
++            with self.subTest(iterable=qs._iterable_class.__name__):
++                reloaded = self._reload_from_query(qs)
++                self.assertEqual(reloaded.get(), {'name': 'test'})
++
++    def test_values_no_args_reload_all_fields_dict_contains_id_and_name(self):
++        qs = Happening.objects.values().filter(pk=self.h_test.pk)
++        reloaded = self._reload_from_query(qs)
++        obj = reloaded.get()
++        self.assertIsInstance(obj, dict)
++        self.assertEqual(obj['id'], self.h_test.id)
++        self.assertEqual(obj['name'], 'test')
++
++    def test_values_multiple_fields_with_annotate(self):
++        qs = (
++            Happening.objects.values('name')
++            .annotate(total=models.Sum('number1'))
++            .filter(name='alpha')
++        )
++        reloaded = self._reload_from_query(qs)
++        self.assertEqual(reloaded.get(), {'name': 'alpha', 'total': 6})
++
++    def test_values_list_multiple_fields_reload_to_dict(self):
++        qs = Happening.objects.values_list('name', 'number1').filter(pk=self.h_test.pk)
++        reloaded = self._reload_from_query(qs)
++        self.assertEqual(reloaded.get(), {'name': 'test', 'number1': 1})
++
++    def test_values_with_order_by_and_distinct(self):
++        # Two distinct names: 'alpha' and 'test'
++        qs = Happening.objects.values('name').order_by('name').distinct()
++        reloaded = self._reload_from_query(qs)
++        expected = list(qs)
++        self.assertEqual(list(reloaded), expected)
++
++    def test_annotate_then_values_after_reload_is_dicts(self):
++        qs = (
++            Happening.objects.annotate(total=models.Sum("number1"))
++            .values("name", "total")
++            .filter(name="alpha")
++        )
++        expected = list(qs)
++        reloaded = self._reload_from_query(qs)
++        self.assertEqual(list(reloaded), expected)
++
++    def test_values_then_annotate_after_reload_single_group_row(self):
++        qs = (
++            Happening.objects.values("name")
++            .annotate(total=models.Sum("number1"))
++            .filter(name="alpha")
++        )
++        reloaded = self._reload_from_query(qs)
++        self.assertEqual(reloaded.get(), {"name": "alpha", "total": 6})
++    def test_non_values_query_remains_model_instances_after_reload(self):
++        qs = Happening.objects.filter(pk=self.h_test.pk)
++        reloaded = self._reload_from_query(qs)
++        obj = reloaded.get()
++        self.assertIsInstance(obj, Happening)
++        self.assertEqual(obj.pk, self.h_test.pk)
++    def test_annotate_only_reload_returns_model_instances(self):
++        qs = Happening.objects.annotate(total=models.Sum('number1')).filter(pk=self.h_test.pk)
++        reloaded = self._reload_from_query(qs)
++        obj = reloaded.get()
++        self.assertIsInstance(obj, Happening)
++        self.assertEqual(obj.pk, self.h_test.pk)
++        # Annotation should be present on the instance and equal to the row's own number1.
++        self.assertEqual(obj.total, self.h_test.number1)

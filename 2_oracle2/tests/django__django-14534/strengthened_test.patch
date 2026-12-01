@@ -1,0 +1,208 @@
+diff --git a/tests/forms_tests/tests/test_boundwidget_subwidgets.py b/tests/forms_tests/tests/test_boundwidget_subwidgets.py
+new file mode 100644
+index 0000000000..b4f3daead2
+--- /dev/null
++++ b/tests/forms_tests/tests/test_boundwidget_subwidgets.py
+@@ -0,0 +1,202 @@
++from django.test import TestCase
++from django.forms import (
++    ChoiceField,
++    MultipleChoiceField,
++    Form,
++    DateTimeField,
++)
++from django.forms.widgets import (
++    CheckboxSelectMultiple,
++    RadioSelect,
++    SelectMultiple,
++    SplitDateTimeWidget,
++)
++
++
++class BoundWidgetSubwidgetsTests(TestCase):
++    def test_checkboxselectmultiple_default_auto_id(self):
++        class SomeForm(Form):
++            field = MultipleChoiceField(
++                choices=[('a', 'A'), ('b', 'B')],
++                widget=CheckboxSelectMultiple,
++            )
++
++        form = SomeForm()
++        subwidgets = form['field'].subwidgets
++        # BoundWidget.id_for_label should reflect the concrete input's id.
++        self.assertEqual(subwidgets[0].id_for_label, 'id_field_0')
++        self.assertEqual(subwidgets[1].id_for_label, 'id_field_1')
++        # And that id should actually appear on the rendered input tag.
++        self.assertIn('id="id_field_0"', subwidgets[0].tag())
++        self.assertIn('id="id_field_1"', subwidgets[1].tag())
++
++    def test_checkboxselectmultiple_custom_auto_id(self):
++        """
++        If auto_id is provided when initializing the form, the generated ID in
++        subwidgets must reflect that pattern.
++        """
++        class SomeForm(Form):
++            field = MultipleChoiceField(
++                choices=[('a', 'A'), ('b', 'B')],
++                widget=CheckboxSelectMultiple,
++            )
++
++        form = SomeForm(auto_id='prefix_%s')
++        subwidgets = form['field'].subwidgets
++        self.assertEqual(subwidgets[0].id_for_label, 'prefix_field_0')
++        self.assertEqual(subwidgets[1].id_for_label, 'prefix_field_1')
++        self.assertIn('id="prefix_field_0"', subwidgets[0].tag())
++        self.assertIn('id="prefix_field_1"', subwidgets[1].tag())
++
++    def test_checkboxselectmultiple_auto_id_false(self):
++        """
++        With auto_id=False, no id attribute is rendered for subwidgets and
++        id_for_label must be None.
++        """
++        class SomeForm(Form):
++            field = MultipleChoiceField(
++                choices=[('a', 'A'), ('b', 'B')],
++                widget=CheckboxSelectMultiple,
++            )
++
++        form = SomeForm(auto_id=False)
++        subwidgets = form['field'].subwidgets
++        self.assertIsNone(subwidgets[0].id_for_label)
++        self.assertIsNone(subwidgets[1].id_for_label)
++        self.assertNotIn('id="', subwidgets[0].tag())
++        self.assertNotIn('id="', subwidgets[1].tag())
++
++    def test_checkboxselectmultiple_widget_attrs_id_overrides(self):
++        """
++        A base id on the widget attrs is used to derive the subwidget ids and
++        id_for_label must use those derived ids.
++        """
++        class SomeForm(Form):
++            field = MultipleChoiceField(
++                choices=[('a', 'A'), ('b', 'B')],
++                widget=CheckboxSelectMultiple(attrs={'id': 'base'}),
++            )
++
++        form = SomeForm()
++        subwidgets = form['field'].subwidgets
++        # CheckboxSelectMultiple derives subwidget ids from the base id.
++        # Exact pattern is implementation-defined, so only assert consistency.
++        id0 = subwidgets[0].id_for_label
++        id1 = subwidgets[1].id_for_label
++        self.assertIsNotNone(id0)
++        self.assertIsNotNone(id1)
++        self.assertIn(f'id="{id0}"', subwidgets[0].tag())
++        self.assertIn(f'id="{id1}"', subwidgets[1].tag())
++
++    def test_checkboxselectmultiple_widget_attrs_id_none(self):
++        """
++        If the widget attrs contain id=None, the widget falls back to generated
++        IDs rather than disabling them. id_for_label must remain consistent
++        with the rendered input id (if any).
++        """
++        class SomeForm(Form):
++            field = MultipleChoiceField(
++                choices=[('a', 'A'), ('b', 'B')],
++                widget=CheckboxSelectMultiple(attrs={'id': None}),
++            )
++
++        form = SomeForm()
++        subwidgets = form['field'].subwidgets
++        for subw in subwidgets:
++            # Whatever id_for_label is, it must match the rendered id attribute.
++            wid = subw.id_for_label
++            if wid is None:
++                self.assertNotIn('id="', subw.tag())
++            else:
++                self.assertIn(f'id="{wid}"', subw.tag())
++
++    def test_radioselect_subwidgets_auto_id_and_custom_attrs(self):
++        """
++        Regression/consistency test for RadioSelect: id_for_label should match
++        the actual id rendered on the input element for various configurations.
++        """
++        class SomeForm(Form):
++            name = ChoiceField(
++                choices=[('john', 'John'), ('paul', 'Paul')],
++                widget=RadioSelect,
++            )
++
++        # Default auto_id
++        form_default = SomeForm()
++        radios_default = list(form_default['name'])
++        self.assertEqual(radios_default[0].id_for_label, 'id_name_0')
++        self.assertEqual(radios_default[1].id_for_label, 'id_name_1')
++        self.assertIn('id="id_name_0"', radios_default[0].tag())
++        self.assertIn('id="id_name_1"', radios_default[1].tag())
++
++        # With widget attrs id override
++        class SomeFormWithId(Form):
++            name = ChoiceField(
++                choices=[('john', 'John'), ('paul', 'Paul')],
++                widget=RadioSelect(attrs={'id': 'radio_base'}),
++            )
++
++        form_widget_id = SomeFormWithId()
++        radios_widget_id = list(form_widget_id['name'])
++        id0 = radios_widget_id[0].id_for_label
++        id1 = radios_widget_id[1].id_for_label
++        self.assertIsNotNone(id0)
++        self.assertIsNotNone(id1)
++        self.assertIn(f'id="{id0}"', radios_widget_id[0].tag())
++        self.assertIn(f'id="{id1}"', radios_widget_id[1].tag())
++
++        # With widget attrs id=None, ensure consistency between id_for_label and
++        # the rendered HTML, without assuming no ids are present.
++        class SomeFormWithIdNone(Form):
++            name = ChoiceField(
++                choices=[('john', 'John'), ('paul', 'Paul')],
++                widget=RadioSelect(attrs={'id': None}),
++            )
++
++        form_widget_id_none = SomeFormWithIdNone()
++        radios_widget_id_none = list(form_widget_id_none['name'])
++        for radio in radios_widget_id_none:
++            rid = radio.id_for_label
++            if rid is None:
++                self.assertNotIn('id="', radio.tag())
++            else:
++                self.assertIn(f'id="{rid}"', radio.tag())
++
++    def test_selectmultiple_subwidgets_consistency(self):
++        """
++        Ensure that other multi-choice widgets that expose subwidgets, such as
++        SelectMultiple, have id_for_label consistent with rendered ids, without
++        assuming a particular id pattern.
++        """
++        class SomeForm(Form):
++            field = MultipleChoiceField(
++                choices=[('x', 'X'), ('y', 'Y')],
++                widget=SelectMultiple,
++            )
++
++        form = SomeForm()
++        subwidgets = form['field'].subwidgets
++        for subw in subwidgets:
++            sid = subw.id_for_label
++            if sid is None:
++                self.assertNotIn('id="', subw.tag())
++            else:
++                self.assertIn(f'id="{sid}"', subw.tag())
++
++        form_no_id = SomeForm(auto_id=False)
++        subwidgets_no_id = form_no_id['field'].subwidgets
++        for subw in subwidgets_no_id:
++            self.assertIsNone(subw.id_for_label)
++            self.assertNotIn('id="', subw.tag())
++
++    def test_splitdatetimewidget_default_auto_id(self):
++        class SomeForm(Form):
++            dt = DateTimeField(widget=SplitDateTimeWidget)
++
++        form = SomeForm()
++        subwidgets = form['dt'].subwidgets
++        # BoundWidget.id_for_label should reflect the concrete input's id for MultiWidget subwidgets.
++        self.assertEqual(subwidgets[0].id_for_label, 'id_dt')
++        self.assertEqual(len(subwidgets), 1)
++        self.assertIn('id="id_dt_0"', subwidgets[0].tag())
++        self.assertIn('id="id_dt_1"', subwidgets[0].tag())

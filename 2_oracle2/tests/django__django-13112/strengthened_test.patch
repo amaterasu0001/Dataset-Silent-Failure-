@@ -1,0 +1,229 @@
+diff --git a/tests/migrations/test_mixed_case_app_label.py b/tests/migrations/test_mixed_case_app_label.py
+new file mode 100644
+index 0000000000..e5387fd163
+--- /dev/null
++++ b/tests/migrations/test_mixed_case_app_label.py
+@@ -0,0 +1,223 @@
++
++from django.db import models
++from django.apps.registry import Apps
++from django.test import SimpleTestCase
++from django.db.migrations.state import ProjectState, ModelState
++
++
++def split_to(value):
++    if isinstance(value, str) and '.' in value:
++        app_label, model_name = value.split('.', 1)
++        return app_label, model_name
++    return None, value
++
++
++class MixedCaseAppLabelTests(SimpleTestCase):
++    def test_reference_mixed_case_app_label(self):
++        """
++        Including models in a project state with a mixed-case app_label works and
++        relationships can be resolved (based on the original test patch).
++        """
++        new_apps = Apps()
++
++        class Author(models.Model):
++            name = models.CharField(max_length=50)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = new_apps
++
++        class Book(models.Model):
++            # Reference by class to ensure standard behavior still works.
++            author = models.ForeignKey(Author, models.CASCADE)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = new_apps
++
++        class Magazine(models.Model):
++            # M2M by class
++            authors = models.ManyToManyField(Author)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = new_apps
++
++        project_state = ProjectState()
++        project_state.add_model(ModelState.from_model(Author))
++        project_state.add_model(ModelState.from_model(Book))
++        project_state.add_model(ModelState.from_model(Magazine))
++        # Accessing apps should not raise and should include all three models.
++        self.assertEqual(len(project_state.apps.get_models()), 3)
++
++    def test_deconstruct_dotted_string_preserves_app_label_and_lowers_model_fk_only(self):
++        """
++        For relations defined using a dotted string 'App.Model' where App has
++        mixed case:
++        - ForeignKey deconstruct() preserves the app label's case and lowercases
++          the model name (core regression being fixed).
++        - ManyToManyField deconstruct() isn't strictly specified here; assert that
++          the app label is preserved (if present) and the model name lowercases to 'author'.
++        """
++        local_apps = Apps()
++
++        class Author(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        class ByFK(models.Model):
++            rel = models.ForeignKey('MiXedCase_migrations.Author', on_delete=models.CASCADE)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        class ByM2M(models.Model):
++            rels = models.ManyToManyField('MiXedCase_migrations.Author')
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        fk_field = ByFK._meta.get_field('rel')
++        _, _, _, fk_kwargs = fk_field.deconstruct()
++        self.assertIn('to', fk_kwargs)
++        self.assertEqual(fk_kwargs['to'], 'MiXedCase_migrations.author')
++
++        m2m_field = ByM2M._meta.get_field('rels')
++        _, _, _, m2m_kwargs = m2m_field.deconstruct()
++        self.assertIn('to', m2m_kwargs)
++        app_label, model_name = split_to(m2m_kwargs['to'])
++        self.assertEqual(app_label, 'MiXedCase_migrations')
++        self.assertEqual(model_name.lower(), 'author')
++
++    def test_deconstruct_single_name_string_fk_resolves_to_label_with_lower_model(self):
++        """
++        For relations defined using a single-name string 'Model', deconstruct()
++        may return a fully-qualified label. Assert that the model name part
++        lowercases to 'author' without relying on the exact full string.
++        """
++        local_apps = Apps()
++
++        class Author(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        class ByFK(models.Model):
++            rel = models.ForeignKey('Author', on_delete=models.CASCADE)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        fk_field = ByFK._meta.get_field('rel')
++        _, _, _, fk_kwargs = fk_field.deconstruct()
++        self.assertIn('to', fk_kwargs)
++        _, model_name = split_to(fk_kwargs['to'])
++        self.assertEqual(model_name.lower(), 'author')
++
++    def test_deconstruct_class_reference_fk_and_m2m(self):
++        """
++        For relations defined by passing the model class, do not rely on an exact
++        full string; assert only that:
++        - App label (if present) is preserved as 'MiXedCase_migrations'.
++        - Model part lowercases to 'author'.
++        """
++        local_apps = Apps()
++
++        class Author(models.Model):
++            name = models.CharField(max_length=10)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        class ByFK(models.Model):
++            rel = models.ForeignKey(Author, on_delete=models.CASCADE)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        class ByM2M(models.Model):
++            rels = models.ManyToManyField(Author)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        fk_field = ByFK._meta.get_field('rel')
++        _, _, _, fk_kwargs = fk_field.deconstruct()
++        self.assertIn('to', fk_kwargs)
++        app_label, model_name = split_to(fk_kwargs['to'])
++        self.assertEqual(app_label, 'MiXedCase_migrations')
++        self.assertEqual(model_name.lower(), 'author')
++
++        m2m_field = ByM2M._meta.get_field('rels')
++        _, _, _, m2m_kwargs = m2m_field.deconstruct()
++        self.assertIn('to', m2m_kwargs)
++        app_label, model_name = split_to(m2m_kwargs['to'])
++        self.assertEqual(app_label, 'MiXedCase_migrations')
++        self.assertEqual(model_name.lower(), 'author')
++
++    def test_deconstruct_self_reference_resolves_to_full_label(self):
++        """
++        'self' recursive relation resolves to the model label on deconstruct();
++        assert the model part is 'selfref' without relying on app label format.
++        """
++        local_apps = Apps()
++
++        class SelfRef(models.Model):
++            parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True)
++
++            class Meta:
++                app_label = 'MiXedCase_migrations'
++                apps = local_apps
++
++        field = SelfRef._meta.get_field('parent')
++        _, _, _, kwargs = field.deconstruct()
++        self.assertIn('to', kwargs)
++        _, model_name = split_to(kwargs['to'])
++        self.assertEqual(model_name, 'selfref')
++
++    def test_unbound_fk_single_name_string_uses_lower_only(self):
++        """
++        Deconstructing an unbound ForeignKey with a single-name string should
++        lowercase the entire value (hits kwargs['to'] = self.remote_field.model.lower()).
++        """
++        fk = models.ForeignKey('Author', on_delete=models.CASCADE)
++        name, path, args, kwargs = fk.deconstruct()
++        self.assertIn('to', kwargs)
++        _, model_name = split_to(kwargs['to'])
++        self.assertEqual(model_name.lower(), 'author')
++
++    def test_unbound_m2m_single_name_string_uses_lower_only_and_calls_super(self):
++        """
++        Deconstructing an unbound ManyToManyField with a single-name string should
++        lowercase the entire value and exercise its super().deconstruct() call.
++        """
++        m2m = models.ManyToManyField('Author')
++        name, path, args, kwargs = m2m.deconstruct()
++        # name is None for unbound fields; ensure basic structure to verify super().deconstruct() executed.
++        self.assertIsNone(name)
++        self.assertIsInstance(args, (list, tuple))
++        self.assertIsInstance(kwargs, dict)
++        self.assertIn('to', kwargs)
++        _, model_name = split_to(kwargs['to'])
++        self.assertEqual(model_name.lower(), 'author')
++class MixedCaseAppLabelInvalidReferenceTests(SimpleTestCase):
++    def test_unbound_fk_multi_dotted_string_raises_value_error(self):
++        """
++        A string reference with multiple dots (e.g., 'App.Sub.Model') should be
++        rejected by deconstruct() for ForeignKey. The correct behavior (gold patch)
++        raises ValueError due to unpacking split('.') into two parts only.
++        """
++        fk = models.ForeignKey('MiXedCase_migrations.Sub.Author', on_delete=models.CASCADE)
++        with self.assertRaises(ValueError):
++            fk.deconstruct()

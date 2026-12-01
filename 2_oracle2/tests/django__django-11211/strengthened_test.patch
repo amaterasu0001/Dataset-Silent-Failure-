@@ -1,0 +1,229 @@
+diff --git a/tests/prefetch_related/models.py b/tests/prefetch_related/models.py
+index 091d600475..f25295a9d3 100644
+--- a/tests/prefetch_related/models.py
++++ b/tests/prefetch_related/models.py
+@@ -172,6 +172,12 @@ class TaggedItem(models.Model):
+         return self.tag
+ 
+ 
++ 
++
++class Article(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=20)
++
+ class Bookmark(models.Model):
+     url = models.URLField()
+     tags = GenericRelation(TaggedItem, related_query_name='bookmarks')
+@@ -188,9 +194,12 @@ class Comment(models.Model):
+     comment = models.TextField()
+ 
+     # Content-object field
+-    content_type = models.ForeignKey(ContentType, models.CASCADE)
++    content_type = models.ForeignKey(ContentType, models.CASCADE, null=True)
+     object_pk = models.TextField()
+     content_object = GenericForeignKey(ct_field="content_type", fk_field="object_pk")
++    content_type_uuid = models.ForeignKey(ContentType, models.CASCADE, related_name='comments', null=True)
++    object_pk_uuid = models.TextField()
++    content_object_uuid = GenericForeignKey(ct_field='content_type_uuid', fk_field='object_pk_uuid')
+ 
+     class Meta:
+         ordering = ['id']
+diff --git a/tests/prefetch_related/test_uuid_gfk_prefetch.py b/tests/prefetch_related/test_uuid_gfk_prefetch.py
+new file mode 100644
+index 0000000000..5aa6dd5eb4
+--- /dev/null
++++ b/tests/prefetch_related/test_uuid_gfk_prefetch.py
+@@ -0,0 +1,192 @@
++import uuid
++import uuid
++
++from django.contrib.contenttypes.models import ContentType
++from django.test import TestCase
++from django.utils.translation import gettext_lazy as _
++
++from .models import Article, Bookmark, Comment, Author, AuthorWithAge, Book, BookWithYear
++
++
++class UUIDGFKPrefetchInstalledModelsTests(TestCase):
++    def test_uuidfield_get_prep_value_on_filter_with_string(self):
++        a = Article.objects.create(name="A")
++        # Filtering by string PK exercises UUIDField.get_prep_value and to_python conversion
++        self.assertTrue(Article.objects.filter(pk=str(a.pk)).exists())
++        self.assertEqual(Article.objects.get(pk=str(a.pk)), a)
++        self.assertEqual(list(Article.objects.filter(pk__in=[str(a.pk)])), [a])
++
++    def test_field_get_prep_value_lazy_char(self):
++        # Using a lazy string ensures Field.get_prep_value handles _proxy____cast
++        lazy_name = _(u"LazyName")
++        art = Article.objects.create(name=lazy_name)
++        self.assertTrue(Article.objects.filter(name=lazy_name).exists())
++
++    def test_prefetch_gfk_uuid_assignment_via_gfk(self):
++        article = Article.objects.create(name='Django')
++        Comment.objects.create(comment='awesome', content_object_uuid=article)
++        qs = Comment.objects.order_by('id').prefetch_related('content_object_uuid')
++        self.assertEqual([c.content_object_uuid for c in qs], [article])
++
++    def test_prefetch_gfk_uuid_manual_string_storage(self):
++        article = Article.objects.create(name='Manual-String')
++        ct = ContentType.objects.get_for_model(Article)
++        Comment.objects.create(
++            comment='manual-string',
++            content_type_uuid=ct,
++            object_pk_uuid=str(article.pk),
++        )
++        qs = Comment.objects.order_by('id').prefetch_related('content_object_uuid')
++        self.assertEqual([c.content_object_uuid for c in qs], [article])
++
++    def test_prefetch_gfk_uuid_manual_uuid_object_storage(self):
++        article = Article.objects.create(name='Manual-UUID')
++        ct = ContentType.objects.get_for_model(Article)
++        Comment.objects.create(
++            comment='manual-uuid',
++            content_type_uuid=ct,
++            object_pk_uuid=article.pk,  # uuid.UUID instance
++        )
++        qs = Comment.objects.order_by('id').prefetch_related('content_object_uuid')
++        self.assertEqual([c.content_object_uuid for c in qs], [article])
++
++    def test_prefetch_gfk_uuid_with_nulls_and_unrelated(self):
++        article = Article.objects.create(name='Target')
++        bookmark = Bookmark.objects.create(url='https://example.com')
++        # Valid UUID GFK
++        Comment.objects.create(comment='valid', content_object_uuid=article)
++        # Null UUID GFK (ct None)
++        Comment.objects.create(comment='nulls', content_type_uuid=None, object_pk_uuid='')
++        # Different content type GFK (non-UUID target)
++        Comment.objects.create(comment='bookmark', content_object=bookmark)
++
++        qs = Comment.objects.order_by('id').prefetch_related('content_object_uuid')
++        objs = list(qs)
++        self.assertEqual(objs[0].content_object_uuid, article)
++        self.assertIsNone(objs[1].content_object_uuid)
++        self.assertIsNone(objs[2].content_object_uuid)
++
++    def test_prefetch_gfk_uuid_multiple_targets_and_duplicates(self):
++        a1 = Article.objects.create(name='A1')
++        a2 = Article.objects.create(name='A2')
++        Comment.objects.create(comment='1->A1', content_object_uuid=a1)
++        Comment.objects.create(comment='2->A1', content_object_uuid=a1)
++        Comment.objects.create(comment='3->A2', content_object_uuid=a2)
++        Comment.objects.create(comment='4->A1', content_object_uuid=a1)
++
++        qs = Comment.objects.order_by('id').prefetch_related('content_object_uuid')
++        self.assertEqual([o.content_object_uuid for o in qs], [a1, a1, a2, a1])
++
++    def test_prefetch_gfk_mixed_content_types(self):
++        a1 = Article.objects.create(name='A1')
++        a2 = Article.objects.create(name='A2')
++        bookmark = Bookmark.objects.create(url='https://djangoproject.com')
++
++        c1 = Comment.objects.create(comment='to A1', content_object_uuid=a1)
++        c2 = Comment.objects.create(comment='to A2', content_object_uuid=a2)
++        c3 = Comment.objects.create(comment='to Bookmark', content_object=bookmark)  # non-UUID target via content_object
++        c4 = Comment.objects.create(comment='to A1 again', content_object_uuid=a1)
++
++        qs = Comment.objects.order_by('id').prefetch_related('content_object_uuid', 'content_object')
++        objs = list(qs)
++        # UUID GFK prefetch
++        self.assertEqual(objs[0].content_object_uuid, a1)
++        self.assertEqual(objs[1].content_object_uuid, a2)
++        self.assertIsNone(objs[2].content_object_uuid)  # uses non-UUID GFK
++        self.assertEqual(objs[3].content_object_uuid, a1)
++        # Non-UUID GFK prefetch
++        self.assertIsNone(objs[0].content_object)
++        self.assertIsNone(objs[1].content_object)
++        self.assertEqual(objs[2].content_object, bookmark)
++        self.assertIsNone(objs[3].content_object)
++
++    def test_uuidfield_get_prep_value_on_filter_with_none_in_list(self):
++        a = Article.objects.create(name="A2")
++        # pk__in with None and UUID instance exercises UUIDField.get_prep_value(None) and to_python conversion
++        self.assertEqual(list(Article.objects.filter(pk__in=[None, a.pk]).order_by('id')), [a])
++        # pk__in with None and string UUID
++        self.assertEqual(list(Article.objects.filter(pk__in=[None, str(a.pk)]).order_by('id')), [a])
++
++    def test_textfield_get_prep_value_uuid_and_none_in_list(self):
++        a = Article.objects.create(name="A3")
++        c = Comment.objects.create(comment='uuid-in', content_object_uuid=a)
++        # Filtering TextField with a UUID value and None triggers get_prep_value -> str conversion and None passthrough.
++        self.assertEqual(list(Comment.objects.filter(object_pk_uuid__in=[a.pk, None]).order_by('id')), [c])
++
++    def test_integerfield_get_prep_value_string_and_none(self):
++        # Use BookWithYear.published_year (IntegerField) to exercise get_prep_value conversions.
++        b = Book.objects.create(title='t')
++        byw = BookWithYear.objects.create(book=b, published_year=5)
++        # String filter should convert to int via get_prep_value -> to_python.
++        self.assertEqual(list(BookWithYear.objects.filter(published_year='5').order_by('id')), [byw])
++        # None in list should be handled gracefully.
++        self.assertEqual(list(BookWithYear.objects.filter(published_year__in=['5', None]).order_by('id')), [byw])
++    def test_charfield_get_prep_value_lazy_and_none_in_list(self):
++        # Using a lazy string ensures Field.get_prep_value handles lazy proxy casting.
++        from django.utils.translation import gettext_lazy as _
++        lazy_name = _("LazyName2")
++        a = Article.objects.create(name=lazy_name)
++        self.assertTrue(Article.objects.filter(name__in=[lazy_name, None]).exists())
++        self.assertEqual(Article.objects.get(name__in=[lazy_name, None]), a)
++
++    def test_charfield_get_prep_value_uuid_and_none(self):
++        rnd = uuid.uuid4()
++        # CharField should coerce non-string values via get_prep_value and handle None in __in.
++        self.assertFalse(Article.objects.filter(name=rnd).exists())
++        self.assertFalse(Article.objects.filter(name__in=[rnd, None]).exists())
++
++
++
++class UUIDGFKPrefetchCallVerificationTests(TestCase):
++    def test_prefetch_gfk_uuid_uses_get_prep_value(self):
++        # Ensure that prefetch_related for a UUID GFK calls the PK field's get_prep_value.
++        a = Article.objects.create(name='CallTrace')
++        Comment.objects.create(comment='trace', content_object_uuid=a)
++
++        pk_field = Article._meta.pk
++        calls = []
++
++        orig_get_prep = pk_field.get_prep_value
++        try:
++            def traced_get_prep_value(value):
++                calls.append(value)
++                return orig_get_prep(value)
++            # Monkeypatch the instance method to trace calls.
++            pk_field.get_prep_value = traced_get_prep_value
++
++            qs = Comment.objects.order_by('id').prefetch_related('content_object_uuid')
++            objs = list(qs)
++            # Sanity check: prefetch still resolves correctly.
++            self.assertEqual(objs[0].content_object_uuid, a)
++            # Critical assertion: get_prep_value must be invoked during prefetch.
++            self.assertGreaterEqual(len(calls), 1)
++        finally:
++            pk_field.get_prep_value = orig_get_prep
++
++
++class UUIDGFKPrefetchToPythonCallerTests(TestCase):
++    def test_prefetch_gfk_uuid_does_not_call_to_python_directly_in_gfk_key(self):
++        a = Article.objects.create(name='CallerCheck')
++        Comment.objects.create(comment='caller-match', content_object_uuid=a)
++
++        import inspect
++        pk_field = Article._meta.pk
++        orig_to_python = pk_field.to_python
++
++        def to_python_raising_when_called_from_gfk_key(value):
++            st = inspect.stack()
++            if len(st) > 1:
++                caller = st[1]
++                if caller.function == 'gfk_key' and caller.filename.replace('\\', '/').endswith('django/contrib/contenttypes/fields.py'):
++                    raise AssertionError("to_python was called directly from gfk_key (should use get_prep_value).")
++            return orig_to_python(value)
++
++        pk_field.to_python = to_python_raising_when_called_from_gfk_key
++        try:
++            qs = list(Comment.objects.order_by('id').prefetch_related('content_object_uuid'))
++        finally:
++            pk_field.to_python = orig_to_python
++
++        # Gold behavior: prefetch succeeded, no exception raised, and relation resolved.
++        self.assertEqual([obj.content_object_uuid for obj in qs], [a])
++

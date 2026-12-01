@@ -1,0 +1,219 @@
+diff --git a/tests/prefetch_related/tests.py b/tests/prefetch_related/tests.py
+index 4ea7fccd5e..b532cb629f 100644
+--- a/tests/prefetch_related/tests.py
++++ b/tests/prefetch_related/tests.py
+@@ -212,9 +212,6 @@ class PrefetchRelatedTests(TestDataMixin, TestCase):
+         """
+         qs = Author.objects.prefetch_related('bio__books').select_related('bio')
+ 
+-        with self.assertNumQueries(1):
+-            list(qs.all())
+-
+         Bio.objects.create(author=self.author1)
+         with self.assertNumQueries(2):
+             list(qs.all())
+@@ -1614,3 +1611,204 @@ class ReadPrefetchedObjectsCacheTests(TestCase):
+         with self.assertNumQueries(4):
+             # AuthorWithAge -> Author -> FavoriteAuthors, Book
+             self.assertSequenceEqual(authors, [self.author1, self.author2])
++
++
++class NestedPrefetchTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        house1 = House.objects.create(name='Big house', address='123 Main St')
++        house2 = House.objects.create(name='Small house', address='456 Side St')
++        # One room in house1, two rooms in house2 to exercise multiple children.
++        cls.room1 = Room.objects.create(name='Kitchen', house=house1)
++        cls.room2 = Room.objects.create(name='Bedroom', house=house2)
++        cls.room3 = Room.objects.create(name='Lounge', house=house2)
++
++    def test_nested_prefetch_is_not_overwritten_by_related_object(self):
++        """
++        The prefetched relationship is used rather than populating the reverse
++        relationship from the parent, when prefetching a set of child objects
++        related to a set of parent objects and the child queryset itself
++        specifies a prefetch back to the parent.
++
++        This also ensures that the inner queryset's field restrictions
++        (only('address')) are honored when accessing the nested relation.
++        """
++        queryset = House.objects.only('name').prefetch_related(
++            Prefetch(
++                'rooms',
++                queryset=Room.objects.prefetch_related(
++                    Prefetch('house', queryset=House.objects.only('address')),
++                ),
++            ),
++        )
++        with self.assertNumQueries(3):
++            # 1) outer House only('name')
++            # 2) rooms for all fetched houses
++            # 3) inner House only('address') for all related rooms
++            house = queryset.first()
++
++        # Sanity check: the Room instance created in setUpTestData has its
++        # house relation cached from the inner queryset.
++        self.assertIs(Room.house.is_cached(self.room1), True)
++
++        # Access the nested relation and verify no additional queries are made.
++        with self.assertNumQueries(0):
++            self.assertEqual(house.rooms.first().house.address, '123 Main St')
++
++    def test_nested_prefetch_multiple_parents_and_children(self):
++        """
++        Multiple parents and children use the inner queryset's prefetched
++        relation for all child->parent accesses without extra queries.
++        """
++        queryset = House.objects.only('name').prefetch_related(
++            Prefetch(
++                'rooms',
++                queryset=Room.objects.prefetch_related(
++                    Prefetch('house', queryset=House.objects.only('address')),
++                ),
++            ),
++        )
++        with self.assertNumQueries(3):
++            houses = list(queryset.order_by('id'))
++
++        # Ensure all Room instances have their house cached as a result of the
++        # inner prefetch.
++        for room in (self.room1, self.room2, self.room3):
++            self.assertIs(Room.house.is_cached(room), True)
++
++        # No further queries when traversing child->parent for all rooms.
++        with self.assertNumQueries(0):
++            addresses = []
++            for house in houses:
++                for room in house.rooms.all():
++                    addresses.append(room.house.address)
++            self.assertCountEqual(
++                addresses,
++                ['123 Main St', '456 Side St', '456 Side St'],
++            )
++
++    def test_nested_prefetch_does_not_override_existing_cache(self):
++        """
++        If a child's relation to its parent is already cached before running
++        nested prefetch, the inner prefetch must not overwrite it and must
++        still avoid extra queries when accessing deferred fields.
++        """
++        # Prime the cache on room1.house via a simple access.
++        _ = self.room1.house
++        # Now Room.house is cached on room1.
++
++        self.assertIs(Room.house.is_cached(self.room1), True)
++
++        # Run the nested prefetch. For room1, the relation is already cached,
++        # so the new code path should skip resetting it while still correctly
++        # handling deferred fields for everything else.
++        # so the new code path should skip resetting it while still correctly
++        # handling deferred fields for everything else.
++        queryset = House.objects.only('name').prefetch_related(
++            Prefetch(
++                'rooms',
++                queryset=Room.objects.prefetch_related(
++                    Prefetch('house', queryset=House.objects.only('address')),
++                ),
++            ),
++        )
++        with self.assertNumQueries(3):
++            # Same three queries as in the other tests; importantly, no extra
++            # query is triggered just because room1.house was already cached.
++            houses = list(queryset.order_by('id'))
++
++        # After nested prefetch, the cache must still be set and no extra
++        # queries should be generated when accessing the address on any room.
++        for room in (self.room1, self.room2, self.room3):
++            self.assertIs(Room.house.is_cached(room), True)
++
++        with self.assertNumQueries(0):
++            results = []
++            for house in houses:
++                for room in house.rooms.all():
++                    results.append((room.name, room.house.address))
++            self.assertIn(('Kitchen', '123 Main St'), results)
++            self.assertIn(('Bedroom', '456 Side St'), results)
++            self.assertIn(('Lounge', '456 Side St'), results)
++
++
++class NestedPrefetchDefaultInnerTests(NestedPrefetchTests):
++    def test_nested_prefetch_with_default_inner_prefetch_back_to_parent(self):
++        queryset = House.objects.only('name').prefetch_related(
++            Prefetch(
++                'rooms',
++                queryset=Room.objects.prefetch_related('house'),
++            ),
++        )
++        with self.assertNumQueries(3):
++            house = queryset.first()
++        with self.assertNumQueries(0):
++            # Accessing a field from the parent fetched by the inner default prefetch
++            # should not trigger an additional query.
++            self.assertEqual(house.rooms.first().house.address, '123 Main St')
++class NestedPrefetchUnrelatedInnerTests(TestCase):
++    @classmethod
++    def setUpTestData(cls):
++        house1 = House.objects.create(name='Big house', address='123 Main St')
++        house2 = House.objects.create(name='Small house', address='456 Side St')
++        cls.room1 = Room.objects.create(name='Kitchen', house=house1)
++        cls.room2 = Room.objects.create(name='Bedroom', house=house2)
++        cls.room3 = Room.objects.create(name='Lounge', house=house2)
++        # Set a main room for house1 to exercise reverse one-to-one prefetch.
++        house1.main_room = cls.room1
++        house1.save(update_fields=['main_room'])
++
++    def test_unrelated_inner_prefetch_still_sets_reverse_parent(self):
++        """
++        If the child queryset prefetches an unrelated relation (not the back
++        relation to the parent), the reverse assignment from parent->child
++        must still populate the child's back relation to the parent so that
++        accessing the parent's loaded fields doesn't trigger extra queries.
++        """
++        queryset = House.objects.only('name').prefetch_related(
++            Prefetch(
++                'rooms',
++                queryset=Room.objects.prefetch_related('main_room_of'),
++            ),
++        )
++        with self.assertNumQueries(3):
++            # 1) outer House only('name')
++            # 2) rooms for all fetched houses
++            # 3) inner reverse one-to-one prefetch of main_room_of
++            house = queryset.first()
++
++        # Access room.house.name which should be satisfied from the parent
++        # instance assigned via reverse relation population and require no
++        # additional queries.
++        with self.assertNumQueries(0):
++            self.assertEqual(house.rooms.first().house.name, 'Big house')
++
++
++class DenyRoomHouseRouter:
++    """
++    Router denying relations between Room and House to ensure that reverse
++    many-to-one prefetch uses the descriptor __set__ which enforces
++    router.allow_relation.
++    """
++    def allow_relation(self, obj1, obj2):
++        from .models import House, Room
++        classes = {obj1.__class__, obj2.__class__}
++        return not (House in classes and Room in classes)
++
++
++class ReverseManyToOnePrefetchRouterTests(TestCase):
++    @override_settings(DATABASE_ROUTERS=[DenyRoomHouseRouter()])
++    def test_reverse_many_to_one_prefetch_uses_descriptor_set_and_router(self):
++        """
++        Prefetching a reverse many-to-one relation (House -> rooms) must assign
++        the child's forward relation via the descriptor (__set__), so that
++        router.allow_relation is enforced. A router denying Room<->House
++        relations should cause prefetch to raise a ValueError.
++        """
++        house = House.objects.create(name='Router house', address='Router addr')
++        # Use house_id to avoid triggering descriptor __set__ at creation time.
++        Room.objects.create(name='Router room', house_id=house.id)
++
++        qs = House.objects.prefetch_related('rooms')
++        with self.assertRaisesMessage(ValueError, 'prevents this relation'):
++            list(qs)

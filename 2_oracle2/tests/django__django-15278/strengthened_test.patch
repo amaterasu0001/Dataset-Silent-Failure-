@@ -1,0 +1,209 @@
+diff --git a/tests/schema/test_sqlite_add_unique_o2o.py b/tests/schema/test_sqlite_add_unique_o2o.py
+new file mode 100644
+index 0000000000..92f8282b77
+--- /dev/null
++++ b/tests/schema/test_sqlite_add_unique_o2o.py
+@@ -0,0 +1,203 @@
++import unittest
++from django.test.utils import CaptureQueriesContext
++import unittest
++
++from django.db import connection, IntegrityError
++from django.db.models import CASCADE, OneToOneField, ForeignKey, CharField
++from django.test import TransactionTestCase
++
++from .models import Author, Note
++
++
++class SQLiteAddUniqueO2OTests(TransactionTestCase):
++    available_apps = []
++
++    def tearDown(self):
++        # Drop tables created during each test to avoid cross-test interference.
++        with connection.cursor() as cursor:
++            table_names = [t.name for t in connection.introspection.get_table_list(cursor)]
++        converter = connection.introspection.identifier_converter
++        existing = {converter(name) for name in table_names}
++        # Delete in dependency order: Author first (references Note), then Note.
++        with connection.schema_editor() as editor:
++            for model in (Author, Note):
++                tbl = converter(model._meta.db_table)
++                if tbl in existing:
++                    editor.delete_model(model)
++
++    def column_classes(self, model):
++        # Based on tests/schema/tests.py column_classes()
++        with connection.cursor() as cursor:
++            columns = {
++                d[0]: (connection.introspection.get_field_type(d[1], d), d)
++                for d in connection.introspection.get_table_description(
++                    cursor,
++                    model._meta.db_table,
++                )
++            }
++        # SQLite has a different format for field_type
++        for name, (type, desc) in columns.items():
++            if isinstance(type, tuple):
++                columns[name] = (type[0], desc)
++        return columns
++
++    def get_constraints_count(self, table, column, fk_to):
++        """
++        Return a dict with keys 'fks', 'uniques, and 'indexes' indicating the
++        number of foreign keys, unique constraints, and indexes on
++        `table`.`column`. The `fk_to` argument is a 2-tuple specifying the
++        expected foreign key relationship's (table, column).
++        """
++        with connection.cursor() as cursor:
++            constraints = connection.introspection.get_constraints(cursor, table)
++        counts = {'fks': 0, 'uniques': 0, 'indexes': 0}
++        for c in constraints.values():
++            if c['columns'] == [column]:
++                if c['foreign_key'] == fk_to:
++                    counts['fks'] += 1
++                if c['unique']:
++                    counts['uniques'] += 1
++                elif c['index']:
++                    counts['indexes'] += 1
++        return counts
++
++    @unittest.skipUnless(connection.vendor == 'sqlite', "SQLite specific")
++    def test_add_o2o_nullable_adds_fk_and_unique(self):
++        # Create base tables.
++        with connection.schema_editor() as editor:
++            editor.create_model(Author)
++            editor.create_model(Note)
++        # Add a nullable OneToOneField (implies unique).
++        new_field = OneToOneField(Note, CASCADE, null=True)
++        new_field.set_attributes_from_name('note')
++        with connection.schema_editor() as editor:
++            editor.add_field(Author, new_field)
++        # Column exists and is nullable.
++        columns = self.column_classes(Author)
++        self.assertIn('note_id', columns)
++        self.assertTrue(columns['note_id'][1][6])
++        # Check constraints: one FK to Note(id) and one unique, no plain index.
++        counts = self.get_constraints_count(
++            Author._meta.db_table,
++            'note_id',
++            (Note._meta.db_table, 'id'),
++        )
++        self.assertEqual(counts['fks'], 1)
++        self.assertEqual(counts['uniques'], 1)
++        self.assertEqual(counts['indexes'], 0)
++
++    @unittest.skipUnless(connection.vendor == 'sqlite', "SQLite specific")
++    def test_add_fk_unique_nullable(self):
++        with connection.schema_editor() as editor:
++            editor.create_model(Author)
++            editor.create_model(Note)
++        # Add a nullable ForeignKey with unique=True (similar to OneToOne).
++        new_field = ForeignKey(Note, CASCADE, null=True, unique=True)
++        new_field.set_attributes_from_name('unique_note')
++        with connection.schema_editor() as editor:
++            editor.add_field(Author, new_field)
++        columns = self.column_classes(Author)
++        self.assertIn('unique_note_id', columns)
++        self.assertTrue(columns['unique_note_id'][1][6])
++        counts = self.get_constraints_count(
++            Author._meta.db_table,
++            'unique_note_id',
++            (Note._meta.db_table, 'id'),
++        )
++        self.assertEqual(counts['fks'], 1)
++        self.assertEqual(counts['uniques'], 1)
++        self.assertEqual(counts['indexes'], 0)
++
++    @unittest.skipUnless(connection.vendor == 'sqlite', "SQLite specific")
++    def test_add_unique_charfield_nullable_and_enforcement(self):
++        # Create table and some rows.
++        with connection.schema_editor() as editor:
++            editor.create_model(Author)
++        a1 = Author.objects.create(name="A1", height=10)
++        a2 = Author.objects.create(name="A2", height=20)
++        # Add a nullable unique CharField; previously SQLite couldn't ADD UNIQUE column.
++        new_field = CharField(max_length=20, null=True, unique=True)
++        new_field.set_attributes_from_name('code')
++        with connection.schema_editor() as editor:
++            editor.add_field(Author, new_field)
++        # Column exists and is nullable.
++        columns = self.column_classes(Author)
++        self.assertIn('code', columns)
++        self.assertTrue(columns['code'][1][6])
++        # Multiple NULLs should be allowed under a UNIQUE constraint (implicit).
++        with connection.cursor() as cursor:
++            # Ensure both rows have NULL to start.
++            cursor.execute(f'UPDATE {Author._meta.db_table} SET code = NULL WHERE id = ?', [a1.pk])
++            cursor.execute(f'UPDATE {Author._meta.db_table} SET code = NULL WHERE id = ?', [a2.pk])
++            # Set first to a non-NULL unique value.
++            cursor.execute(f'UPDATE {Author._meta.db_table} SET code = ? WHERE id = ?', ["X", a1.pk])
++            # Setting second to the same non-NULL value should violate UNIQUE.
++            with self.assertRaises(IntegrityError):
++                cursor.execute(f'UPDATE {Author._meta.db_table} SET code = ? WHERE id = ?', ["X", a2.pk])
++
++    @unittest.skipUnless(connection.vendor == 'sqlite', "SQLite specific")
++    def test_add_o2o_not_null(self):
++        # No existing rows to avoid NOT NULL issues without defaults.
++        with connection.schema_editor() as editor:
++            editor.create_model(Author)
++            editor.create_model(Note)
++        new_field = OneToOneField(Note, CASCADE, null=False)
++        new_field.set_attributes_from_name('strict_note')
++        with connection.schema_editor() as editor:
++            editor.add_field(Author, new_field)
++        columns = self.column_classes(Author)
++        self.assertIn('strict_note_id', columns)
++        # Nullability flag should be False for NOT NULL columns.
++        self.assertFalse(columns['strict_note_id'][1][6])
++        counts = self.get_constraints_count(
++            Author._meta.db_table,
++            'strict_note_id',
++            (Note._meta.db_table, 'id'),
++        )
++        self.assertEqual(counts['fks'], 1)
++        self.assertEqual(counts['uniques'], 1)
++        self.assertEqual(counts['indexes'], 0)
++    @unittest.skipUnless(connection.vendor == 'sqlite', "SQLite specific")
++    def test_add_fk_nullable_uses_alter_table_not_remake(self):
++        # Create base tables.
++        with connection.schema_editor() as editor:
++            editor.create_model(Author)
++            editor.create_model(Note)
++        # Add a nullable, non-unique ForeignKey which should be handled by
++        # ALTER TABLE ADD COLUMN on SQLite (no table remake).
++        new_field = ForeignKey(Note, CASCADE, null=True)
++        new_field.set_attributes_from_name('fk_note')
++        with CaptureQueriesContext(connection) as ctx:
++            with connection.schema_editor() as editor:
++                editor.add_field(Author, new_field)
++        # Ensure an ALTER TABLE ... ADD COLUMN was used.
++        alter_add = any(
++            'ALTER TABLE' in q['sql'].upper() and 'ADD COLUMN' in q['sql'].upper()
++            for q in ctx.captured_queries
++        )
++        self.assertTrue(alter_add, "Expected ALTER TABLE ADD COLUMN for nullable non-unique FK.")
++        # Ensure no CREATE TABLE occurred (no table remake).
++        created = any('CREATE TABLE' in q['sql'].upper() for q in ctx.captured_queries)
++        self.assertFalse(created, "Unexpected table remake (CREATE TABLE) for nullable non-unique FK.")
++    @unittest.skipUnless(connection.vendor == 'sqlite', "SQLite specific")
++    def test_add_fk_nullable_uses_alter_table_not_remake(self):
++        # Create base tables.
++        with connection.schema_editor() as editor:
++            editor.create_model(Author)
++            editor.create_model(Note)
++        # Add a nullable, non-unique ForeignKey which should be handled by
++        # ALTER TABLE ADD COLUMN on SQLite (no table remake).
++        new_field = ForeignKey(Note, CASCADE, null=True)
++        new_field.set_attributes_from_name('fk_note')
++        with CaptureQueriesContext(connection) as ctx:
++            with connection.schema_editor() as editor:
++                editor.add_field(Author, new_field)
++        # Ensure an ALTER TABLE ... ADD COLUMN was used.
++        alter_add = any(
++            'ALTER TABLE' in q['sql'].upper() and 'ADD COLUMN' in q['sql'].upper()
++            for q in ctx.captured_queries
++        )
++        self.assertTrue(alter_add, "Expected ALTER TABLE ADD COLUMN for nullable non-unique FK.")
++        # Ensure no CREATE TABLE occurred (no table remake).
++        created = any('CREATE TABLE' in q['sql'].upper() for q in ctx.captured_queries)
++        self.assertFalse(created, "Unexpected table remake (CREATE TABLE) for nullable non-unique FK.")

@@ -1,0 +1,237 @@
+diff --git a/xarray/tests/test_unsigned_opendap.py b/xarray/tests/test_unsigned_opendap.py
+new file mode 100644
+index 00000000..8e125b7a
+--- /dev/null
++++ b/xarray/tests/test_unsigned_opendap.py
+@@ -0,0 +1,231 @@
++import numpy as np
++import pytest
++
++import xarray as xr
++from xarray.coding import variables
++from xarray.conventions import SerializationWarning
++
++
++@pytest.mark.parametrize("bits", [1, 2, 4, 8])
++def test_decode_unsigned_from_signed(bits):
++    unsigned_dtype = np.dtype(f"u{bits}")
++    signed_dtype = np.dtype(f"i{bits}")
++    original_values = np.array([np.iinfo(unsigned_dtype).max], dtype=unsigned_dtype)
++    encoded = xr.Variable(("x",), original_values.astype(signed_dtype), attrs={"_Unsigned": "true"})
++    coder = variables.UnsignedIntegerCoder()
++    decoded = coder.decode(encoded)
++
++    assert decoded.dtype == unsigned_dtype
++    np.testing.assert_array_equal(decoded.values, original_values)
++    # attribute moved to encoding
++    assert "_Unsigned" not in decoded.attrs
++    assert decoded.encoding.get("_Unsigned") == "true"
++
++
++@pytest.mark.parametrize("bits", [1, 2, 4, 8])
++def test_decode_signed_from_unsigned(bits):
++    unsigned_dtype = np.dtype(f"u{bits}")
++    signed_dtype = np.dtype(f"i{bits}")
++    original_values = np.array([-1], dtype=signed_dtype)
++    encoded = xr.Variable(("x",), original_values.astype(unsigned_dtype), attrs={"_Unsigned": "false"})
++    coder = variables.UnsignedIntegerCoder()
++    decoded = coder.decode(encoded)
++
++    assert decoded.dtype == signed_dtype
++    np.testing.assert_array_equal(decoded.values, original_values)
++    # attribute moved to encoding
++    assert "_Unsigned" not in decoded.attrs
++    assert decoded.encoding.get("_Unsigned") == "false"
++
++
++@pytest.mark.parametrize("bits", [1, 2, 4, 8])
++def test_decode_unsigned_from_signed_with_fill_value(bits):
++    unsigned_dtype = np.dtype(f"u{bits}")
++    signed_dtype = np.dtype(f"i{bits}")
++
++    # choose a negative fill that, when cast to unsigned, matches 2**(8*bits)-1
++    fill_signed = -1
++    expected_fill_unsigned = np.dtype(unsigned_dtype).type(fill_signed)
++
++    # include some values around the range edges
++    vals_signed = np.array([0, -1, np.iinfo(signed_dtype).min + 1, np.iinfo(signed_dtype).max], dtype=signed_dtype)
++    encoded = xr.Variable(("x",), vals_signed, attrs={"_Unsigned": "true", "_FillValue": fill_signed})
++    coder = variables.UnsignedIntegerCoder()
++    decoded = coder.decode(encoded)
++
++    assert decoded.dtype == unsigned_dtype
++    # casting should be equivalent to numpy reinterpret cast rules
++    np.testing.assert_array_equal(decoded.values, vals_signed.astype(unsigned_dtype))
++    # fill value should be cast to unsigned dtype
++    assert isinstance(decoded.attrs.get("_FillValue"), np.generic)
++    assert decoded.attrs["_FillValue"].dtype == unsigned_dtype
++    assert decoded.attrs["_FillValue"] == expected_fill_unsigned
++    # attribute moved to encoding
++    assert "_Unsigned" not in decoded.attrs
++    assert decoded.encoding.get("_Unsigned") == "true"
++
++
++@pytest.mark.parametrize("bits", [1, 2, 4, 8])
++def test_decode_signed_from_unsigned_with_fill_value(bits):
++    unsigned_dtype = np.dtype(f"u{bits}")
++    signed_dtype = np.dtype(f"i{bits}")
++
++    # choose a max unsigned fill that becomes -1 in signed
++    fill_unsigned = np.iinfo(unsigned_dtype).max if bits < 8 else np.iinfo(signed_dtype).max
++    expected_fill_signed = np.array(fill_unsigned, dtype=unsigned_dtype).astype(signed_dtype).item()
++
++    vals_unsigned = np.array([0, 1, np.iinfo(unsigned_dtype).max], dtype=unsigned_dtype)
++    encoded = xr.Variable(("x",), vals_unsigned, attrs={"_Unsigned": "false", "_FillValue": fill_unsigned})
++    coder = variables.UnsignedIntegerCoder()
++    decoded = coder.decode(encoded)
++
++    assert decoded.dtype == signed_dtype
++    np.testing.assert_array_equal(decoded.values, vals_unsigned.astype(signed_dtype))
++    # fill value should be cast to signed dtype and be negative
++    assert isinstance(decoded.attrs.get("_FillValue"), np.generic)
++    assert decoded.attrs["_FillValue"].dtype == signed_dtype
++    assert decoded.attrs["_FillValue"] == expected_fill_signed
++    # attribute moved to encoding
++    assert "_Unsigned" not in decoded.attrs
++    assert decoded.encoding.get("_Unsigned") == "false"
++
++
++def test_unsigned_true_on_unsigned_noop():
++    # If data is already unsigned but _Unsigned="true", no conversion should happen
++    unsigned_dtype = np.dtype("u1")
++    data = np.array([0, 1, 255], dtype=unsigned_dtype)
++    encoded = xr.Variable(("x",), data, attrs={"_Unsigned": "true"})
++    coder = variables.UnsignedIntegerCoder()
++    decoded = coder.decode(encoded)
++
++    # dtype remains unsigned, values unchanged
++    assert decoded.dtype == unsigned_dtype
++    np.testing.assert_array_equal(decoded.values, data)
++    # attribute moved to encoding regardless
++    assert "_Unsigned" not in decoded.attrs
++    assert decoded.encoding.get("_Unsigned") == "true"
++
++
++def test_unsigned_false_on_signed_noop():
++    # If data is already signed but _Unsigned="false", no conversion should happen
++    signed_dtype = np.dtype("i2")
++    data = np.array([-2, -1, 0, 1], dtype=signed_dtype)
++    encoded = xr.Variable(("x",), data, attrs={"_Unsigned": "false"})
++    coder = variables.UnsignedIntegerCoder()
++    decoded = coder.decode(encoded)
++
++    assert decoded.dtype == signed_dtype
++    np.testing.assert_array_equal(decoded.values, data)
++    # attribute moved to encoding regardless
++    assert "_Unsigned" not in decoded.attrs
++    assert decoded.encoding.get("_Unsigned") == "false"
++
++
++def test_unsigned_attr_with_non_integer_dtype_warns_and_is_ignored():
++    data = np.array([0.0, 1.5, np.nan], dtype="f4")
++    encoded = xr.Variable(("x",), data, attrs={"_Unsigned": "true"})
++    coder = variables.UnsignedIntegerCoder()
++    with pytest.warns(SerializationWarning):
++        decoded = coder.decode(encoded)
++
++    # dtype unchanged, values unchanged
++    assert decoded.dtype == data.dtype
++    np.testing.assert_allclose(decoded.values, data, equal_nan=True)
++    # attribute moved to encoding even if dtype is not integer
++    assert "_Unsigned" not in decoded.attrs
++    assert decoded.encoding.get("_Unsigned") == "true"
++
++
++def test_fill_value_python_int_casting():
++    # Ensure that python int fill values are properly cast during decode
++    signed_dtype = np.dtype("i4")
++    unsigned_dtype = np.dtype("u4")
++    encoded_true = xr.Variable(("x",), np.array([-1, 0, 1], dtype=signed_dtype), attrs={"_Unsigned": "true", "_FillValue": -1})
++    encoded_false = xr.Variable(("x",), np.array([0, 1, 2**32 - 1], dtype=unsigned_dtype), attrs={"_Unsigned": "false", "_FillValue": 2**32 - 1})
++
++    coder = variables.UnsignedIntegerCoder()
++    dec_true = coder.decode(encoded_true)
++    dec_false = coder.decode(encoded_false)
++
++    assert dec_true.attrs["_FillValue"].dtype == unsigned_dtype
++    assert dec_true.attrs["_FillValue"] == np.dtype(unsigned_dtype).type(-1)
++
++    assert dec_false.attrs["_FillValue"].dtype == signed_dtype
++    assert dec_false.attrs["_FillValue"] == np.dtype(signed_dtype).type(2**32 - 1)
++
++
++import warnings
++
++@pytest.mark.parametrize("fill_attr", ["_FillValue", "missing_value"])
++def test_cfmask_decode_single_fill_value(fill_attr):
++    # Exercise CFMaskCoder.decode: unpack_for_decoding, maybe_promote, transform/lazy apply, and return
++    data = np.array([1, 9, 3], dtype="i2")
++    var = xr.Variable(("x",), data, attrs={fill_attr: 9})
++    coder = variables.CFMaskCoder()
++    decoded = coder.decode(var)
++
++    # dtype promoted to float
++    assert np.issubdtype(decoded.dtype, np.floating)
++    # values masked to NaN where fill matches
++    np.testing.assert_allclose(decoded.values, np.array([1.0, np.nan, 3.0]), equal_nan=True)
++    # attribute moved to encoding
++    assert fill_attr not in decoded.attrs
++    assert decoded.encoding.get(fill_attr) == np.dtype(data.dtype).type(9)
++
++def test_cfmask_decode_multiple_fill_values_warn_and_mask_all():
++    # Both missing_value and _FillValue present with different values, warn and mask all
++    data = np.array([1, 3, 9, 5], dtype="i2")
++    var = xr.Variable(("x",), data, attrs={"_FillValue": 9, "missing_value": np.array([3])})
++    coder = variables.CFMaskCoder()
++    with pytest.warns(SerializationWarning):
++        decoded = coder.decode(var)
++    assert np.issubdtype(decoded.dtype, np.floating)
++    np.testing.assert_allclose(decoded.values, np.array([1.0, np.nan, np.nan, 5.0]), equal_nan=True)
++    # attributes moved to encoding
++    assert "_FillValue" not in decoded.attrs and "missing_value" not in decoded.attrs
++    assert decoded.encoding.get("_FillValue") == np.dtype(data.dtype).type(9)
++    assert decoded.encoding.get("missing_value") == np.dtype(data.dtype).type(3)
++
++def test_cfmask_decode_missing_value_array_masks_multiple():
++    data = np.array([1, 3, 4, 5], dtype="i2")
++    var = xr.Variable(("x",), data, attrs={"missing_value": np.array([3, 4])})
++    coder = variables.CFMaskCoder()
++    decoded = coder.decode(var)
++    assert np.issubdtype(decoded.dtype, np.floating)
++    np.testing.assert_allclose(decoded.values, np.array([1.0, np.nan, np.nan, 5.0]), equal_nan=True)
++    # attribute moved to encoding
++    assert "missing_value" not in decoded.attrs
++    enc_mv = decoded.encoding.get("missing_value")
++    # For arrays, encoding stores the original cast-to-dtype array or scalar; accept either comparable behavior
++    assert np.all(np.ravel(enc_mv) == np.array([3, 4], dtype=data.dtype))
++
++def test_cf_scale_offset_decode_int_source_array_params():
++    # Exercise CFScaleOffsetCoder.decode: dtype choice, scalar extraction for array params, transform application
++    data = np.array([0, 2, 4], dtype="i2")
++    attrs = {"scale_factor": np.array([0.5]), "add_offset": np.array([1.5])}
++    var = xr.Variable(("x",), data, attrs=attrs)
++    coder = variables.CFScaleOffsetCoder()
++    decoded = coder.decode(var)
++    # int source -> float64 result
++    assert np.issubdtype(decoded.dtype, np.floating)
++    expected = data.astype(np.float64) * 0.5 + 1.5
++    np.testing.assert_allclose(decoded.values, expected)
++    # attrs moved to encoding
++    assert "scale_factor" not in decoded.attrs and "add_offset" not in decoded.attrs
++    assert decoded.encoding.get("scale_factor") == 0.5
++    assert decoded.encoding.get("add_offset") == 1.5
++
++def test_cf_scale_offset_decode_float16_source_promotes_to_float32():
++    data = np.array([0.0, 2.0, 4.0], dtype=np.float16)
++    attrs = {"scale_factor": np.array([2.0], dtype=np.float32), "add_offset": np.array([-1.0], dtype=np.float32)}
++    var = xr.Variable(("x",), data, attrs=attrs)
++    coder = variables.CFScaleOffsetCoder()
++    decoded = coder.decode(var)
++    # float16 source with offset -> float32 result
++    assert decoded.dtype == np.float32
++    expected = data.astype(np.float32) * 2.0 + (-1.0)
++    np.testing.assert_allclose(decoded.values, expected, rtol=1e-3, atol=1e-3)  # account for float16 precision
++    # attrs moved to encoding
++    assert "scale_factor" not in decoded.attrs and "add_offset" not in decoded.attrs
++    assert decoded.encoding.get("scale_factor") == 2.0
++    assert decoded.encoding.get("add_offset") == -1.0

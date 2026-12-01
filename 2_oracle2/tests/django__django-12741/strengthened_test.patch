@@ -1,0 +1,123 @@
+diff --git a/tests/backends/base/test_operations.py b/tests/backends/base/test_operations.py
+index 0485fe8465..b0ffe958c8 100644
+--- a/tests/backends/base/test_operations.py
++++ b/tests/backends/base/test_operations.py
+@@ -172,7 +172,7 @@ class SqlFlushTests(TransactionTestCase):
+             reset_sequences=True,
+             allow_cascade=True,
+         )
+-        connection.ops.execute_sql_flush(connection.alias, sql_list)
++        connection.ops.execute_sql_flush(sql_list)
+ 
+         with transaction.atomic():
+             self.assertIs(Author.objects.exists(), False)
+diff --git a/tests/backends/test_sql_flush_signature.py b/tests/backends/test_sql_flush_signature.py
+new file mode 100644
+index 0000000000..8139786d52
+--- /dev/null
++++ b/tests/backends/test_sql_flush_signature.py
+@@ -0,0 +1,91 @@
++from unittest import mock
++
++from django.core.management.color import no_style
++from django.db import connection, transaction
++from django.test import TransactionTestCase
++from django.apps import apps
++
++
++class ExecuteSqlFlushSignatureTests(TransactionTestCase):
++    available_apps = ['backends']
++
++    def test_atomic_called_with_connection_alias_and_savepoint(self):
++        calls = []
++
++        class DummyAtomicCM:
++            def __init__(self, **kwargs):
++                calls.append(kwargs)
++            def __enter__(self):
++                return None
++            def __exit__(self, exc_type, exc, tb):
++                return False
++
++        # Patch django.db.transaction.atomic to capture the kwargs used.
++        with mock.patch('django.db.transaction.atomic', side_effect=lambda **kwargs: DummyAtomicCM(**kwargs)):
++            # Use empty SQL list to avoid executing any statements while still entering the atomic block.
++            connection.ops.execute_sql_flush([])
++
++        self.assertEqual(len(calls), 1, "transaction.atomic should be called exactly once.")
++        self.assertEqual(calls[0].get('using'), connection.alias, "execute_sql_flush() must use self.connection.alias for the 'using' argument.")
++        self.assertEqual(
++            calls[0].get('savepoint'),
++            connection.features.can_rollback_ddl,
++            "execute_sql_flush() must pass savepoint=self.connection.features.can_rollback_ddl."
++        )
++
++    def test_execute_sql_flush_clears_tables_and_resets_sequences(self):
++        Author = apps.get_model('backends', 'Author')
++        Book = apps.get_model('backends', 'Book')
++
++        # Populate data.
++        with transaction.atomic():
++            a1 = Author.objects.create(name='George Orwell')
++            Book.objects.create(author=a1)
++            a2 = Author.objects.create(name='Harper Lee')
++            Book.objects.create(author=a2)
++            Book.objects.create(author=a2)
++            self.assertTrue(Author.objects.exists())
++            self.assertTrue(Book.objects.exists())
++
++        # Generate flush SQL for specific tables and execute using new signature.
++        sql_list = connection.ops.sql_flush(
++            no_style(),
++            [Author._meta.db_table, Book._meta.db_table],
++            reset_sequences=True,
++            allow_cascade=True,
++        )
++        connection.ops.execute_sql_flush(sql_list)
++
++        # Verify tables are empty and sequences reset if supported.
++        with transaction.atomic():
++            self.assertFalse(Author.objects.exists())
++            self.assertFalse(Book.objects.exists())
++            if connection.features.supports_sequence_reset:
++                author = Author.objects.create(name='F. Scott Fitzgerald')
++                self.assertEqual(author.pk, 1)
++                book = Book.objects.create(author=author)
++                self.assertEqual(book.pk, 1)
++
++    def test_execute_sql_flush_noop_on_empty_list(self):
++        Author = apps.get_model('backends', 'Author')
++        Book = apps.get_model('backends', 'Book')
++
++        # Create some data.
++        with transaction.atomic():
++            author = Author.objects.create(name='Temp Author')
++            Book.objects.create(author=author)
++            self.assertTrue(Author.objects.exists())
++            self.assertTrue(Book.objects.exists())
++
++        # Empty SQL list should be a no-op.
++        connection.ops.execute_sql_flush([])
++
++        # Data should remain unchanged.
++        with transaction.atomic():
++            self.assertTrue(Author.objects.exists())
++            self.assertTrue(Book.objects.exists())
++
++    def test_execute_sql_flush_old_signature_raises_type_error(self):
++        # Calling with the old 'using' argument should raise TypeError.
++        with self.assertRaises(TypeError):
++            connection.ops.execute_sql_flush(connection.alias, [])
+diff --git a/tests/backends/tests.py b/tests/backends/tests.py
+index d6c2331378..40fc6de7fc 100644
+--- a/tests/backends/tests.py
++++ b/tests/backends/tests.py
+@@ -162,7 +162,7 @@ class LongNameTest(TransactionTestCase):
+             VLM_m2m._meta.db_table,
+         ]
+         sql_list = connection.ops.sql_flush(no_style(), tables, reset_sequences=True)
+-        connection.ops.execute_sql_flush(connection.alias, sql_list)
++        connection.ops.execute_sql_flush(sql_list)
+ 
+ 
+ class SequenceResetTest(TestCase):

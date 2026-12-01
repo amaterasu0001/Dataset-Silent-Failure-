@@ -1,0 +1,284 @@
+diff --git a/tests/bulk_create/test_db_column_conflicts.py b/tests/bulk_create/test_db_column_conflicts.py
+new file mode 100644
+index 0000000000..c8b4cd84f8
+--- /dev/null
++++ b/tests/bulk_create/test_db_column_conflicts.py
+@@ -0,0 +1,278 @@
++from django.core.exceptions import FieldDoesNotExist
++from django.db import models, connection
++from django.test import TransactionTestCase, skipUnlessDBFeature
++from django.test.utils import isolate_apps
++from unittest import mock
++
++
++class BulkCreateDbColumnTests(TransactionTestCase):
++    available_apps = ["bulk_create"]
++    @isolate_apps("bulk_create")
++    @skipUnlessDBFeature("supports_update_conflicts")
++    @skipUnlessDBFeature("supports_update_conflicts_with_target")
++    def test_update_conflicts_db_column_single_unique_and_update_fields(self):
++        class MixedCaseModel(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++                db_table = "MiXeD_TabLe"
++            unique = models.IntegerField(unique=True, db_column="UniQueCol")
++            other = models.CharField(max_length=20, null=True, db_column="OtHeRCol")
++
++        # Create the table for the isolated model.
++        with connection.schema_editor(atomic=False) as editor:
++            editor.create_model(MixedCaseModel)
++
++        MixedCaseModel.objects.bulk_create(
++            [
++                MixedCaseModel(unique=1, other="a"),
++                MixedCaseModel(unique=2, other="b"),
++            ]
++        )
++        self.assertEqual(MixedCaseModel.objects.count(), 2)
++
++        conflicting = [
++            MixedCaseModel(unique=1, other="c"),
++            MixedCaseModel(unique=2, other="d"),
++        ]
++        MixedCaseModel.objects.bulk_create(
++            conflicting,
++            update_conflicts=True,
++            unique_fields=["unique"],
++            update_fields=["other"],
++        )
++        self.assertEqual(MixedCaseModel.objects.count(), 2)
++        self.assertCountEqual(
++            MixedCaseModel.objects.values_list("unique", "other"),
++            [(1, "c"), (2, "d")],
++        )
++
++    @isolate_apps("bulk_create")
++    @skipUnlessDBFeature("supports_update_conflicts")
++    @skipUnlessDBFeature("supports_update_conflicts_with_target")
++    def test_update_conflicts_unique_fields_pk_alias_db_column(self):
++        class PkDbColumnModel(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++                db_table = "PkMiXeD_TabLe"
++            id = models.IntegerField(primary_key=True, db_column="IDCoL")
++            name = models.CharField(max_length=20, db_column="NaMeCol")
++
++        # Create the table for the isolated model.
++        with connection.schema_editor(atomic=False) as editor:
++            editor.create_model(PkDbColumnModel)
++
++        PkDbColumnModel.objects.bulk_create(
++            [
++                PkDbColumnModel(id=1, name="a"),
++                PkDbColumnModel(id=2, name="b"),
++            ]
++        )
++        self.assertEqual(PkDbColumnModel.objects.count(), 2)
++
++        PkDbColumnModel.objects.bulk_create(
++            [
++                PkDbColumnModel(id=1, name="c"),
++                PkDbColumnModel(id=2, name="d"),
++            ],
++            update_conflicts=True,
++            unique_fields=["pk"],
++            update_fields=["name"],
++        )
++        self.assertEqual(PkDbColumnModel.objects.count(), 2)
++        self.assertCountEqual(
++            PkDbColumnModel.objects.values_list("id", "name"),
++            [(1, "c"), (2, "d")],
++        )
++
++    @isolate_apps("bulk_create")
++    @skipUnlessDBFeature("supports_update_conflicts")
++    @skipUnlessDBFeature("supports_update_conflicts_with_target")
++    def test_update_conflicts_multiple_unique_fields_db_column(self):
++        class MultiUniqueDbCols(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++                constraints = [
++                    models.UniqueConstraint(fields=["a", "b"], name="uniq_ab")
++                ]
++                db_table = "MuLtI_TabLe"
++            a = models.IntegerField(db_column="CoLA")
++            b = models.IntegerField(db_column="CoLB")
++            data = models.CharField(max_length=20, db_column="CoLDATA")
++
++        # Create the table for the isolated model.
++        with connection.schema_editor(atomic=False) as editor:
++            editor.create_model(MultiUniqueDbCols)
++
++        # Initial rows.
++        MultiUniqueDbCols.objects.bulk_create(
++            [
++                MultiUniqueDbCols(a=1, b=1, data="x"),
++                MultiUniqueDbCols(a=1, b=2, data="y"),
++            ]
++        )
++        self.assertEqual(MultiUniqueDbCols.objects.count(), 2)
++
++        # Conflicts on (a,b), plus a new row.
++        MultiUniqueDbCols.objects.bulk_create(
++            [
++                MultiUniqueDbCols(a=1, b=1, data="x2"),
++                MultiUniqueDbCols(a=1, b=2, data="y2"),
++                MultiUniqueDbCols(a=2, b=2, data="z"),
++            ],
++            update_conflicts=True,
++            unique_fields=["a", "b"],
++            update_fields=["data"],
++        )
++        self.assertEqual(MultiUniqueDbCols.objects.count(), 3)
++        self.assertCountEqual(
++            MultiUniqueDbCols.objects.values_list("a", "b", "data"),
++            [(1, 1, "x2"), (1, 2, "y2"), (2, 2, "z")],
++        )
++
++    @isolate_apps("bulk_create")
++    def test_update_fields_with_many_to_many_raises(self):
++        class Tag(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++            name = models.CharField(max_length=20, unique=True)
++
++        class M2MModel(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++            a = models.IntegerField(unique=True)
++            tags = models.ManyToManyField(Tag)
++
++        # The check should forbid m2m in update_fields.
++        with self.assertRaises(ValueError):
++            M2MModel.objects.bulk_create(
++                [M2MModel(a=1), M2MModel(a=2)],
++                update_conflicts=True,
++                unique_fields=["a"],
++                update_fields=["tags"],
++            )
++
++    @isolate_apps("bulk_create")
++    def test_unique_fields_with_many_to_many_raises(self):
++        class Tag(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++            name = models.CharField(max_length=20, unique=True)
++
++        class M2MModel(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++            a = models.IntegerField()
++            tags = models.ManyToManyField(Tag)
++
++        with self.assertRaises(ValueError):
++            M2MModel.objects.bulk_create(
++                [M2MModel(a=1), M2MModel(a=2)],
++                update_conflicts=True,
++                unique_fields=["tags"],
++                update_fields=["a"],
++            )
++
++    @isolate_apps("bulk_create")
++    def test_nonexistent_update_field_raises(self):
++        class Simple(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++            a = models.IntegerField(unique=True)
++            b = models.CharField(max_length=20)
++
++        with self.assertRaises(FieldDoesNotExist):
++            Simple.objects.bulk_create(
++                [Simple(a=1, b="x"), Simple(a=2, b="y")],
++                update_conflicts=True,
++                unique_fields=["a"],
++                update_fields=["missing_field"],
++            )
++
++    @isolate_apps("bulk_create")
++    def test_nonexistent_unique_field_raises(self):
++        class Simple(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++            a = models.IntegerField(unique=True)
++            b = models.CharField(max_length=20)
++
++        with self.assertRaises(FieldDoesNotExist):
++            Simple.objects.bulk_create(
++                [Simple(a=1, b="x"), Simple(a=2, b="y")],
++                update_conflicts=True,
++                unique_fields=["missing_field"],
++                update_fields=["b"],
++            )
++
++    @isolate_apps("bulk_create")
++    @skipUnlessDBFeature("supports_update_conflicts")
++    @skipUnlessDBFeature("supports_update_conflicts_with_target")
++    def test_on_conflict_suffix_appended_with_returning_fields_branch(self):
++        from unittest import mock as _mock
++        class RetModel(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++                db_table = "ReT_TabLe"
++            u = models.IntegerField(unique=True, db_column="UU")
++            v = models.IntegerField(null=True, db_column="VV")
++
++        with connection.schema_editor(atomic=False) as editor:
++            editor.create_model(RetModel)
++
++        RetModel.objects.bulk_create([RetModel(u=1, v=1)])
++
++        # Clear any cached feature properties before patching.
++        for attr in ("can_return_columns_from_insert", "can_return_rows_from_bulk_insert"):
++            try:
++                delattr(connection.features, attr)
++            except Exception:
++                pass
++
++        with _mock.patch.object(type(connection.features), "can_return_columns_from_insert", new_callable=_mock.PropertyMock, return_value=True),              _mock.patch.object(type(connection.features), "can_return_rows_from_bulk_insert", new_callable=_mock.PropertyMock, return_value=False),              _mock.patch.object(connection.ops.__class__, "return_insert_columns", return_value=("", [])):
++            # Single object insert to satisfy returning_columns assertion.
++            RetModel.objects.bulk_create(
++                [RetModel(u=1, v=2)],
++                update_conflicts=True,
++                unique_fields=["u"],
++                update_fields=["v"],
++            )
++        self.assertCountEqual(list(RetModel.objects.values_list("u", "v")), [(1, 2)])
++    @isolate_apps("bulk_create")
++    @skipUnlessDBFeature("supports_update_conflicts")
++    @skipUnlessDBFeature("supports_update_conflicts_with_target")
++    def test_update_conflicts_db_column_with_spaces_requires_quoting(self):
++        class SpacedCols(models.Model):
++            class Meta:
++                app_label = "bulk_create"
++                db_table = "Sp Ac Ed TabLe"
++            uniq = models.IntegerField(unique=True, db_column="Uni Que Col")
++            val = models.CharField(max_length=20, null=True, db_column="Va L")
++
++        # Create the table for the isolated model.
++        with connection.schema_editor(atomic=False) as editor:
++            editor.create_model(SpacedCols)
++
++        # Initial rows.
++        SpacedCols.objects.bulk_create(
++            [
++                SpacedCols(uniq=1, val="a"),
++                SpacedCols(uniq=2, val="b"),
++            ]
++        )
++        self.assertEqual(SpacedCols.objects.count(), 2)
++
++        # Conflicting rows should update existing values.
++        SpacedCols.objects.bulk_create(
++            [
++                SpacedCols(uniq=1, val="c"),
++                SpacedCols(uniq=2, val="d"),
++            ],
++            update_conflicts=True,
++            unique_fields=["uniq"],
++            update_fields=["val"],
++        )
++        self.assertEqual(SpacedCols.objects.count(), 2)
++        self.assertCountEqual(
++            SpacedCols.objects.values_list("uniq", "val"),
++            [(1, "c"), (2, "d")],
++        )

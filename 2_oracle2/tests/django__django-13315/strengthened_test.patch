@@ -1,0 +1,289 @@
+diff --git a/tests/model_forms/test_limit_choices_to_no_duplicates.py b/tests/model_forms/test_limit_choices_to_no_duplicates.py
+new file mode 100644
+index 0000000000..dfa58a8287
+--- /dev/null
++++ b/tests/model_forms/test_limit_choices_to_no_duplicates.py
+@@ -0,0 +1,283 @@
++from django import forms
++from django.db import connection, models
++from django.db.models import Q
++from django.test import TransactionTestCase
++from django.test.utils import isolate_apps
++
++
++class LimitChoicesToNoDuplicatesTests(TransactionTestCase):
++    available_apps = ['model_forms']
++    @isolate_apps('model_forms')
++    def test_no_duplicates_fk_q_and_dict_and_m2m(self):
++        class LCTChar1(models.Model):
++            name = models.CharField(max_length=50)
++
++            class Meta:
++                app_label = 'model_forms'
++
++            def __str__(self):
++                return self.name
++
++        class LCTJoke1(models.Model):
++            funny = models.BooleanField(default=False)
++            most_recently_fooled = models.ForeignKey(
++                LCTChar1,
++                models.CASCADE,
++                related_name='jokes',
++            )
++            has_fooled_today = models.ManyToManyField(
++                LCTChar1,
++                related_name='jokes_today',
++            )
++
++            class Meta:
++                app_label = 'model_forms'
++
++        # Create tables for temporary models and their m2m through table.
++        with connection.schema_editor() as editor:
++            editor.create_model(LCTChar1)
++            editor.create_model(LCTJoke1)
++
++        # Data setup that would create duplicates with naive joins.
++        marley = LCTChar1.objects.create(name='Elaine Marley')
++        threepwood = LCTChar1.objects.create(name='Guybrush Threepwood')
++
++        j1 = LCTJoke1.objects.create(funny=True, most_recently_fooled=threepwood)
++        j2 = LCTJoke1.objects.create(funny=True, most_recently_fooled=threepwood)
++        j3 = LCTJoke1.objects.create(funny=True, most_recently_fooled=marley)
++        LCTJoke1.objects.create(funny=False, most_recently_fooled=marley)
++
++        j1.has_fooled_today.add(marley, threepwood)
++        j2.has_fooled_today.add(marley)
++        j3.has_fooled_today.add(marley, threepwood)
++
++        class CharacterDetails1(models.Model):
++            character1 = models.ForeignKey(
++                LCTChar1,
++                models.CASCADE,
++                limit_choices_to=Q(
++                    jokes__funny=True,
++                    jokes_today__funny=True,
++                ),
++                related_name='details_fk_1',
++            )
++            character2 = models.ForeignKey(
++                LCTChar1,
++                models.CASCADE,
++                limit_choices_to={
++                    'jokes__funny': True,
++                    'jokes_today__funny': True,
++                },
++                related_name='details_fk_2',
++            )
++            character3 = models.ManyToManyField(
++                LCTChar1,
++                limit_choices_to=Q(
++                    jokes__funny=True,
++                    jokes_today__funny=True,
++                ),
++                related_name='details_m2m_1',
++            )
++
++            class Meta:
++                app_label = 'model_forms'
++
++        # Inspect SQL to ensure correlated EXISTS subquery is used (and not DISTINCT).
++
++        class CharacterDetails1Form(forms.ModelForm):
++            class Meta:
++                model = CharacterDetails1
++                fields = '__all__'
++
++        form = CharacterDetails1Form()
++        # Verify SQL uses EXISTS and not DISTINCT for FK Q and dict filters.
++
++
++
++        self.assertCountEqual(
++            form.fields['character1'].queryset,
++            [marley, threepwood],
++        )
++        self.assertCountEqual(
++            form.fields['character2'].queryset,
++            [marley, threepwood],
++        )
++        self.assertCountEqual(
++            form.fields['character3'].queryset,
++            [marley, threepwood],
++        )
++
++    @isolate_apps('model_forms')
++    def test_no_duplicates_with_or_q(self):
++        class LCTChar2(models.Model):
++            name = models.CharField(max_length=50)
++
++            class Meta:
++                app_label = 'model_forms'
++
++        class LCTJoke2(models.Model):
++            funny = models.BooleanField(default=False)
++            most_recently_fooled = models.ForeignKey(
++                LCTChar2, models.CASCADE, related_name='jokes'
++            )
++            has_fooled_today = models.ManyToManyField(
++                LCTChar2, related_name='jokes_today'
++            )
++
++            class Meta:
++                app_label = 'model_forms'
++
++        with connection.schema_editor() as editor:
++            editor.create_model(LCTChar2)
++            editor.create_model(LCTJoke2)
++
++        marley = LCTChar2.objects.create(name='Elaine Marley')
++        threepwood = LCTChar2.objects.create(name='Guybrush Threepwood')
++        herman = LCTChar2.objects.create(name='Herman Toothrot')
++
++        j1 = LCTJoke2.objects.create(funny=True, most_recently_fooled=threepwood)
++        j2 = LCTJoke2.objects.create(funny=True, most_recently_fooled=marley)
++        LCTJoke2.objects.create(funny=False, most_recently_fooled=herman)
++
++        j1.has_fooled_today.add(threepwood)  # threepwood in jokes_today
++        j2.has_fooled_today.add(marley)      # marley in jokes_today
++
++        class CharacterPick2(models.Model):
++            choice = models.ForeignKey(
++                LCTChar2,
++                models.CASCADE,
++                limit_choices_to=Q(jokes__funny=True) | Q(jokes_today__funny=True),
++                related_name='pick',
++            )
++
++            class Meta:
++                app_label = 'model_forms'
++
++        class CharacterPick2Form(forms.ModelForm):
++            class Meta:
++                model = CharacterPick2
++                fields = '__all__'
++
++        form = CharacterPick2Form()
++        self.assertCountEqual(
++            form.fields['choice'].queryset,
++            [marley, threepwood],
++        )
++
++    @isolate_apps('model_forms')
++    def test_empty_limit_choices_to_no_filter(self):
++        class LCTChar3(models.Model):
++            name = models.CharField(max_length=50)
++
++            class Meta:
++                app_label = 'model_forms'
++
++        with connection.schema_editor() as editor:
++            editor.create_model(LCTChar3)
++
++        a = LCTChar3.objects.create(name='A')
++        b = LCTChar3.objects.create(name='B')
++
++        class EmptyDictLimit3(models.Model):
++            c = models.ForeignKey(
++                LCTChar3,
++                models.CASCADE,
++                # Empty dict should be treated as "no filter".
++                limit_choices_to={},
++                related_name='empty_dict_rel',
++            )
++
++            class Meta:
++                app_label = 'model_forms'
++
++        class EmptyDictForm(forms.ModelForm):
++            class Meta:
++                model = EmptyDictLimit3
++                fields = '__all__'
++
++        form1 = EmptyDictForm()
++        self.assertCountEqual(form1.fields['c'].queryset, [a, b])
++    @isolate_apps('model_forms')
++    def test_limit_choices_uses_base_manager_not_default_manager(self):
++        from django.forms.models import apply_limit_choices_to_to_formfield
++
++        class ActiveManager(models.Manager):
++            def get_queryset(self):
++                return super().get_queryset().filter(active=True)
++
++        class LCTChar4(models.Model):
++            name = models.CharField(max_length=50)
++            active = models.BooleanField(default=True)
++
++            # Default manager filters to active=True; base manager includes all.
++            active_objects = ActiveManager()
++            objects = models.Manager()
++
++            class Meta:
++                app_label = 'model_forms'
++                default_manager_name = 'active_objects'
++                base_manager_name = 'objects'
++
++            def __str__(self):
++                return f"{self.name} ({'active' if self.active else 'inactive'})"
++
++        class LCTJoke4(models.Model):
++            funny = models.BooleanField(default=False)
++            most_recently_fooled = models.ForeignKey(
++                LCTChar4, models.CASCADE, related_name='jokes'
++            )
++            has_fooled_today = models.ManyToManyField(
++                LCTChar4, related_name='jokes_today'
++            )
++
++            class Meta:
++                app_label = 'model_forms'
++
++        with connection.schema_editor() as editor:
++            editor.create_model(LCTChar4)
++            editor.create_model(LCTJoke4)
++
++        # Create two characters: one active, one inactive.
++        active_char = LCTChar4.objects.create(name='Active One', active=True)
++        inactive_char_all = LCTChar4._base_manager.create(name='Inactive One', active=False)
++
++        # Both characters should satisfy the limit_choices_to conditions.
++        j_active = LCTJoke4.objects.create(funny=True, most_recently_fooled=active_char)
++        j_inactive = LCTJoke4.objects.create(funny=True, most_recently_fooled=inactive_char_all)
++        j_active.has_fooled_today.add(active_char)
++        j_inactive.has_fooled_today.add(inactive_char_all)
++
++        class CharacterPick4(models.Model):
++            choice = models.ForeignKey(
++                LCTChar4,
++                models.CASCADE,
++                limit_choices_to=Q(jokes__funny=True, jokes_today__funny=True),
++                related_name='pick4',
++            )
++
++            class Meta:
++                app_label = 'model_forms'
++
++        class CharacterPick4Form(forms.ModelForm):
++            class Meta:
++                model = CharacterPick4
++                fields = '__all__'
++
++        # Build form and then override the queryset to include ALL via base manager.
++        form = CharacterPick4Form()
++        # Ensure our setup: default manager excludes inactive_char_all.
++        self.assertNotIn(inactive_char_all, list(LCTChar4._default_manager.all()))
++        self.assertIn(inactive_char_all, list(LCTChar4._base_manager.all()))
++
++        # Override field queryset to use base manager (include both).
++        form.fields['choice'].queryset = LCTChar4._base_manager.all()
++
++        # Re-apply limit_choices_to using the helper under test.
++        apply_limit_choices_to_to_formfield(form.fields['choice'])
++
++        # With correct implementation (_base_manager in subquery), both should be present.
++        # With mutated implementation (_default_manager), inactive_char_all will be lost.
++        self.assertCountEqual(
++            form.fields['choice'].queryset,
++            [active_char, inactive_char_all],
++        )

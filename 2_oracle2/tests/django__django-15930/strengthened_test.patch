@@ -1,0 +1,179 @@
+diff --git a/tests/expressions_case/tests.py b/tests/expressions_case/tests.py
+index 9bad0b8747..1095bf9cf4 100644
+--- a/tests/expressions_case/tests.py
++++ b/tests/expressions_case/tests.py
+@@ -415,6 +415,169 @@ class CaseExpressionTests(TestCase):
+         self.assertEqual(len(objects), CaseTestModel.objects.count())
+         self.assertTrue(all(obj.selected == "not selected" for obj in objects))
+ 
++    def test_annotate_with_full_when_match_all_negated_in(self):
++        objects = CaseTestModel.objects.annotate(
++            selected=Case(
++                When(~Q(pk__in=[]), then=Value("selected")),
++                default=Value("not selected"),
++            )
++        )
++        self.assertEqual(len(objects), CaseTestModel.objects.count())
++        self.assertTrue(all(obj.selected == "selected" for obj in objects))
++
++    def test_annotate_with_full_when_and_extra_predicate(self):
++        # ~Q(pk__in=[]) matches all rows; combined with another predicate
++        objects = CaseTestModel.objects.annotate(
++            selected=Case(
++                When(~Q(pk__in=[]) & Q(integer__gte=2), then=Value("high")),
++                default=Value("low_or_other"),
++            )
++        ).order_by("pk")
++        self.assertEqual(len(objects), CaseTestModel.objects.count())
++        for obj in objects:
++            if obj.integer >= 2:
++                self.assertEqual(obj.selected, "high")
++            else:
++                self.assertEqual(obj.selected, "low_or_other")
++
++    def test_annotate_with_multiple_when_first_is_full_match(self):
++        # First WHEN is a match-all, so later branches must never be taken.
++        objects = CaseTestModel.objects.annotate(
++            label=Case(
++                When(~Q(pk__in=[]), then=Value("all")),
++                When(integer=1, then=Value("one")),
++                default=Value("other"),
++            )
++        )
++        self.assertEqual(len(objects), CaseTestModel.objects.count())
++        self.assertTrue(all(obj.label == "all" for obj in objects))
++
++    def test_annotate_with_multiple_when_second_is_full_match(self):
++        # First WHEN matches a subset; second is a match-all for the remaining.
++        objects = CaseTestModel.objects.annotate(
++            label=Case(
++                When(integer=1, then=Value("one")),
++                When(~Q(pk__in=[]), then=Value("rest")),
++                default=Value("default"),
++            )
++        ).order_by("pk")
++        self.assertEqual(len(objects), CaseTestModel.objects.count())
++        for obj in objects:
++            if obj.integer == 1:
++                self.assertEqual(obj.label, "one")
++            else:
++                self.assertEqual(obj.label, "rest")
++
++    def test_order_by_case_with_full_when(self):
++        # The original bug surfaced when CASE was used in ORDER BY.
++        qs = CaseTestModel.objects.annotate(
++            flag=Case(
++                When(~Q(pk__in=[]), then=Value(True)),
++                default=Value(False),
++                output_field=BooleanField(),
++            )
++        ).order_by("-flag", "pk")
++        self.assertEqual(len(qs), CaseTestModel.objects.count())
++        # All rows should have flag=True, so ordering by -flag must preserve pk ordering.
++        self.assertEqual(
++            list(qs.values_list("pk", flat=True)),
++            list(CaseTestModel.objects.order_by("pk").values_list("pk", flat=True)),
++        )
++        self.assertTrue(all(obj.flag is True for obj in qs))
++
++    def test_case_in_subquery_with_full_when(self):
++        # Use a CASE with a match-all WHEN inside a subquery.
++        subquery = (
++            CaseTestModel.objects.annotate(
++                chosen_pk=Case(
++                    When(~Q(pk__in=[]), then="pk"),
++                    default="pk",
++                )
++            )
++            .values("chosen_pk")
++            .order_by()
++        )
++        qs = CaseTestModel.objects.filter(pk__in=subquery).order_by("pk")
++        self.assertQuerysetEqual(
++            qs,
++            CaseTestModel.objects.order_by("pk"),
++            transform=lambda x: x,
++        )
++
++    def test_aggregate_with_full_when_condition(self):
++        # Aggregate with a CASE whose condition is a match-all filter.
++        result = CaseTestModel.objects.aggregate(
++            count_all=Sum(
++                Case(
++                    When(~Q(pk__in=[]), then=Value(1)),
++                    default=Value(0),
++                )
++            ),
++            count_none=Sum(
++                Case(
++                    When(pk__in=[], then=Value(1)),
++                    default=Value(0),
++                )
++            ),
++        )
++        self.assertEqual(
++            result["count_all"],
++            CaseTestModel.objects.count(),
++        )
++        self.assertEqual(result["count_none"], 0)
++
++    def test_boolean_output_field_with_full_when(self):
++        # Explicit BooleanField output with match-all condition.
++        qs = CaseTestModel.objects.annotate(
++            is_selected=Case(
++                When(~Q(pk__in=[]), then=Value(True)),
++                default=Value(False),
++                output_field=BooleanField(),
++            )
++        )
++        self.assertEqual(len(qs), CaseTestModel.objects.count())
++        for obj in qs:
++            self.assertIs(obj.is_selected, True)
++
++    def test_full_when_combined_with_empty_when(self):
++        # Ensure correct precedence when both empty and full predicates are present.
++        qs = CaseTestModel.objects.annotate(
++            label=Case(
++                When(pk__in=[], then=Value("none")),
++                When(~Q(pk__in=[]), then=Value("all")),
++                default=Value("default"),
++            )
++        )
++        self.assertEqual(len(qs), CaseTestModel.objects.count())
++        self.assertTrue(all(obj.label == "all" for obj in qs))
++
++    def test_negated_empty_q_in_when_without_other_lookups(self):
++        # Direct use of ~Q(pk__in=[]) as the only condition.
++        qs = CaseTestModel.objects.annotate(
++            val=Case(
++                When(~Q(pk__in=[]), then=Value("hit")),
++                default=Value("miss"),
++            )
++        )
++        self.assertEqual(len(qs), CaseTestModel.objects.count())
++        self.assertTrue(all(obj.val == "hit" for obj in qs))
++
++    def test_when_sql_uses_boolean_predicate_for_full_match(self):
++        # Build a queryset using a CASE with a match-all WHEN condition.
++        qs = CaseTestModel.objects.annotate(
++            flag=Case(
++                When(~Q(pk__in=[]), then=Value(True)),
++                default=Value(False),
++                output_field=BooleanField(),
++            )
++        ).order_by("-flag", "pk")
++        sql = str(qs.query)
++        # Ensure the CASE WHEN condition is not empty (regression check for "WHEN THEN").
++        self.assertNotIn("CASE WHEN THEN", sql)
++        # Sanity check that a CASE WHEN clause is present.
++        self.assertIn("CASE WHEN", sql)
++
++
+     def test_combined_expression(self):
+         self.assertQuerysetEqual(
+             CaseTestModel.objects.annotate(
+@@ -1662,3 +1825,4 @@ class CaseWhenTests(SimpleTestCase):
+         msg = "An empty Q() can't be used as a When() condition."
+         with self.assertRaisesMessage(ValueError, msg):
+             When(Q(), then=Value(True))
++

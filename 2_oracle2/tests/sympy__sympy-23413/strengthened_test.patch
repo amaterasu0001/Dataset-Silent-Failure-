@@ -1,0 +1,116 @@
+diff --git a/sympy/polys/matrices/tests/test_normalforms.py b/sympy/polys/matrices/tests/test_normalforms.py
+index 1b6bdd0d6b..a3471400c8 100644
+--- a/sympy/polys/matrices/tests/test_normalforms.py
++++ b/sympy/polys/matrices/tests/test_normalforms.py
+@@ -62,7 +62,7 @@ def test_hermite_normal():
+     assert hermite_normal_form(m) == hnf
+ 
+     m = DM([[2, 7], [0, 0], [0, 0]], ZZ)
+-    hnf = DM([[], [], []], ZZ)
++    hnf = DM([[1], [0], [0]], ZZ)
+     assert hermite_normal_form(m) == hnf
+ 
+     m = DM([[-2, 1], [0, 1]], ZZ)
+diff --git a/sympy/polys/matrices/tests/test_normalforms_hnf_extra.py b/sympy/polys/matrices/tests/test_normalforms_hnf_extra.py
+new file mode 100644
+index 0000000000..a1b229e7c1
+--- /dev/null
++++ b/sympy/polys/matrices/tests/test_normalforms_hnf_extra.py
+@@ -0,0 +1,97 @@
++from sympy.matrices import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++from sympy.polys.matrices import DM, DomainMatrix
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++from sympy.polys.domains import ZZ
++
++
++def test_issue_23410_matrix_version():
++    # Mirror of the original regression test: tall matrix with more rows than columns.
++    A = Matrix([[1, 12], [0, 8], [0, 5]])
++    H = Matrix([[1, 0], [0, 8], [0, 5]])
++    assert hermite_normal_form(A) == H
++
++
++def test_row_style_hnf_flip_transpose_like_user_case():
++    # Reproduce the user pattern:
++    # np.flip(hermite_normal_form(Matrix(np.flip(A).T).T))
++    A = Matrix([[5, 8, 12], [0, 0, 1]])
++
++    # Flip rows (equivalent to np.flip on axis 0 for a 2x3 matrix).
++    flipped = Matrix(list(reversed(A.tolist())))
++
++    # Column-style HNF on transpose, then transpose back, then flip rows back.
++    H_col = hermite_normal_form(flipped.T)
++    H_tmp = H_col.T
++    H_row_style = Matrix(list(reversed(H_tmp.tolist())))
++
++    # The fix should prevent incorrectly dropping a row.
++    assert H_row_style.shape == A.shape
++    # Ensure the row carrying the unit in the last column is preserved.
++    assert H_row_style.rank() == A.rank()
++
++
++def test_hnf_tall_full_rank_more_rows_than_columns_dm():
++    # 4x2 matrix with more rows than columns: maximum 2 pivots.
++    A = DM([[1, 12],
++            [0, 8],
++            [0, 5],
++            [0, 3]], ZZ)
++    H = _hermite_normal_form(A)
++
++    # Row count preserved.
++    assert H.shape[0] == A.shape[0]
++    # Number of columns at most original number of columns.
++    assert 0 <= H.shape[1] <= A.shape[1]
++
++
++def test_hnf_tall_rank_deficient_more_rows_than_columns_dm():
++    # 4x2 rank-deficient matrix: should not drop all columns and must not drop rows.
++    A = DM([[2, 4],
++            [4, 8],
++            [6, 12],
++            [0, 0]], ZZ)
++    H = _hermite_normal_form(A)
++
++    # Row count preserved.
++    assert H.shape[0] == A.shape[0]
++    # Nonzero matrix must yield at least one column in HNF.
++    assert H.shape[1] >= 1
++
++    denseH = H.to_dense()
++    # At least one entry in the output must be nonzero.
++    assert any(denseH[i, j] != 0 for i in range(H.shape[0]) for j in range(H.shape[1]))
++
++
++def test_hnf_more_columns_than_rows_rectangular_dm():
++    # 2x4 matrix, n > m: ensure logic is stable when there are more columns than rows.
++    A = DM([[3, 6, 9, 0],
++            [0, 3, 6, 9]], ZZ)
++    H = _hermite_normal_form(A)
++
++    # Same row count, columns at most original.
++    assert H.shape[0] == A.shape[0]
++    assert 0 <= H.shape[1] <= A.shape[1]
++
++
++def test_hnf_zero_column_and_all_zero_tall_matrix_dm():
++    # Shape (3, 0) DomainMatrix: should be returned unchanged.
++    A = DomainMatrix([[], [], []], (3, 0), ZZ)
++    H = _hermite_normal_form(A)
++    assert H.shape == A.shape
++
++    # All-zero 5x2 matrix: early k==0 termination must not change shape or nonzero structure.
++    B = DM([[0, 0],
++            [0, 0],
++            [0, 0],
++            [0, 0],
++            [0, 0]], ZZ)
++    H2 = _hermite_normal_form(B)
++    H2_rows, H2_cols = H2.shape
++    B_rows, B_cols = B.shape
++    assert H2_rows == B_rows
++    assert H2_cols <= B_cols
++    dense = H2.to_dense()
++    # All entries should still be zero in the HNF of an all-zero matrix.
++    assert all(dense[i, j] == 0 for i in range(dense.shape[0]) for j in range(dense.shape[1]))

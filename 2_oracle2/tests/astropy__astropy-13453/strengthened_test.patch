@@ -1,0 +1,116 @@
+diff --git a/tests/test_html_formats_extended.py b/tests/test_html_formats_extended.py
+new file mode 100644
+index 000000000..8c63f0a99
+--- /dev/null
++++ b/tests/test_html_formats_extended.py
+@@ -0,0 +1,110 @@
++import pytest
++from io import StringIO
++from astropy.table import Table, Column, MaskedColumn
++from astropy.io import ascii as ascii
++
++def test_write_table_formatted_columns_original_like():
++    col1 = [1, 2]
++    col2 = [1.234567e-11, -9.876543e11]
++    formats = {"C1": "04d", "C2": ".2e"}
++    table = Table([col1, col2], names=("C1", "C2"))
++
++    with StringIO() as sp:
++        table.write(sp, format="html", formats=formats)
++        out = sp.getvalue()
++    # Check essential semantics: headers and formatted values present
++    assert "<th>C1</th>" in out and "<th>C2</th>" in out
++    assert "<td>0001</td>" in out and "<td>0002</td>" in out
++    assert "<td>1.23e-11</td>" in out and "<td>-9.88e+11</td>" in out
++
++def test_write_table_formats_with_callable():
++    a = [1.23875234858e-24, 3.2348748432e-15]
++    b = [2, 4]
++    t = Table([a, b], names=("a", "b"))
++
++    with StringIO() as sp:
++        t.write(sp, format="html", formats={"a": lambda x: f"{x:.2e}"})
++        out = sp.getvalue()
++    # Check headers and callable formatted values
++    assert "<th>a</th>" in out and "<th>b</th>" in out
++    assert "<td>1.24e-24</td>" in out and "<td>3.23e-15</td>" in out
++    # Unformatted b column should be default string conversion
++    assert "<td>2</td>" in out and "<td>4</td>" in out
++
++def test_write_table_formats_partial_application():
++    col1 = [0.1, 1234.5678]
++    col2 = [10, 20]
++    t = Table([col1, col2], names=("X", "Y"))
++    formats = {"X": ".3f"}
++
++    with StringIO() as sp:
++        t.write(sp, format="html", formats=formats)
++        out = sp.getvalue()
++    # Check headers and partial formatting
++    assert "<th>X</th>" in out and "<th>Y</th>" in out
++    assert "<td>0.100</td>" in out and "<td>1234.568</td>" in out
++    assert "<td>10</td>" in out and "<td>20</td>" in out
++
++def test_write_table_masked_with_fill_and_formats():
++    # Proper masked numeric columns with masks
++    c1 = MaskedColumn([1.2345, 0.0, 2.5], name='A', mask=[False, True, False])
++    c2 = MaskedColumn([1, 2, 0], name='B', mask=[False, False, True])
++    t = Table([c1, c2])
++    formats = {"A": ".2f", "B": "03d"}
++    # Use ascii.masked sentinel for per-column replacements
++    fill_values = [(ascii.masked, "n/a", "A"), (ascii.masked, "--", "B")]
++
++    with StringIO() as sp:
++        t.write(sp, format="html", formats=formats, fill_values=fill_values)
++        out = sp.getvalue()
++    # Check headers
++    assert "<th>A</th>" in out and "<th>B</th>" in out
++    # Check formatted & fill values presence without enforcing order
++    assert "<td>1.23</td>" in out
++    assert "<td>2.50</td>" in out
++    assert "<td>001</td>" in out
++    assert "<td>002</td>" in out
++    assert "<td>n/a</td>" in out
++    assert "<td>--</td>" in out
++
++def test_column_format_attribute_and_override_by_formats_dict():
++    col_a = Column([1.5, 2.5], name="a")
++    col_b = Column([1, 2], name="b")
++    col_a.format = ".1f"
++    t = Table([col_a, col_b])
++
++    with StringIO() as sp:
++        t.write(sp, format="html")
++        out = sp.getvalue()
++    # Column.format honored
++    assert "<th>a</th>" in out and "<th>b</th>" in out
++    assert "<td>1.5</td>" in out and "<td>2.5</td>" in out
++    assert "<td>1</td>" in out and "<td>2</td>" in out
++
++    with StringIO() as sp:
++        t.write(sp, format="html", formats={"a": ".2f"})
++        out2 = sp.getvalue()
++    # formats dict overrides Column.format
++    assert "<th>a</th>" in out2 and "<th>b</th>" in out2
++    assert "<td>1.50</td>" in out2 and "<td>2.50</td>" in out2
++    assert "<td>1</td>" in out2 and "<td>2</td>" in out2
++
++def test_formats_support_various_types_and_signs():
++    c1 = [-3, 0, 5]
++    c2 = [1.2e-10, -3.4e5, 0.0]
++    t = Table([c1, c2], names=("I", "F"))
++    formats = {"I": "+04d", "F": ".1e"}
++
++    with StringIO() as sp:
++        t.write(sp, format="html", formats=formats)
++        out = sp.getvalue()
++    # Check headers
++    assert "<th>I</th>" in out and "<th>F</th>" in out
++    # Check formatted integers with signs and padding
++    assert "<td>-003</td>" in out
++    assert "<td>+000</td>" in out
++    assert "<td>+005</td>" in out
++    # Check scientific notation formats
++    assert "<td>1.2e-10</td>" in out
++    assert "<td>-3.4e+05</td>" in out
++    assert "<td>0.0e+00</td>" in out
