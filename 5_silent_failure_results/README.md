@@ -1,92 +1,54 @@
-# RQ2: signals for potential silent failures
+# Silent failure risk prediction: cross-agent agreement + model training
 
-1791 orig-passing patches from 5 agents, 380 potential silent failures (orig passes, SWE-ABS fails). Intervals resample issues (1000 resamples, seed 0). Plan: docs/gap2-analysis-plan.md.
+**Date:** December 3, 2026
 
-## Rates per agent
+Train a model that predicts which patches are potential silent failures (pass the official SWE-bench
+tests, fail the SWE-ABS strengthened tests), and see the results.
 
-| agent | orig_pass | silent | rate |
-|---|---|---|---|
-| 20251124_mini-v1.16.0_claude-opus-4-5-20251101 | 371 | 81 | 0.218 |
-| 20250807_openhands_gpt5 | 359 | 53 | 0.148 |
-| 20250611_moatless_claude-4-sonnet-20250514 | 354 | 73 | 0.206 |
-| 20250623_warp | 354 | 91 | 0.257 |
-| 20250519_trae | 353 | 82 | 0.232 |
+## Train in Google Colab
 
-## Rates per difficulty
+1. Open [colab.research.google.com](https://colab.research.google.com) → **File → Upload notebook** →
+   `colab_train.ipynb`.
+2. **Runtime → Run all**. When the first cell asks, upload `train_data.csv`.
+3. About one minute later you get the AUROC table, alarm metrics (accuracy, precision, recall),
+   feature coefficients, and `model_risk_list.csv` (low / medium / high per patch) as a download.
 
-| difficulty | orig_pass | silent | rate |
-|---|---|---|---|
-| 15 min - 1 hour | 896 | 229 | 0.256 |
-| <15 min fix | 816 | 120 | 0.147 |
-| 1-4 hours | 75 | 27 | 0.360 |
-| >4 hours | 4 | 4 | 1.000 |
+## Files
 
-## Issues by number of agents with a silent failure
-
-| agents_with_silent_failure | issues |
+| File | Contents |
 |---|---|
-| 0 | 256 |
-| 1 | 57 |
-| 2 | 47 |
-| 3 | 23 |
-| 4 | 20 |
-| 5 | 16 |
-| all orig-passing agents | 43 |
+| `colab_train.ipynb` | Colab notebook: logistic regression, random forest and gradient boosting; 5-fold CV grouped by issue; AUROC with 95% issue-bootstrap CI |
+| `train_data.csv` | 1,791 orig-passing patches: agent, issue, repo, difficulty, 12 RQ2 features, 8 agreement features, label `silent_failure` (380 = 1) |
+| `export_train_data.py` | Rebuilds `train_data.csv` from `3_records/` and `1_oracle1/verified.jsonl`: `python 7_cross_agent_agreement/export_train_data.py` |
+| `agreement.py` | Agreement features, plus the full pre-planned agreement analysis (rerunning it writes its tables into this folder) |
+| `PLAN.md` | Plan of the agreement analysis, written before its results |
 
-All 39 SWE-ABS agents: 2682 of 14439 re-evaluated patches fail the strengthened tests (18.6%).
+## Features
 
-## Single features (pooled)
+- **12 RQ2 features:** patch size, files, hunks, touches tests; word overlap with the issue; trajectory
+  steps, test runs, files viewed, edits.
+- **8 agreement features:** how much the patch matches the other agents' patches for the same issue
+  (file, location and token overlap, identical patches, size relative to peers, number of peers).
 
-| group | feature | auroc | ci_low | ci_high | q_bh | mean_silent | mean_passing |
-|---|---|---|---|---|---|---|---|
-| diff | log_diff_size | 0.690 | 0.651 | 0.731 | 0.000 | 2.792 | 2.141 |
-| diff | n_files | 0.593 | 0.562 | 0.625 | 0.000 | 1.655 | 1.323 |
-| diff | n_hunks | 0.627 | 0.584 | 0.667 | 0.000 | 2.811 | 1.906 |
-| diff | touches_tests | 0.493 | 0.479 | 0.507 | 0.490 | 0.100 | 0.113 |
-| issue | issue_token_overlap | 0.369 | 0.326 | 0.415 | 0.000 | 0.275 | 0.392 |
-| issue | issue_file_mention | 0.459 | 0.421 | 0.496 | 0.062 | 0.181 | 0.265 |
-| issue | issue_identifier_hits | 0.565 | 0.524 | 0.610 | 0.009 | 1.993 | 1.834 |
-| trajectory | has_traj | 0.500 | 0.500 | 0.500 | 1.000 | 1.000 | 1.000 |
-| trajectory | traj_log_steps | 0.619 | 0.575 | 0.659 | 0.000 | 3.684 | 3.517 |
-| trajectory | traj_test_runs | 0.534 | 0.498 | 0.569 | 0.100 | 5.705 | 4.875 |
-| trajectory | traj_log_files_viewed | 0.537 | 0.497 | 0.576 | 0.100 | 1.659 | 1.575 |
-| trajectory | traj_edit_steps | 0.584 | 0.550 | 0.618 | 0.000 | 6.976 | 5.425 |
+## Results (local run of the notebook)
 
-## Model (all 12 features, 5-fold CV by issue)
-
-| set | auroc | ci_low | ci_high | n | positives |
-|---|---|---|---|---|---|
-| (pooled) | 0.703 | 0.656 | 0.749 | 1791 | 380 |
-| 20250519_trae | 0.687 | 0.623 | 0.746 | 353 | 82 |
-| 20250611_moatless_claude-4-sonnet-20250514 | 0.616 | 0.544 | 0.686 | 354 | 73 |
-| 20250623_warp | 0.704 | 0.638 | 0.766 | 354 | 91 |
-| 20250807_openhands_gpt5 | 0.719 | 0.642 | 0.786 | 359 | 53 |
-| 20251124_mini-v1.16.0_claude-opus-4-5-20251101 | 0.735 | 0.664 | 0.804 | 371 | 81 |
-
-## Ablation (pooled)
-
-| features | auroc | ci_low | ci_high |
+| Feature set | Logistic regression | Random forest | Gradient boosting |
 |---|---|---|---|
-| diff | 0.700 | 0.658 | 0.743 |
-| issue | 0.677 | 0.632 | 0.721 |
-| trajectory | 0.614 | 0.570 | 0.654 |
-| all | 0.703 | 0.656 | 0.749 |
-| repo + difficulty only | 0.689 | 0.637 | 0.739 |
-| all + repo + difficulty | 0.726 | 0.681 | 0.770 |
+| 12 features | 0.703 | 0.714 | 0.688 |
+| 12 + agreement | 0.714 | 0.722 | 0.712 |
+| 12 + agreement + repo/difficulty | 0.731 | 0.741 | 0.724 |
 
-## Leave one agent out
+AUROC, 5-fold CV grouped by issue. With an alarm on the top 46% of scores, every model lands at
+accuracy 62–64%, precision 32–33%, recall 69–72% (best: random forest, 63.5% / 33.4% / 72.4%).
+Calling every patch correct would give 78.8% accuracy but catch no silent failure, so accuracy alone
+is misleading here. The best model is picked after looking at all nine, so its 0.741 is
+slightly optimistic; 0.72–0.74 is the fair range.
 
-| held_out | auroc | ci_low | ci_high | within_agent_auroc |
-|---|---|---|---|---|
-| 20250519_trae | 0.703 | 0.634 | 0.768 | 0.687 |
-| 20250611_moatless_claude-4-sonnet-20250514 | 0.684 | 0.621 | 0.747 | 0.616 |
-| 20250623_warp | 0.683 | 0.618 | 0.740 | 0.704 |
-| 20250807_openhands_gpt5 | 0.740 | 0.676 | 0.805 | 0.719 |
-| 20251124_mini-v1.16.0_claude-opus-4-5-20251101 | 0.733 | 0.671 | 0.793 | 0.735 |
+From the pre-planned analysis (`PLAN.md`): agreement features alone reach 0.652, but adding them to
+12 features + repo + difficulty gains only +0.006 (95% CI −0.007 to +0.017), which is not significant.
 
-## Score trained on orig vs abs labels
+## Limits
 
-| score | auroc | ci_low | ci_high | spearman_between_scores |
-|---|---|---|---|---|
-| trained on orig labels | 0.693 | 0.652 | 0.733 | 0.962 |
-| trained on abs labels | 0.706 | 0.661 | 0.748 | 0.962 |
+- Labels are *potential* silent failures: the strengthened tests can themselves be wrong.
+- Agreement features need several agents' patches for the same issue.
+- Data covers only 5 strong agents on SWE-bench Verified (12 Python repositories).
