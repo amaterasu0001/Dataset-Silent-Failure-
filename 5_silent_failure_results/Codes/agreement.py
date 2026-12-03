@@ -1,6 +1,6 @@
 """Cross-agent agreement as a signal for potential silent failures (plan: PLAN.md).
 
-Run from the repository root:  python 7_cross_agent_agreement/agreement.py
+Run from the repository root:  python 5_silent_failure_results/agreement.py
 Reuses the RQ2 code in codes/keel (same rows, folds, model and bootstrap) and writes every table next to
 this file. Needs only numpy.
 """

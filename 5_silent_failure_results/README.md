@@ -11,7 +11,8 @@ tests, fail the SWE-ABS strengthened tests), and see the results.
    `colab_train.ipynb`.
 2. **Runtime → Run all**. When the first cell asks, upload `train_data.csv`.
 3. About one minute later you get the AUROC table, alarm metrics (accuracy, precision, recall),
-   feature coefficients, and `model_risk_list.csv` (low / medium / high per patch) as a download.
+   feature coefficients, and `model_risk_list.csv` (each patch's risk score from the best model) as a
+   download.
 
 ## Files
 
@@ -19,7 +20,8 @@ tests, fail the SWE-ABS strengthened tests), and see the results.
 |---|---|
 | `colab_train.ipynb` | Colab notebook: logistic regression, random forest and gradient boosting; 5-fold CV grouped by issue; AUROC with 95% issue-bootstrap CI |
 | `train_data.csv` | 1,791 orig-passing patches: agent, issue, repo, difficulty, 12 RQ2 features, 8 agreement features, label `silent_failure` (380 = 1) |
-| `export_train_data.py` | Rebuilds `train_data.csv` from `3_records/` and `1_oracle1/verified.jsonl`: `python 7_cross_agent_agreement/export_train_data.py` |
+| `export_train_data.py` | Rebuilds `train_data.csv` from `3_records/` and `1_oracle1/verified.jsonl`: `python 5_silent_failure_results/export_train_data.py` |
+| `model_risk_list.csv` | Each patch's out-of-fold risk score from the best model (random forest), highest first, with the actual label |
 | `agreement.py` | Agreement features, plus the full pre-planned agreement analysis (rerunning it writes its tables into this folder) |
 | `PLAN.md` | Plan of the agreement analysis, written before its results |
 

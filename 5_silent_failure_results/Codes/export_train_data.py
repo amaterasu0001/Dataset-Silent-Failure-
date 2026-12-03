@@ -1,6 +1,6 @@
 """Write train_data.csv: one row per orig-passing patch with every feature and the label (for Colab).
 
-    python 7_cross_agent_agreement/export_train_data.py      (from the repo root)
+    python 5_silent_failure_results/export_train_data.py      (from the repo root)
 
 Builds the agreement features itself (from agreement.py), so nothing else has to run first.
 """

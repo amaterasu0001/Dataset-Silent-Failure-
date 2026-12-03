@@ -18,9 +18,8 @@ All files are organized into six main directories to make the experimental data,
 | `2_oracle2/per_agent/` | Individual JSON and CSV files containing Oracle 2 results for our five selected agents (500 records per agent) | `data/sweabs/per_agent/` |
 | `3_records/` | Keel-generated records containing Oracle 1 and Oracle 2 labels, 14 extracted features, and patch diffs | `results/agents/` |
 | `4_dataset/` | Final dataset files, including `patches.jsonl`, `agents.csv`, documentation, license, and patch-fetching script | `release/silent-failures-v1/` |
-| `5_silent_failure_results/` | RQ2 analysis outputs: three CSV files, one SVG visualization, `results.json`, and `README.md` | `results/rq2/` |
+| `5_silent_failure_results/` | RQ2 rates (three CSV files, one SVG) and silent failure risk prediction: training data (12 RQ2 + 8 cross-agent agreement features), a Google Colab training notebook, per-patch risk scores, and the agreement analysis plan and script | `results/rq2/`, new (December 2026) |
 | `6_notes/` | Source documentation, download logs, checksums, dataset statistics, discrepancies, and the Gap 2 analysis plan | `data/`, `docs/` |
-| `7_cross_agent_agreement/` | Silent failure risk prediction: training data (12 RQ2 + 8 cross-agent agreement features), a Google Colab training notebook, and the agreement analysis plan and script | new (December 2026) |
 
 ## 2. Detailed Directory Contents
 
