@@ -80,20 +80,24 @@ These records connect the two evaluation oracles and provide the foundation for 
 
 **Directory:** `5_silent_failure_results/`
 
-This directory contains the generated outputs for Research Question 2 (RQ2), including aggregated CSV results, a visualization, structured JSON results, and documentation.
+This directory contains the outputs for Research Question 2 (RQ2) and the silent failure risk prediction model.
 
 **Files included:**
 
 | File | Description |
 |---|---|
-| `rates_agent.csv` | Silent failure rates grouped by agent. |
-| `rates_difficulty.csv` | Silent failure rates grouped by issue difficulty. |
-| `rates_repo.csv` | Silent failure rates grouped by repository. |
-| `README.md` | Documentation describing the RQ2 analysis, methodology, and generated outputs. |
-| `results.json` | Structured JSON file containing the analysis results and associated statistics. |
-| `silent_rate.svg` | SVG visualization of the silent failure rate analysis. |
+| `Results/rates_agent.csv` | Silent failure rates grouped by agent (14.8%–25.7%). |
+| `Results/rates_difficulty.csv` | Silent failure rates grouped by issue difficulty. |
+| `Results/rates_repo.csv` | Silent failure rates grouped by repository. |
+| `Results/silent_rate.svg` | SVG visualization of the silent failure rate per agent. |
+| `Results/train_data.csv` | Training data: 1,791 Oracle 1-passing patches, 12 RQ2 + 8 agreement features, label (380 silent failures). |
+| `Results/model_risk_list.csv` | Out-of-fold risk score for each patch from the best model. |
+| `Codes/colab_train.ipynb` | Google Colab notebook that trains the models. |
+| `Codes/export_train_data.py`, `Codes/agreement.py` | Scripts that rebuild the training data and run the agreement analysis. |
+| `PLAN.md` | Pre-registered plan of the agreement analysis. |
+| `README.md` | Documentation of the analysis, methodology and results. |
 
-These files provide the aggregated results and visual representation of silent failure patterns across different agents, issue difficulty levels, and repositories.
+The best model (logistic regression on 12 + agreement + repo/difficulty features) reaches AUROC 0.728 (95% CI 0.683–0.773); see `5_silent_failure_results/README.md` for all results.
 
 ### 6. Research Notes and Sources
 
@@ -114,9 +118,13 @@ The following table summarizes the Oracle 1 and Oracle 2 evaluation results for 
 | OpenHands-GPT5 | 499 | 359 | 306 | 53 | 500 |
 | Warp | 497 | 355 | 263 | 91 | 497 |
 | TRAE | 500 | 353 | 271 | 82 | 500 |
-| Moatless | 497 | 354 | 281 | 73 | 497 |
+| Moatless | 497 | 354 | 281 | 73 | 500 |
 | mini-SWE-agent | 500 | 372 | 290 | 81 | 500 |
 | **Total** | **2,493** | **1,793** | **1,411** | **380** | **2,497** |
+
+Silent failures = patches that pass Oracle 1 but fail Oracle 2. The silent failure analysis uses the
+1,791 Oracle 1-passing patches that also have an Oracle 2 label (one Warp and one mini-SWE-agent patch
+have no Oracle 2 verdict), so the overall silent failure rate is 380 / 1,791 = 21.2%.
 
 ### Selected Agents
 
